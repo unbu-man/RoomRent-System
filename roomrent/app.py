@@ -1,0 +1,474 @@
+import asyncio
+import hashlib
+import hmac
+import json
+import logging
+import os
+import secrets
+import sqlite3
+import time
+from contextlib import asynccontextmanager, suppress
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, Request, Response
+from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import business as ledger
+from . import media, workbook
+from .store import FormError, choice, clean, database, initialize, many, one, require, today
+
+LOGGER = logging.getLogger(__name__)
+STATIC = Path(__file__).parent / "static"
+COOKIE = "roomrent_session"
+SESSION_SECONDS = 12 * 60 * 60
+MAX_BODY = 12_000_000
+EXCEL_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def password_hash(password, salt):
+    return hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1)
+
+
+def secure_cookie():
+    return os.getenv("ROOMRENT_SECURE_COOKIE") == "1"
+
+
+def automatic_billing():
+    with database(write=True) as db:
+        ledger.create_drafts(db, today())
+
+
+async def billing_loop():
+    while True:
+        try:
+            await asyncio.to_thread(automatic_billing)
+        except sqlite3.Error:
+            LOGGER.exception("Monthly billing could not run.")
+        await asyncio.sleep(60)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    credentials = {}
+    for role, variable in (("owner", "ROOMRENT_OWNER_PASSWORD"), ("staff", "ROOMRENT_STAFF_PASSWORD")):
+        password = os.getenv(variable)
+        if not password and role == "staff":
+            continue
+        if not password or len(password) < 12:
+            raise RuntimeError(f"Set {variable} to a password of at least 12 characters.")
+        salt = secrets.token_bytes(16)
+        credentials[role] = (salt, password_hash(password, salt))
+    app.state.credentials = credentials
+    app.state.attempts = {}
+    initialize()
+    task = asyncio.create_task(billing_loop())
+    try:
+        yield
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+class AccessError(Exception):
+    def __init__(self, message, code):
+        self.message, self.code = message, code
+
+
+@app.exception_handler(FormError)
+async def bad_form(request, error):
+    return JSONResponse({"error": str(error)}, status_code=422)
+
+
+@app.exception_handler(AccessError)
+async def access_error(request, error):
+    return JSONResponse({"error": error.message}, status_code=error.code)
+
+
+@app.exception_handler(sqlite3.IntegrityError)
+async def write_conflict(request, error):
+    return JSONResponse({"error": "A matching record already exists or a required field conflicts. Refresh and check the record."},
+                        status_code=409)
+
+
+@app.middleware("http")
+async def privacy_headers(request, call_next):
+    if request.method in ("POST", "PUT", "PATCH"):
+        declared = request.headers.get("content-length")
+        if not declared or not declared.isdigit() or int(declared) > MAX_BODY:
+            return JSONResponse({"error": "The request is too large or has an unknown size."}, status_code=413)
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; "
+        "base-uri 'none'; frame-ancestors 'none'; form-action 'self'; object-src 'none'"
+    )
+    return response
+
+
+def digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def session(request: Request):
+    token = request.cookies.get(COOKIE, "")
+    with database() as db:
+        current = one(db, "SELECT * FROM sessions WHERE token=? AND expires_at>?", (digest(token), int(time.time())))
+    if current is None:
+        raise AccessError("Sign in to continue.", 401)
+    if request.method not in ("GET", "HEAD"):
+        sent = request.headers.get("x-csrf-token", "")
+        if not sent.isascii() or not hmac.compare_digest(sent, current["csrf"]):
+            raise AccessError("Refresh the page and try again.", 403)
+    return current
+
+
+def owner(user=Depends(session)):
+    if user["role"] != "owner":
+        raise AccessError("Owner access is required.", 403)
+    return user
+
+
+@app.post("/api/login")
+def login(request: Request, response: Response, body: dict):
+    role = body.get("role")
+    secret = body.get("password")
+    if not isinstance(role, str) or not isinstance(secret, str) or len(secret) > 512:
+        raise AccessError("Check the role and password.", 401)
+    site = request.client.host if request.client else "local"
+    now = time.monotonic()
+    attempts = request.app.state.attempts
+    if len(attempts) > 128:
+        for key in [key for key, value in attempts.items() if value[0] + 60 < now]:
+            attempts.pop(key, None)
+    window, count = attempts.get(site, (now, 0))
+    if window + 60 < now:
+        window, count = now, 0
+    if count >= 12:
+        raise AccessError("Too many attempts. Try again in one minute.", 429)
+    attempts[site] = (window, count + 1)
+    selected = request.app.state.credentials.get(role)
+    if not selected or not hmac.compare_digest(password_hash(secret, selected[0]), selected[1]):
+        raise AccessError("Check the role and password.", 401)
+    attempts.pop(site, None)
+    token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(24)
+    with database(write=True) as db:
+        current = int(time.time())
+        old_token = digest(request.cookies.get(COOKIE, ""))
+        db.execute("DELETE FROM sessions WHERE expires_at<=? OR token=?", (current, old_token))
+        db.execute("INSERT INTO sessions(token,role,csrf,expires_at) VALUES (?,?,?,?)",
+                   (digest(token), role, csrf, current + SESSION_SECONDS))
+    response.set_cookie(COOKIE, token, max_age=SESSION_SECONDS, httponly=True,
+                        secure=secure_cookie(), samesite="strict")
+    return {"role": role, "csrf": csrf}
+
+
+@app.get("/api/session")
+def get_session(user=Depends(session)):
+    return {"role": user["role"], "csrf": user["csrf"], "today": today().isoformat()}
+
+
+@app.post("/api/logout")
+def logout(response: Response, user=Depends(session)):
+    with database(write=True) as db:
+        db.execute("DELETE FROM sessions WHERE token=?", (user["token"],))
+    response.delete_cookie(COOKIE)
+    return {"ok": True}
+
+
+@app.get("/api/overview")
+def overview(user=Depends(session)):
+    with database() as db:
+        rooms = ledger.room_list(db)
+        result = {"rooms": rooms, "meters": ledger.meter_list(db)}
+        if user["role"] == "staff":
+            for room in rooms:
+                for key in ("tenant", "lease", "start_on", "billing_day", "rent", "rent_currency"):
+                    room.pop(key, None)
+        else:
+            totals = {"USD": 0, "KHR": 0}
+            counts = {"draft": 0, "overdue": 0}
+            for item in many(db, "SELECT id,status,snapshot,due_on FROM invoices WHERE status<>'void'"):
+                if item["status"] == "draft":
+                    counts["draft"] += 1
+                    continue
+                _, balance = ledger.payment_summary(db, item["id"], json.loads(item["snapshot"])["totals"])
+                for currency, amount in balance.items():
+                    totals[currency] += amount
+                counts["overdue"] += int(any(balance.values()) and item["due_on"] < today().isoformat())
+            result.update(totals=totals, counts=counts)
+        return result
+
+
+@app.put("/api/floors")
+def floors(body: dict, user=Depends(owner)):
+    with database(write=True) as db:
+        ledger.set_floors(db, body)
+    return {"ok": True}
+
+
+@app.get("/api/tenants")
+def tenants(user=Depends(owner)):
+    with database() as db:
+        return many(db, """
+            SELECT t.id,t.name,t.phone,t.telegram,t.bank,
+            (SELECT group_concat(room,', ') FROM leases l WHERE l.tenant=t.id AND l.state IN ('reserved','active')) AS rooms
+            FROM tenants t ORDER BY name,id
+        """)
+
+
+@app.get("/api/tenants/{tenant_id}")
+def tenant(tenant_id: int, user=Depends(owner)):
+    with database() as db:
+        record = require(one(db, "SELECT * FROM tenants WHERE id=?", (tenant_id,)), "Tenant not found.")
+        record["agreements"] = many(db, "SELECT id,room,state,start_on,end_on FROM leases WHERE tenant=? ORDER BY id DESC",
+                                    (tenant_id,))
+        return record
+
+
+@app.post("/api/tenants")
+def new_tenant(body: dict, user=Depends(owner)):
+    with database(write=True) as db:
+        return {"id": ledger.save_tenant(db, body)}
+
+
+@app.put("/api/tenants/{tenant_id}")
+def edit_tenant(tenant_id: int, body: dict, user=Depends(owner)):
+    with database(write=True) as db:
+        return {"id": ledger.save_tenant(db, body, tenant_id)}
+
+
+@app.get("/api/agreements")
+def agreements(user=Depends(owner)):
+    with database() as db:
+        return many(db, """
+            SELECT l.*,t.name AS tenant_name,r.floor FROM leases l JOIN tenants t ON l.tenant=t.id
+            JOIN rooms r ON l.room=r.id ORDER BY l.id DESC
+        """)
+
+
+@app.get("/api/agreements/{lease_id}")
+def agreement(lease_id: int, user=Depends(owner)):
+    with database() as db:
+        item = ledger.lease_by_id(db, lease_id)
+        settlements, held = ledger.deposit_balance(db, item)
+        item.update(settlements=settlements, held=held, vacancy=ledger.vacancy_usage(db, item))
+        item["bank"] = one(db, "SELECT bank,bank_holder,bank_account FROM tenants WHERE id=?", (item["tenant"],))
+        item["invoices"] = many(db, "SELECT id,status,period_start,period_end FROM invoices WHERE lease=? ORDER BY period_start,id",
+                                (lease_id,))
+        return item
+
+
+@app.post("/api/agreements")
+def booking(body: dict, user=Depends(owner)):
+    with database(write=True) as db:
+        return {"id": ledger.create_booking(db, body)}
+
+
+@app.post("/api/agreements/{lease_id}/{action}")
+def agreement_action(lease_id: int, action: str, body: dict, user=Depends(owner)):
+    with database(write=True) as db:
+        if action == "move-in":
+            ledger.move_in(db, lease_id, body, user["role"])
+        elif action == "move-out":
+            ledger.move_out(db, lease_id, body, user["role"])
+        elif action == "cancel":
+            ledger.cancel_booking(db, lease_id)
+        elif action == "settle":
+            return {"id": ledger.settle_deposit(db, lease_id, body)}
+        else:
+            raise FormError("Select an agreement action.")
+    return {"ok": True}
+
+
+@app.get("/api/meters/{meter_id}/history")
+def meter_history(meter_id: int, user=Depends(session)):
+    with database() as db:
+        meter = require(one(db, "SELECT * FROM meters WHERE id=?", (meter_id,)), "Meter not found.")
+        readings = many(db, "SELECT * FROM readings WHERE meter=? ORDER BY on_date DESC,id DESC LIMIT 90", (meter_id,))
+        return {"meter": meter, "readings": readings}
+
+
+@app.put("/api/meters/{meter_id}")
+def edit_meter(meter_id: int, body: dict, user=Depends(owner)):
+    with database(write=True) as db:
+        field = clean(body.get("location"), "Meter location", 100, True)
+        row = db.execute("UPDATE meters SET location=? WHERE id=? AND retired_on IS NULL", (field, meter_id))
+        if not row.rowcount:
+            raise FormError("Active meter not found.")
+    return {"ok": True}
+
+
+@app.post("/api/meters/{meter_id}/replace")
+def replace_meter(meter_id: int, body: dict, user=Depends(owner)):
+    with database(write=True) as db:
+        return {"id": ledger.change_meter(db, meter_id, body, user["role"])}
+
+
+@app.get("/api/meters/{meter_id}/sticker")
+def meter_sticker(meter_id: int, user=Depends(session)):
+    with database() as db:
+        require(one(db, "SELECT id FROM meters WHERE id=?", (meter_id,)), "Meter not found.")
+    return Response(media.sticker(meter_id), media_type="image/png")
+
+
+@app.post("/api/readings")
+def save_reading(body: dict, user=Depends(session)):
+    with database(write=True) as db:
+        return {"id": ledger.save_daily(db, body, user["role"])}
+
+
+@app.put("/api/readings/{reading_id}")
+def correct_reading(reading_id: int, body: dict, user=Depends(owner)):
+    with database(write=True) as db:
+        ledger.update_reading(db, reading_id, body, user["role"])
+    return {"ok": True}
+
+
+@app.post("/api/scan/{kind}")
+def scan(kind: str, body: dict, user=Depends(session)):
+    choice(kind, ("identity", "meter", "qr"), "Scan type")
+    if kind == "identity" and user["role"] != "owner":
+        raise AccessError("Owner access is required.", 403)
+    if kind == "qr":
+        meter_id = media.read_meter_qr(body.get("photo"))
+        with database() as db:
+            return require(one(db, "SELECT id,room,kind,location FROM meters WHERE id=? AND retired_on IS NULL",
+                               (meter_id,)), "This meter sticker is no longer active.")
+    return media.ocr(body.get("photo"), kind)
+
+
+@app.get("/api/photos/{photo_id}")
+def photo(photo_id: int, user=Depends(session)):
+    with database() as db:
+        picture = require(one(db, "SELECT kind,jpg FROM photos WHERE id=?", (photo_id,)), "Photo not found.")
+    if picture["kind"] != "meter" and user["role"] != "owner":
+        raise AccessError("Owner access is required.", 403)
+    return Response(picture["jpg"], media_type="image/jpeg")
+
+
+@app.get("/api/invoices")
+def invoices(user=Depends(owner)):
+    with database() as db:
+        result = []
+        rows = many(db, """
+            SELECT i.*,l.room,t.name AS tenant_name FROM invoices i JOIN leases l ON i.lease=l.id
+            JOIN tenants t ON t.id=l.tenant ORDER BY i.period_end DESC,i.id DESC
+        """)
+        for row in rows:
+            snapshot = row.pop("snapshot")
+            if snapshot:
+                row["totals"] = json.loads(snapshot)["totals"]
+                _, row["balance"] = ledger.payment_summary(db, row["id"], row["totals"])
+            result.append(row)
+        return result
+
+
+@app.post("/api/invoices/generate")
+def generate(body: dict, user=Depends(owner)):
+    with database(write=True) as db:
+        return {"created": ledger.create_drafts(db, today())}
+
+
+@app.get("/api/invoices/{invoice_id}")
+def get_invoice(invoice_id: int, user=Depends(owner)):
+    with database() as db:
+        return ledger.invoice_detail(db, ledger.invoice_by_id(db, invoice_id))
+
+
+@app.post("/api/invoices/{invoice_id}/{action}")
+def invoice_action(invoice_id: int, action: str, body: dict, user=Depends(owner)):
+    with database(write=True) as db:
+        if action == "issue":
+            ledger.issue_invoice(db, invoice_id)
+        elif action == "pay":
+            return {"id": ledger.post_payment(db, invoice_id, body)}
+        elif action == "void":
+            return {"id": ledger.void_invoice(db, invoice_id, body)}
+        else:
+            raise FormError("Select an invoice action.")
+    return {"ok": True}
+
+
+@app.post("/api/payments/{payment_id}/reverse")
+def payment_reverse(payment_id: int, body: dict, user=Depends(owner)):
+    with database(write=True) as db:
+        ledger.reverse_payment(db, payment_id, body)
+    return {"ok": True}
+
+
+def printed(html, filename, download):
+    if download:
+        return Response(media.pdf_bytes(html), media_type="application/pdf",
+                        headers={"Content-Disposition": f'attachment; filename="{filename}.pdf"'})
+    return HTMLResponse(html)
+
+
+@app.get("/print/invoice/{invoice_id}")
+def print_invoice(invoice_id: int, pdf: bool = False, user=Depends(owner)):
+    with database() as db:
+        record = ledger.invoice_by_id(db, invoice_id)
+        if record["status"] != "issued":
+            raise FormError("Issue the invoice before printing.")
+        html = media.invoice_document(db, ledger.invoice_detail(db, record))
+    return printed(html, f"invoice-RR-{invoice_id:05}", pdf)
+
+
+@app.get("/print/refund/{refund_id}")
+def print_refund(refund_id: int, pdf: bool = False, user=Depends(owner)):
+    with database() as db:
+        html = media.refund_document(db, refund_id)
+    return printed(html, f"refund-RF-{refund_id:05}", pdf)
+
+
+@app.get("/api/settings")
+def get_settings(user=Depends(owner)):
+    with database() as db:
+        settings = one(db, "SELECT * FROM configuration WHERE id=1")
+        settings["rates"] = [dict(sheet, rates=json.loads(sheet["rates"]))
+                             for sheet in many(db, "SELECT * FROM rate_sheets ORDER BY effective_on DESC")]
+        return settings
+
+
+@app.put("/api/settings")
+def settings(body: dict, user=Depends(owner)):
+    with database(write=True) as db:
+        ledger.save_configuration(db, body)
+    return {"ok": True}
+
+
+@app.put("/api/rates")
+def rates(body: dict, user=Depends(owner)):
+    with database(write=True) as db:
+        ledger.save_rates(db, body)
+    return {"ok": True}
+
+
+@app.get("/api/excel")
+def excel(floor: str = "", status: str = "", moved_after: str = "", full: bool = False,
+          template: bool = False, user=Depends(owner)):
+    with database() as db:
+        result = workbook.export_register(db, {"floor": floor, "status": status, "moved_after": moved_after}, full, template)
+    filename = "roomrent-import-template.xlsx" if template else "roomrent-tenant-register.xlsx"
+    return Response(result, media_type=EXCEL_TYPE, headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@app.post("/api/excel")
+def import_excel(body: dict, user=Depends(owner)):
+    with database(write=True) as db:
+        return workbook.import_register(db, body.get("file"), user["role"], body.get("apply") is True)
+
+
+@app.get("/health")
+def health():
+    return {"ok": True}
+
+
+app.mount("/", StaticFiles(directory=STATIC, html=True), name="app")

@@ -1,0 +1,844 @@
+"use strict";
+
+const root = document.querySelector("#root");
+const modal = document.querySelector("#dialog");
+const toast = document.querySelector("#toast");
+const state = {session: null, overview: null, page: "", floor: "", meterFloor: "", excel: null};
+const icons = {
+  house: '<path d="M3 10 12 3l9 7v10H3z"/><path d="M9 20v-7h6v7"/>',
+  grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+  room: '<path d="M4 21h16M6 21V3h12v18m-5-8h2"/>',
+  users: '<circle cx="9" cy="7" r="3"/><path d="M3 20v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3m1-16a3 3 0 0 1 0 6m2 3a4 4 0 0 1 3 4v3"/>',
+  meter: '<path d="M3 18a9 9 0 0 1 18 0v2H3zM12 17l4-6M7 15h.01M12 11h.01M17 15h.01"/>',
+  bill: '<path d="M5 3h14v18l-3-2-4 2-4-2-3 2zM8 8h8M8 12h8M8 16h4"/>',
+  sheet: '<path d="M5 3h10l4 4v14H5zM15 3v5h4M8 11h8M8 15h8M12 11v7"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M9 3h6l1 3 3 1 2 4-2 2v4l-4 3-3-1-3 1-4-3v-4l-2-2 2-4 3-1z"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  up: '<path d="M12 16V4m-4 4 4-4 4 4M4 15v5h16v-5"/>',
+  out: '<path d="M10 3H4v18h6m3-5 4-4-4-4m-5 4h13"/>',
+  tick: '<path d="m5 12 4 4L19 6"/>',
+  arrow: '<path d="M5 12h14m-6-6 6 6-6 6"/>',
+  qr: '<path d="M4 4h6v6H4zm10 0h6v6h-6zM4 14h6v6H4zm10 0h2v2h-2zm4 4h2v2h-2zm-4 2h2m4-6v2"/>',
+  time: '<circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/>',
+  wallet: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M16 12h2"/>',
+};
+function icon(name) {
+  return `<svg class="icon" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name] || ""}</svg>`;
+}
+const pages = {
+  overview: ["Overview", "grid"], rooms: ["Rooms", "room"], tenants: ["Tenants", "users"],
+  meters: ["Meter readings", "meter"], billing: ["Billing", "bill"], excel: ["Excel records", "sheet"],
+  settings: ["Settings", "gear"],
+};
+const labels = {
+  active: "Occupied", vacant: "Vacant", reserved: "Reserved", closed: "Moved out", cancelled: "Cancelled",
+  draft: "Draft", issued: "Issued", void: "Voided", overdue: "Overdue", partial: "Part paid", paid: "Paid",
+  ground: "Ground floor", upper: "Upper floor", unknown: "Floor to confirm",
+  electricity: "Electricity", water: "Water", wifi: "Wi-Fi", trash: "Trash", rent: "Room rent",
+  daily: "Daily", move_in: "Move-in", move_out: "Move-out", removed: "Replacement closing",
+  installed: "Replacement opening", cash: "Cash", bank: "Bank transfer", deposit: "Deposit deduction",
+  deduction: "Deduction", refund: "Refund",
+};
+const utilityKeys = ["electricity", "water"];
+const charges = [...utilityKeys, "wifi", "trash"];
+const currencies = [["USD", "USD"], ["KHR", "KHR"]];
+const owner = () => state.session?.role === "owner";
+const currentDay = () => state.session.today;
+const esc = value => String(value ?? "").replace(/[&<>"']/g, character => ({
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+})[character]);
+const label = value => labels[value] || value;
+const amount = (value, currency) => currency === "USD" ? (value / 100).toFixed(2) : String(value);
+const money = (value, currency) => currency === "USD"
+  ? `$${(value / 100).toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2})}`
+  : `${Number(value).toLocaleString("en-US")} ៛`;
+const twoMoney = values => `${money(values?.USD || 0, "USD")} <span class="suffix">/</span> ${money(values?.KHR || 0, "KHR")}`;
+const invoiceNo = id => `RR-${String(id).padStart(5, "0")}`;
+const unit = kind => kind === "electricity" ? "kWh" : "m³";
+const chip = value => `<span class="status ${esc(value)}">${esc(label(value))}</span>`;
+const empty = text => `<div class="empty">${esc(text)}</div>`;
+const action = (text, command, settings = {}) => `<button class="btn ${esc(settings.classes || "")}" type="button" data-action="${esc(command)}" ${settings.id == null ? "" : `data-id="${esc(settings.id)}"`}>${settings.icon ? icon(settings.icon) : ""}${esc(text)}</button>`;
+const link = (text, href, extra = "") => `<a class="btn ${esc(extra)}" href="${esc(href)}">${esc(text)}</a>`;
+const table = (headings, rows, fallback) => rows.length ? `<div class="table-wrap"><table><thead><tr>${headings.map(name => `<th>${esc(name)}</th>`).join("")}</tr></thead><tbody>${rows.map(row => `<tr>${row.map(cell => `<td>${cell}</td>`).join("")}</tr>`).join("")}</tbody></table></div>` : empty(fallback);
+const panel = (title, body, tools = "") => `<section class="panel"><header><h2>${esc(title)}</h2>${tools}</header>${body}</section>`;
+const head = (title, description, tools = "") => `<div class="pagehead"><div><h1>${esc(title)}</h1><p>${esc(description)}</p></div><div class="actions">${tools}</div></div>`;
+const options = (items, selected) => items.map(([value, name]) => `<option value="${esc(value)}" ${String(value) === String(selected ?? "") ? "selected" : ""}>${esc(name)}</option>`).join("");
+const input = (title, name, value = "", attrs = "") => `<label>${esc(title)}<input name="${esc(name)}" value="${esc(value)}" ${attrs}></label>`;
+const select = (title, name, items, current, attrs = "") => `<label>${esc(title)}<select name="${esc(name)}" aria-label="${esc(title)}" ${attrs}>${options(items, current)}</select></label>`;
+const row = (...parts) => `<div class="row">${parts.join("")}</div>`;
+const phoneFormat = 'autocomplete="tel" maxlength="50"';
+const decimalFormat = 'inputmode="decimal" required';
+const dateFormat = 'type="date" required';
+
+let toastTimer;
+function message(text) {
+  toast.textContent = text;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toast.textContent = ""; }, 4400);
+}
+async function api(path, body, method = "POST") {
+  const config = body === undefined ? {} : {
+    method, headers: {"Content-Type": "application/json", "X-CSRF-Token": state.session?.csrf || ""},
+    body: JSON.stringify(body),
+  };
+  const response = await fetch(path, config);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    if (response.status === 401 && path !== "/api/login") { state.session = null; showLogin(); }
+    throw Error(data.error || "The request could not be completed.");
+  }
+  return data;
+}
+const put = (path, body) => api(path, body, "PUT");
+const formValues = form => Object.fromEntries(new FormData(form));
+const byName = (form, name) => form.elements.namedItem(name);
+
+function showLogin() {
+  if (modal.open) modal.close();
+  root.innerHTML = `<main class="login"><section class="login-card"><span class="mark">${icon("house")}</span>
+  <h1>RoomRent</h1><p class="muted">Sign in to manage rooms and readings.</p>
+  <form id="login-form">
+    ${select("Account", "role", [["owner", "Owner"], ["staff", "Meter staff"]], "owner")}
+    ${input("Password", "password", "", 'type="password" required autocomplete="current-password"')}
+    <button class="btn primary" type="submit">Sign in</button><p class="form-error" role="alert"></p>
+  </form></section></main>`;
+  root.querySelector("form").addEventListener("submit", async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector("button");
+    button.disabled = true;
+    try {
+      await api("/api/login", formValues(form));
+      await openSession();
+    } catch (error) { form.querySelector(".form-error").textContent = error.message; }
+    finally { button.disabled = false; }
+  });
+}
+async function openSession() {
+  state.session = await api("/api/session");
+  await render();
+}
+window.addEventListener("hashchange", () => { if (state.session) render().catch(error => message(error.message)); });
+
+function shell(page, body) {
+  const entries = Object.entries(pages).filter(([id]) => owner() || ["overview", "rooms", "meters"].includes(id));
+  root.innerHTML = `<div class="layout"><aside class="sidebar">
+    <a class="brand" href="#overview"><span class="mark">${icon("house")}</span><span><strong>RoomRent</strong><small>Property management</small></span></a>
+    <nav aria-label="Main navigation">${entries.map(([id, [name, glyph]]) => `<a href="#${id}" ${page === id ? 'aria-current="page"' : ""}>${icon(glyph)}${esc(name)}</a>`).join("")}</nav>
+    <footer><small>${owner() ? "Owner access" : "Meter staff"}</small><button type="button" data-action="logout" aria-label="Sign out" title="Sign out">${icon("out")}</button></footer>
+    </aside><main class="workspace" id="content"><div class="topline"><span>${esc(pages[page][0])}</span><time datetime="${currentDay()}">${new Date(`${currentDay()}T12:00:00+07:00`).toLocaleDateString("en-GB", {dateStyle: "long", timeZone: "Asia/Phnom_Penh"})}</time></div>${body}</main></div>`;
+}
+async function render() {
+  const wanted = location.hash.slice(1);
+  const page = pages[wanted] && (owner() || ["overview", "rooms", "meters"].includes(wanted)) ? wanted : "overview";
+  state.page = page;
+  const urls = {rooms: "/api/agreements", tenants: "/api/tenants", billing: "/api/invoices", settings: "/api/settings"};
+  const [overview, content] = await Promise.all([
+    api("/api/overview"), urls[page] && owner() ? api(urls[page]) : Promise.resolve(null),
+  ]);
+  if (state.page !== page || !state.session) return;
+  state.overview = overview;
+  const views = {
+    overview: overviewView, rooms: roomsView, tenants: tenantsView, meters: metersView,
+    billing: billingView, excel: excelView, settings: settingsView,
+  };
+  shell(page, views[page](content));
+}
+async function done(text) {
+  if (modal.open) modal.close();
+  message(text);
+  await render();
+}
+function floorGroups(rooms) {
+  return ["ground", "upper", "unknown"].map(floor => {
+    const group = rooms.filter(room => (room.floor || "unknown") === floor);
+    if (!group.length) return "";
+    return `<div class="room-floor">${label(floor)} · ${group.length}</div><div class="room-grid">${group.map(room => `
+      <button class="room-card" type="button" data-action="room" data-id="${esc(room.id)}">
+        <strong>${esc(room.id)}</strong>${chip(room.state)}${room.tenant ? `<small>${esc(room.tenant)}</small>` : ""}
+      </button>`).join("")}</div>`;
+  }).join("") || empty("No rooms match this filter.");
+}
+function metric(title, value, description, glyph) {
+  return `<article class="metric"><div class="metric-title"><span class="icon-wrap">${icon(glyph)}</span>${esc(title)}</div><strong>${value}</strong><small>${esc(description)}</small></article>`;
+}
+function overviewView() {
+  const {rooms, meters, totals, counts} = state.overview;
+  const occupied = rooms.filter(room => room.state === "active").length;
+  const vacant = rooms.filter(room => room.state === "vacant").length;
+  const completed = meters.filter(meter => meter.last_date === currentDay()).length;
+  const mapped = rooms.every(room => room.floor);
+  const roomGrid = panel("Rooms by floor", floorGroups(rooms), link("View rooms", "#rooms", "small"));
+  const info = owner() ? panel("Property setup", [
+    ["Assign the two floors", mapped ? "11 ground floor · 10 upper floor." : "Confirm where each room is located.",
+      mapped ? "tick" : "room", action("Manage floors", "floors", {classes: "small"})],
+    ["Set rates and due dates", "Confirm utility rates and monthly fees.", "gear", link("Settings", "#settings", "small")],
+    ["Import tenant records", "Preview the register before saving.", "sheet", link("Excel", "#excel", "small")],
+  ].map(([title, desc, glyph, button]) => `<div class="step-row">${icon(glyph)}<div><strong>${title}</strong><small>${desc}</small></div>${button}</div>`).join(""))
+    : panel("Today's readings", `<p>${completed} of ${meters.length} meters have a reading today.</p>${action("Record reading", "reading", {classes: "primary"})}`);
+  return head("Property overview", "Track rooms, readings, and monthly invoices.",
+    action("Record reading", "reading", {classes: "primary", icon: "plus"})) +
+    `<div class="metrics">
+    ${metric("Occupied rooms", `${occupied} / ${rooms.length}`, "Across both floors", "room")}
+    ${metric("Vacant rooms", vacant, `${rooms.length - occupied - vacant} reserved`, "users")}
+    ${metric("Meters read today", `${completed} / ${meters.length}`, "Electricity and water", "meter")}
+    ${owner() ? metric("Open balances", twoMoney(totals), `${counts.overdue} overdue · ${counts.draft} draft`, "wallet") : metric("Rooms configured", rooms.filter(r => r.floor).length, "Floor assignments", "grid")}
+    </div><div class="split">${roomGrid}<div>${info}</div></div>`;
+}
+function roomsView(agreements) {
+  const rooms = state.overview.rooms.filter(room => !state.floor || (room.floor || "unknown") === state.floor);
+  const controls = `<div class="filters"><select aria-label="Room floor" data-change="room-floor">${options([["", "All floors"], ["ground", "Ground floor"], ["upper", "Upper floor"], ["unknown", "Floor to confirm"]], state.floor)}</select></div>`;
+  const buttons = owner() ? action("Assign floors", "floors") + action("Book room", "book", {classes: "primary", icon: "plus"}) : "";
+  const records = agreements ? agreements.filter(item => !state.floor || (item.floor || "unknown") === state.floor) : [];
+  return head("Rooms", "Manage availability, bookings, and rental agreements.", buttons) +
+    panel("Room list", controls + floorGroups(rooms)) + (agreements ? panel("Rental agreements",
+      table(["Room", "Tenant", "Status", "Move-in", "Move-out", ""], records.map(item => [
+        esc(item.room), esc(item.tenant_name), chip(item.state), esc(item.start_on || "—"), esc(item.end_on || "—"),
+        action("Open", "agreement", {id: item.id, classes: "small"}),
+      ]), "Rental agreements will appear here.")) : "");
+}
+function tenantsView(tenants) {
+  return head("Tenants", "Register tenants and manage their contact records.",
+    action("Register tenant", "tenant", {classes: "primary", icon: "plus"})) + panel("Tenant register",
+    table(["Tenant", "Phone", "Telegram", "Current rooms", ""], tenants.map(item => [
+      esc(item.name), esc(item.phone), esc(item.telegram || "—"), esc(item.rooms || "—"),
+      action("Open", "tenant", {id: item.id, classes: "small"}),
+    ]), "No tenants have been registered."), link("Excel records", "#excel", "small"));
+}
+function metersView() {
+  const {meters} = state.overview;
+  const rows = meters.filter(meter => !state.meterFloor || (meter.floor || "unknown") === state.meterFloor);
+  return head("Meter readings", "Photograph meter displays and keep a reading history.",
+    action("Record reading", "reading", {classes: "primary", icon: "plus"})) +
+    panel("Electricity and water meters", `<div class="filters"><select aria-label="Room floor" data-change="meter-floor">${options([["", "All floors"], ["ground", "Ground floor"], ["upper", "Upper floor"], ["unknown", "Floor to confirm"]], state.meterFloor)}</select></div>` +
+    table(["Room", "Meter", "Physical location", "Latest reading", "Date", ""], rows.map(meter => [
+      esc(meter.room), label(meter.kind), esc(meter.location || "To confirm"),
+      meter.last_value == null ? "—" : `${esc(meter.last_value)} ${unit(meter.kind)}`,
+      esc(meter.last_date || "—"),
+      `<div class="actions">${action("Record", "reading", {id: meter.id, classes: "small"})}${action("Open", "meter", {id: meter.id, classes: "small"})}</div>`,
+    ]), "No meters match this floor."));
+}
+function invoiceStatus(item) {
+  if (item.status !== "issued") return item.status;
+  if (!Object.values(item.balance || {}).some(Boolean)) return "paid";
+  if (item.due_on < currentDay()) return "overdue";
+  return Object.keys(item.balance || {}).some(key => item.balance[key] !== item.totals[key]) ? "partial" : "issued";
+}
+function billingView(invoices) {
+  return head("Billing", "Review drafts, issue invoices, and record payments.",
+    action("Generate due drafts", "generate", {classes: "primary", icon: "plus"})) +
+    panel("Monthly and final invoices", table(["Invoice", "Room", "Tenant", "Billing period", "Status", "Balance", ""], invoices.map(item => [
+      esc(invoiceNo(item.id)), esc(item.room), esc(item.tenant_name), `${esc(item.period_start)} → ${esc(item.period_end)}`,
+      chip(invoiceStatus(item)), item.balance ? twoMoney(item.balance) : "—",
+      action("Open", "invoice", {id: item.id, classes: "small"}),
+    ]), "Draft invoices appear when an agreement reaches its billing date."));
+}
+
+function dialog(title, body, wide = false) {
+  modal.classList.toggle("wide", wide);
+  modal.innerHTML = `<div class="dialog-head"><h2 id="dialog-title">${esc(title)}</h2><button type="button" aria-label="Close" data-action="close">×</button></div><div class="dialog-body">${body}</div>`;
+  if (!modal.open) modal.showModal();
+  return modal.querySelector(".dialog-body");
+}
+function formDialog(title, body, button, save, wide = false) {
+  const container = dialog(title, `<form>${body}<p class="form-error" role="alert"></p><div class="form-actions">
+    ${action("Cancel", "close")}<button class="btn primary" type="submit">${esc(button)}</button></div></form>`, wide);
+  const form = container.querySelector("form");
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const submit = form.querySelector('[type="submit"]');
+    const errorLine = form.querySelector(".form-error");
+    errorLine.textContent = "";
+    submit.disabled = true;
+    try { await save(form, formValues(form)); }
+    catch (error) { errorLine.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  return form;
+}
+function detail(rows) {
+  return `<dl>${rows.map(([key, value]) => `<dt>${esc(key)}</dt><dd>${value}</dd>`).join("")}</dl>`;
+}
+function openFloors() {
+  const rooms = state.overview.rooms;
+  const form = formDialog("Assign floors",
+    `<p>Select the 11 ground-floor rooms. The remaining 10 go on the upper floor.</p>
+    <div class="floor-checks">${rooms.map(room => `<label class="inline">
+    <input type="checkbox" name="ground" value="${esc(room.id)}" ${room.floor === "ground" ? "checked" : ""}>${esc(room.id)}</label>`).join("")}</div>
+    <p><strong data-counter></strong></p>`,
+    "Save floor assignments", async form => {
+      const ground = new FormData(form).getAll("ground");
+      await put("/api/floors", {ground});
+      await done("Floor assignments saved.");
+    });
+  const count = () => { form.querySelector("[data-counter]").textContent = `${new FormData(form).getAll("ground").length} / 11 selected`; };
+  form.addEventListener("change", count);
+  count();
+}
+function openRoom(roomId) {
+  const room = state.overview.rooms.find(item => item.id === roomId);
+  const meters = state.overview.meters.filter(item => item.room === roomId);
+  if (!room) throw Error("Room not found.");
+  dialog(`Room ${room.id}`, detail([
+    ["Floor", esc(label(room.floor || "unknown"))],
+    ["Occupancy", chip(room.state)],
+    ...(room.tenant ? [["Tenant", esc(room.tenant)]] : []),
+    ...(room.floor === "ground" ? [["Base rent", "$50.00 per month"]] : []),
+  ]) + `<div class="actions">${meters.map(meter => action(label(meter.kind), "meter", {id: meter.id})).join("")}
+   ${owner() ? (room.lease ? action("Open agreement", "agreement", {id: room.lease, classes: "primary"})
+     : action("Book room", "book", {id: room.id, classes: "primary"})) : ""}</div>`);
+}
+function dataUrl(file) {
+  return new Promise((resolve, reject) => {
+    if (!file || file.size > 6_000_000) { reject(Error("Choose a file up to 6 MB.")); return; }
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(Error("The selected file could not be read."));
+    reader.readAsDataURL(file);
+  });
+}
+async function pictureUrl(file) {
+  if (!file || file.size > 20_000_000) throw Error("Choose a photo up to 20 MB.");
+  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) throw Error("Choose a JPEG, PNG, or WebP photo.");
+  const image = await createImageBitmap(file);
+  try {
+    const scale = Math.min(1, 2150 / Math.max(image.width, image.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(image.width * scale));
+    canvas.height = Math.max(1, Math.round(image.height * scale));
+    const context = canvas.getContext("2d", {alpha: false});
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/jpeg", 0.9);
+  } finally { image.close(); }
+}
+function scanBox(title, key, note = "") {
+  return `<div class="scan-zone" data-scan-box="${esc(key)}">
+  <label>${esc(title)}<input type="file" accept="image/jpeg,image/png,image/webp" capture="environment" data-picture></label>
+  <small aria-live="polite" data-scan-note>${esc(note)}</small>
+  <img class="photo-preview" hidden alt="Selected photo" data-scan-image></div>`;
+}
+function capture(form, key, apply) {
+  const box = form.querySelector(`[data-scan-box="${key}"]`);
+  const source = box.querySelector("[data-picture]");
+  const note = box.querySelector("[data-scan-note]");
+  const preview = box.querySelector("[data-scan-image]");
+  let data = null;
+  let selection = 0;
+  let pending = false;
+  source.addEventListener("change", async () => {
+    const next = ++selection;
+    data = null;
+    preview.hidden = true;
+    if (!source.files[0]) { pending = false; return; }
+    pending = true;
+    note.textContent = "Reading photo…";
+    try {
+      const photo = await pictureUrl(source.files[0]);
+      if (next !== selection) return;
+      data = photo;
+      preview.src = photo;
+      preview.hidden = false;
+      const result = apply ? await apply(photo, () => next === selection) : "Photo ready to save.";
+      if (next === selection) note.textContent = result;
+    } catch (error) {
+      if (next === selection) note.textContent = error.message;
+    } finally {
+      if (next === selection) pending = false;
+    }
+  });
+  return () => {
+    if (pending) throw Error("Wait for the photo scan to finish.");
+    return data;
+  };
+}
+function fillSuggestions(form, field, result, suffix = "") {
+  const values = result.suggestions || [];
+  const input = byName(form, field);
+  if (values.length && !input.value) input.value = values[0];
+  if (result.message) return result.message;
+  if (!values.length) return "The number could not be read. Enter it from the display.";
+  return `Detected ${values.slice(0, 5).join(", ")}${suffix}. Confirm the correct value before saving.`;
+}
+
+async function openTenant(id) {
+  const person = id ? await api(`/api/tenants/${id}`) : {};
+  const banks = ["", "ABA", "ACLEDA", "Other"];
+  if (person.bank && !banks.includes(person.bank)) banks.push(person.bank);
+  const form = formDialog(id ? "Tenant record" : "Register tenant",
+    scanBox("Scan ID card", "identity", "Photograph the ID card and confirm the name and number.") +
+    (person.identity_photo ? `<p><a href="/api/photos/${person.identity_photo}" target="_blank" rel="noopener">Open saved ID photo</a></p>` : "") +
+    row(input("Full name", "name", person.name, 'required maxlength="120"'),
+        input("ID number", "identity_number", person.identity_number, 'maxlength="60"')) +
+    row(input("Phone number", "phone", person.phone, `required ${phoneFormat}`),
+        input("Telegram", "telegram", person.telegram, 'maxlength="100"')) +
+    row(select("Bank", "bank", banks.map(bank => [bank, bank || "Select a bank"]), person.bank),
+        input("Account holder", "bank_holder", person.bank_holder, 'maxlength="120"')) +
+    input("Account number", "bank_account", person.bank_account, 'maxlength="60"') +
+    `<label class="inline"><input type="checkbox" name="keep_photo" ${id && !person.identity_photo ? "" : "checked"}> Keep the selected ID photo in the private record</label>` +
+    (person.identity_photo ? '<label class="inline"><input type="checkbox" name="remove_photo"> Remove the saved photo</label>' : "") +
+    (person.agreements?.length ? '<hr class="divider"><h3>Rental agreements</h3>' + person.agreements.map(item =>
+      action(`Room ${item.room} · ${label(item.state)}`, "agreement", {id: item.id, classes: "small"})).join(" ") : ""),
+    "Save tenant", async (form, values) => {
+      const photo = image();
+      values.photo = byName(form, "keep_photo").checked ? photo : null;
+      values.remove_photo = Boolean(byName(form, "remove_photo")?.checked);
+      if (id) await put(`/api/tenants/${id}`, values);
+      else await api("/api/tenants", values);
+      await done("Tenant record saved.");
+    });
+  const image = capture(form, "identity", async (photo, current) => {
+    const result = await api("/api/scan/identity", {photo});
+    if (!current()) return "";
+    if (result.name && !byName(form, "name").value) byName(form, "name").value = result.name;
+    if (result.identity_number && !byName(form, "identity_number").value) byName(form, "identity_number").value = result.identity_number;
+    return result.message || (result.name || result.identity_number
+      ? "Confirm the scanned name and ID number before saving." : "No ID fields could be read. Enter them from the card.");
+  });
+}
+async function openBooking(roomId) {
+  const free = state.overview.rooms.filter(room => room.state === "vacant");
+  const tenants = await api("/api/tenants");
+  if (!free.length || !tenants.length) {
+    dialog("Book room", empty(!free.length ? "All rooms have a current reservation or tenant." : "Register a tenant before booking a room.") +
+      (tenants.length ? "" : `<p class="actions">${action("Register tenant", "tenant", {classes: "primary"})}</p>`));
+    return;
+  }
+  formDialog("Book room",
+    row(select("Room", "room", free.map(room => [room.id, `${room.id} · ${label(room.floor || "unknown")}`]), roomId),
+        select("Tenant", "tenant", tenants.map(item => [item.id, `${item.name} · ${item.phone}`]), "")) +
+    input("Booking date", "booked_on", currentDay(), dateFormat) +
+    row(input("Deposit received", "deposit", "", 'inputmode="decimal"'),
+        select("Deposit currency", "deposit_currency", currencies, "USD")) +
+    input("Deposit received on", "deposit_on", currentDay(), 'type="date"'),
+    "Save reservation", async (_, values) => {
+      const result = await api("/api/agreements", values);
+      await done("Room reserved.");
+      await openAgreement(result.id);
+    });
+}
+
+async function openReading(id) {
+  const meters = state.overview.meters;
+  const meterOptions = [["", "Select a meter"], ...meters.map(meter => [
+    meter.id, `Room ${meter.room} · ${label(meter.kind)}${meter.location ? " · " + meter.location : ""}`,
+  ])];
+  const form = formDialog("Record meter reading",
+    scanBox("Scan meter QR sticker", "qr", "The sticker selects the room and utility.") +
+    select("Meter", "meter", meterOptions, id, "required") +
+    '<p class="muted" data-last-reading></p>' +
+    scanBox("Photograph meter display", "display", "Fill the frame with the reading, including decimal digits.") +
+    row(input("Reading date", "on_date", currentDay(), dateFormat), input("Confirmed reading", "value", "", decimalFormat)),
+    "Save reading", async (_, values) => {
+      qrImage();
+      values.photo = meterImage();
+      await api("/api/readings", values);
+      await done("Meter reading saved.");
+    });
+  const selected = () => meters.find(meter => meter.id === Number(byName(form, "meter").value));
+  const summarize = () => {
+    const meter = selected();
+    form.querySelector("[data-last-reading]").textContent = meter && meter.last_value != null
+      ? `Last reading ${meter.last_value} ${unit(meter.kind)} on ${meter.last_date}` : "No previous reading saved.";
+  };
+  byName(form, "meter").addEventListener("change", summarize);
+  summarize();
+  const qrImage = capture(form, "qr", async (photo, current) => {
+    const hit = await api("/api/scan/qr", {photo});
+    if (!current()) return "";
+    byName(form, "meter").value = hit.id;
+    summarize();
+    return `Room ${hit.room} · ${label(hit.kind)} selected.`;
+  });
+  const meterImage = capture(form, "display", async (photo, current) => {
+    qrImage();
+    const result = await api("/api/scan/meter", {photo});
+    if (!current()) return "";
+    return fillSuggestions(form, "value", result, selected() ? ` ${unit(selected().kind)}` : "");
+  });
+}
+
+async function openMeter(id) {
+  const record = await api(`/api/meters/${id}/history`);
+  const meter = record.meter;
+  const active = !meter.retired_on;
+  const controls = active
+    ? action("Record reading", "reading", {id, classes: "primary"}) +
+      action("Meter sticker", "sticker", {id}) +
+      (owner() ? action("Edit location", "location", {id}) + action("Replace meter", "replace-meter", {id}) : "")
+    : "";
+  dialog(`Room ${meter.room} · ${label(meter.kind)}`,
+    detail([["Physical location", esc(meter.location || "To confirm")], ["Unit", unit(meter.kind)],
+      ...(active ? [] : [["Retired", esc(meter.retired_on)]])]) +
+    `<div class="actions">${controls}</div><hr class="divider"><h3>Reading history</h3>` +
+    table(["Date", "Reading", "Type", "Photo", ""], record.readings.map(read => [
+      esc(read.on_date), `${esc(read.value)} ${unit(meter.kind)}`, esc(label(read.purpose)),
+      read.photo ? `<a href="/api/photos/${read.photo}" target="_blank" rel="noopener">View</a>` : "—",
+      owner() && read.purpose === "daily" ? action("Correct", "correct-reading", {id: `${id}:${read.id}`, classes: "small"}) : "",
+    ]), "No readings have been saved."), true);
+}
+function openSticker(id) {
+  const meter = state.overview.meters.find(row => row.id === id);
+  if (!meter) throw Error("Meter not found.");
+  dialog(`QR sticker · Room ${meter.room}`, `<p>${label(meter.kind)} · ${esc(meter.location || "Location to confirm")}</p>
+    <img class="qr-sticker" src="/api/meters/${id}/sticker" alt="Meter QR sticker">
+    <p><a class="btn primary" download="room-${esc(meter.room)}-${meter.kind}.png" href="/api/meters/${id}/sticker">Download sticker</a></p>`);
+}
+function openLocation(id) {
+  const meter = state.overview.meters.find(row => row.id === id);
+  formDialog("Set meter location", input("Physical location", "location", meter.location, 'required maxlength="100"'),
+    "Save location", async (_, values) => {
+      await put(`/api/meters/${id}`, values);
+      await done("Meter location saved.");
+      await openMeter(id);
+    });
+}
+function openReplacement(id) {
+  const meter = state.overview.meters.find(row => row.id === id);
+  formDialog("Replace meter",
+    input("Replacement date", "on_date", currentDay(), dateFormat) +
+    row(input("Old meter closing value", "final", "", decimalFormat),
+        input("New meter opening value", "initial", "", decimalFormat)) +
+    input("New meter physical location", "location", meter.location, 'required maxlength="100"'),
+    "Save replacement", async (_, values) => {
+      const next = await api(`/api/meters/${id}/replace`, values);
+      await done("Meter replaced. Download a new QR sticker.");
+      await openMeter(next.id);
+    });
+}
+async function openCorrectReading(key) {
+  const [meterId, readingId] = key.split(":").map(Number);
+  const {readings} = await api(`/api/meters/${meterId}/history`);
+  const reading = readings.find(record => record.id === readingId);
+  formDialog("Correct reading", input("Confirmed reading", "value", reading.value, decimalFormat) +
+    input("Reason", "reason", "", 'required maxlength="300"'),
+    "Save correction", async (_, values) => {
+      await put(`/api/readings/${readingId}`, values);
+      await done("Reading corrected.");
+      await openMeter(meterId);
+    });
+}
+
+async function openAgreement(id) {
+  const record = await api(`/api/agreements/${id}`);
+  const depositIn = money(record.deposit, record.deposit_currency);
+  const held = money(record.held, record.deposit_currency);
+  const tools = [];
+  if (record.state === "reserved") {
+    tools.push(action("Move in", "move-in", {id, classes: "primary"}), action("Cancel reservation", "cancel-booking", {id}));
+  }
+  if (record.state === "active") tools.push(action("Move out", "move-out", {id, classes: "primary"}));
+  if (["closed", "cancelled"].includes(record.state) && record.held > 0) tools.push(action("Settle deposit", "settle", {id, classes: "primary"}));
+  const invoiceRows = record.invoices.map(invoice => [
+    esc(invoiceNo(invoice.id)), `${esc(invoice.period_start)} → ${esc(invoice.period_end)}`, chip(invoice.status),
+    action("Open", "invoice", {id: invoice.id, classes: "small"}),
+  ]);
+  const settlements = record.settlements.map(item => [
+    esc(label(item.kind)), money(item.amount, record.deposit_currency), esc(item.on_date),
+    esc(item.reason || label(item.method)),
+    item.kind === "refund" ? action("Print receipt", "print-refund", {id: item.id, classes: "small"}) + " " + link("Refund PDF", `/print/refund/${item.id}?pdf=true`, "small") : "—",
+  ]);
+  dialog(`Room ${record.room} · ${record.tenant_name}`, detail([
+    ["Status", chip(record.state)], ["Move-in", esc(record.start_on || "—")], ["Move-out", esc(record.end_on || "—")],
+    ...(record.billing_start_on && record.billing_start_on !== record.start_on
+      ? [["Billing begins", esc(record.billing_start_on)]] : []),
+    ["Monthly rent", record.rent == null ? "—" : money(record.rent, record.rent_currency)],
+    ["Billing day", esc(record.billing_day || "—")], ["Deposit received", depositIn],
+    ["Deposit remaining", held],
+  ]) + `<div class="actions">${tools.join("")}</div>` +
+    (record.vacancy ? `<p class="notice">Vacancy usage ${esc(record.vacancy.from)} → ${esc(record.vacancy.to)}:
+       ${utilityKeys.map(key => `${esc(record.vacancy.usage[key] ?? "—")} ${unit(key)}`).join(" · ")}</p>` : "") +
+    '<hr class="divider"><h3>Invoices</h3>' +
+    table(["Invoice", "Period", "Status", ""], invoiceRows, "No invoices yet.") +
+    '<hr class="divider"><h3>Deposit history</h3>' +
+    table(["Action", "Amount", "Date", "Details", ""], settlements, "No deposit settlements yet."), true);
+}
+async function openHandover(id, movingIn) {
+  const agreement = await api(`/api/agreements/${id}`);
+  const rent = movingIn ? row(input("Monthly rent", "rent", agreement.floor === "ground" ? "50" : "", decimalFormat),
+    select("Rent currency", "rent_currency", currencies, "USD")) +
+    input("Billing day", "billing_day", "", 'type="number" min="1" max="31" placeholder="Use property setting or move-in day"') : "";
+  const form = formDialog(`Move ${movingIn ? "in" : "out"} · Room ${agreement.room}`,
+    input(movingIn ? "Move-in date" : "Move-out date", movingIn ? "start_on" : "end_on", currentDay(), dateFormat) + rent +
+    utilityKeys.map(kind => scanBox(`Photograph ${kind} display`, kind) +
+      input(`Confirmed ${kind} reading (${unit(kind)})`, kind, "", decimalFormat)).join(""),
+    movingIn ? "Complete move-in" : "Close agreement", async (_, values) => {
+      values.readings = Object.fromEntries(utilityKeys.map(kind => [kind, {value: values[kind], photo: captures[kind]()}]));
+      await api(`/api/agreements/${id}/move-${movingIn ? "in" : "out"}`, values);
+      await done(movingIn ? "Tenant moved in." : "Agreement closed. Review the final invoice and deposit.");
+      await openAgreement(id);
+    });
+  const captures = Object.fromEntries(utilityKeys.map(kind => [kind,
+    capture(form, kind, async (photo, current) => {
+      const result = await api("/api/scan/meter", {photo});
+      return current() ? fillSuggestions(form, kind, result, ` ${unit(kind)}`) : "";
+    })
+  ]));
+}
+function openCancel(id) {
+  formDialog("Cancel reservation", "<p>The room becomes vacant. Any deposit stays on this record for settlement.</p>",
+    "Cancel reservation", async () => {
+      await api(`/api/agreements/${id}/cancel`, {});
+      await done("Reservation cancelled.");
+      await openAgreement(id);
+    });
+}
+async function openSettlement(id) {
+  const lease = await api(`/api/agreements/${id}`);
+  const bank = [lease.bank.bank, lease.bank.bank_holder, lease.bank.bank_account].filter(Boolean);
+  const choices = lease.invoices.filter(invoice => invoice.status === "issued");
+  const form = formDialog("Settle booking deposit", detail([
+    ["Deposit remaining", money(lease.held, lease.deposit_currency)],
+    ["Bank details", bank.length ? esc(bank.join(" · ")) : "No bank details recorded"],
+  ]) + row(select("Settlement type", "kind", [["refund", "Refund"], ["deduction", "Agreed deduction"]], "refund"),
+    input(`Amount in ${lease.deposit_currency}`, "amount", amount(lease.held, lease.deposit_currency), decimalFormat)) +
+    input("Date", "on_date", currentDay(), dateFormat) +
+    '<div data-settlement="refund">' +
+      row(select("Refund method", "method", [["cash", "Cash"], ["bank", "Bank transfer"]], "cash"),
+        input("Transfer reference", "reference", "", 'maxlength="100"')) +
+      '<p class="muted">Confirm the bank details with the tenant and save the refund after returning the money.</p></div>' +
+    '<div data-settlement="deduction" hidden>' +
+      input("Reason for deduction", "reason", "", 'maxlength="300"') +
+      select("Apply to an unpaid invoice", "invoice", [["", "Record a separate deduction"],
+        ...choices.map(invoice => [invoice.id, invoiceNo(invoice.id)])], "") + '</div>',
+    "Save settlement", async (_, values) => {
+      await api(`/api/agreements/${id}/settle`, values);
+      await done("Deposit settlement saved.");
+      await openAgreement(id);
+    });
+  const switchKind = () => {
+    const kind = byName(form, "kind").value;
+    for (const entry of form.querySelectorAll("[data-settlement]")) {
+      entry.hidden = entry.dataset.settlement !== kind;
+      for (const field of entry.querySelectorAll("input, select")) field.disabled = entry.hidden;
+    }
+  };
+  byName(form, "kind").addEventListener("change", switchKind);
+  switchKind();
+}
+
+async function openInvoice(id) {
+  const item = await api(`/api/invoices/${id}`);
+  const status = invoiceStatus(item);
+  const lineRows = (item.lines || []).map(line => [
+    esc(label(line.kind)), esc(line.opening ?? "—"), esc(line.closing ?? "—"),
+    line.usage != null ? `${esc(line.usage)} ${unit(line.kind)}` : line.prorated ? `${line.days}/${line.nominal_days} days` : "—",
+    `${esc(line.rate)} ${esc(line.currency)}`,
+    money(line.amount, line.currency),
+  ]);
+  const actions = [];
+  if (item.status === "draft" && !item.issues?.length) {
+    actions.push(action("Issue invoice", "issue", {id, classes: "primary"}));
+  }
+  if (item.status === "issued") {
+    actions.push(action("Print Khmer invoice", "print-invoice", {id, icon: "bill"}));
+    actions.push(link("Download PDF", `/print/invoice/${id}?pdf=true`));
+    if (Object.values(item.balance).some(Boolean)) actions.push(action("Record payment", "payment", {id, classes: "primary"}));
+    actions.push(action("Void for correction", "void-invoice", {id, classes: "negative"}));
+  }
+  const payments = (item.payments || []).map(item => [
+    esc(item.on_date), money(item.amount, item.currency), esc(label(item.method)),
+    esc(item.reversed_reason || item.reference || "—"),
+    !item.reversed_reason && item.method !== "deposit"
+      ? action("Reverse", "reverse-payment", {id: `${id}:${item.id}`, classes: "small"}) : "",
+  ]);
+  dialog(`${invoiceNo(id)} · Room ${item.room}`, detail([
+    ["Tenant", esc(item.tenant_name)], ["Status", chip(status)],
+    ["Period", `${esc(item.period_start)} → ${esc(item.period_end)}`],
+    ...(item.issued_on ? [["Issued", esc(item.issued_on)], ["Due date", esc(item.due_on)]] : []),
+    ...(item.void_reason ? [["Correction reason", esc(item.void_reason)]] : []),
+  ]) + (item.issues?.length ? `<ul class="notice">${item.issues.map(issue => `<li>${esc(issue)}</li>`).join("")}</ul>` : "") +
+  table(["Charge", "Opening", "Closing", "Usage", "Unit rate", "Amount"], lineRows, "No charge lines are available.") +
+  (item.totals ? `<hr class="divider">${detail([["Invoice total", twoMoney(item.totals)], ["Remaining balance", twoMoney(item.balance)]])}` : "") +
+  `<div class="actions">${actions.join("")}</div>` +
+  (item.status === "issued" ? '<hr class="divider"><h3>Payment history</h3>' +
+    table(["Date", "Amount", "Method", "Reference or reason", ""], payments, "No payments recorded.") : ""), true);
+}
+async function openPayment(id) {
+  const item = await api(`/api/invoices/${id}`);
+  const options = currencies.filter(([currency]) => item.balance[currency] > 0);
+  if (!options.length) throw Error("This invoice is already paid.");
+  const form = formDialog("Record payment",
+    detail([["Outstanding", twoMoney(item.balance)]]) +
+    row(select("Currency", "currency", options, options[0][0]),
+      input("Payment amount", "amount", amount(item.balance[options[0][0]], options[0][0]), decimalFormat)) +
+    input("Payment date", "on_date", currentDay(), dateFormat) +
+    row(select("Method", "method", [["cash", "Cash"], ["bank", "Bank transfer"]], "cash"),
+      input("Transfer reference", "reference", "", 'maxlength="100"')),
+    "Save payment", async (_, values) => {
+      await api(`/api/invoices/${id}/pay`, values);
+      await done("Payment recorded.");
+      await openInvoice(id);
+    });
+  byName(form, "currency").addEventListener("change", event => {
+    byName(form, "amount").value = amount(item.balance[event.target.value], event.target.value);
+  });
+  byName(form, "method").addEventListener("change", event => {
+    byName(form, "reference").required = event.target.value === "bank";
+  });
+}
+function openCorrection(id, payment = false) {
+  const [invoice, paymentId] = String(id).split(":").map(Number);
+  const title = payment ? "Reverse payment" : "Void invoice for correction";
+  formDialog(title,
+    input("Reason", "reason", "", 'required maxlength="300"'), title, async (_, values) => {
+      const result = await api(payment ? `/api/payments/${paymentId}/reverse` : `/api/invoices/${invoice}/void`, values);
+      await done(payment ? "Payment reversed." : "Invoice voided. A replacement draft is ready.");
+      await openInvoice(result.id || invoice);
+    });
+}
+function printDocument(kind, id) {
+  const preview = window.open(`/print/${kind}/${id}`, "_blank");
+  if (!preview) { message("Allow a new tab for the print preview."); return; }
+  preview.addEventListener("load", () => {
+    if (preview.location.pathname.startsWith(`/print/${kind}/`)) preview.print();
+  }, {once: true});
+}
+function excelView() {
+  const status = [["", "All agreement statuses"], ...["vacant", "reserved", "active", "closed", "cancelled"].map(key => [key, label(key)])];
+  const imported = state.excel;
+  const issues = imported?.result.issues || [];
+  const upload = `<form id="excel-import">
+  <label>Tenant workbook<input type="file" name="file" accept=".xlsx" required></label>
+  <p class="muted">Use the Rooms and Tenants tabs in the template. Paste values from your existing register into the matching columns.</p>
+  <button type="submit" class="btn primary">Preview workbook</button> ${link("Download template", "/api/excel?template=true")}
+  <p class="form-error" role="alert"></p></form>`;
+  const preview = imported ? `<hr class="divider"><h3>Import preview</h3>
+    ${issues.length ? `<ul class="notice">${issues.map(issue => `<li>${esc(issue)}</li>`).join("")}</ul>` : ""}
+    ${table(["Room", "Tenant", "Status"], imported.result.preview.map(row => [esc(row.room), esc(row.name), chip(row.status)]), "No tenant rows. The workbook may contain floor assignments only.")}
+    ${issues.length ? "" : `<div class="actions">${action("Apply import", "apply-excel", {classes: "primary"})}</div>`}` : "";
+  const exportForm = `<form id="excel-export">
+  ${select("Floor", "floor", [["", "All floors"], ["ground", "Ground floor"], ["upper", "Upper floor"]], "")}
+  ${select("Status", "status", status, "")}
+  ${input("Moved out on or after", "moved_after", "", 'type="date"')}
+  <label class="inline"><input name="full" type="checkbox"> Include full ID and bank details</label>
+  <div><button class="btn primary" type="submit">Download Excel register</button></div>
+  </form>`;
+  return head("Excel records", "Import and export the tenant register.") +
+    `<div class="split even">${panel("Import tenant records", upload + preview)}${panel("Export tenant records", exportForm)}</div>`;
+}
+function settingsView(settings) {
+  const qr = settings.payment_qr ? `<p><a href="/api/photos/${settings.payment_qr}" target="_blank" rel="noopener">View saved QR</a></p>` : "";
+  const property = `<form id="property-settings">
+    ${input("Property name", "business_name", settings.business_name, 'required maxlength="100"')}
+    ${input("Address", "address", settings.address, 'maxlength="280"')}
+    ${input("Property phone", "phone", settings.phone, phoneFormat)}
+    ${row(input("Days to pay after issue", "due_days", settings.due_days, 'type="number" min="0" max="60"'),
+    input("Shared billing day", "billing_day", settings.billing_day, 'type="number" min="1" max="31" placeholder="Individual billing days"'))}
+    ${select("Partial month", "proration", [["", "Choose a billing rule"], ["daily", "Prorate by days"], ["full", "Charge full monthly fees"]], settings.proration)}
+    <label>Owner payment QR<input type="file" name="photo" accept="image/jpeg,image/png,image/webp"></label>
+    ${qr}
+    ${qr ? '<label class="inline"><input name="remove_qr" type="checkbox"> Remove QR from future invoices</label>' : ""}
+    <p class="form-error" role="alert"></p>
+    <div><button type="submit" class="btn primary">Save property settings</button></div></form>`;
+  const last = settings.rates.find(rate => rate.effective_on <= currentDay())?.rates || {};
+  const prices = `<form id="rates-settings">
+    ${input("Effective date", "effective_on", currentDay(), dateFormat)}
+    ${charges.map(key => row(input(`${label(key)} ${utilityKeys.includes(key) ? "per " + unit(key) : "per month"}`, key, last[key]?.rate || "", decimalFormat),
+      select("Currency", `${key}_currency`, currencies, last[key]?.currency || "KHR"))).join("")}
+    <p class="muted">The prices in effect at the opening of a billing period apply to that period.</p>
+    <p class="form-error" role="alert"></p>
+    <div><button type="submit" class="btn primary">Save price schedule</button></div></form>
+    <hr class="divider"><h3>Price history</h3>
+    ${table(["From", ...charges.map(label)], settings.rates.map(sheet => [
+      esc(sheet.effective_on), ...charges.map(key => `${esc(sheet.rates[key].rate)} ${esc(sheet.rates[key].currency)}`),
+    ]), "No prices have been confirmed.")}`;
+  return head("Settings", "Set property details, payment terms, and utility prices.") +
+    `<div class="split even">${panel("Property and payment terms", property)}${panel("Utility and fixed fees", prices)}</div>`;
+}
+
+const handlers = {
+  logout: async () => { await api("/api/logout", {}); state.session = null; state.excel = null; showLogin(); },
+  close: () => modal.close(),
+  floors: openFloors,
+  room: (id, key) => openRoom(key),
+  tenant: openTenant,
+  book: (id, key) => openBooking(key),
+  agreement: openAgreement,
+  "move-in": id => openHandover(id, true),
+  "move-out": id => openHandover(id, false),
+  "cancel-booking": openCancel,
+  settle: openSettlement,
+  meter: openMeter,
+  reading: openReading,
+  sticker: openSticker,
+  location: openLocation,
+  "replace-meter": openReplacement,
+  "correct-reading": (_, key) => openCorrectReading(key),
+  invoice: openInvoice,
+  payment: openPayment,
+  "print-invoice": id => printDocument("invoice", id),
+  "print-refund": id => printDocument("refund", id),
+  "void-invoice": id => openCorrection(id),
+  "reverse-payment": (_, key) => openCorrection(key, true),
+  generate: async () => {
+    const result = await api("/api/invoices/generate", {});
+    await done(result.created ? `${result.created} draft invoices created.` : "All due drafts are up to date.");
+  },
+  issue: id => formDialog("Issue Khmer invoice",
+    "<p>Check the billing period and charges before issuing this invoice.</p>", "Issue invoice", async () => {
+      await api(`/api/invoices/${id}/issue`, {});
+      await done("Invoice issued.");
+      await openInvoice(id);
+    }),
+  "apply-excel": async () => {
+    const current = state.excel;
+    if (!current) return;
+    const result = await api("/api/excel", {file: current.file, apply: true});
+    state.excel = result.applied ? null : {file: current.file, result};
+    await done(result.applied ? "Workbook imported." : "Review the workbook issues before importing.");
+  },
+};
+
+document.addEventListener("click", async event => {
+  const button = event.target.closest("[data-action]");
+  if (!button) return;
+  const handler = handlers[button.dataset.action];
+  if (!handler) return;
+  try {
+    await handler(Number(button.dataset.id) || null, button.dataset.id);
+  } catch (error) { message(error.message); }
+});
+root.addEventListener("change", event => {
+  const field = event.target;
+  if (field.dataset.change === "room-floor") state.floor = field.value;
+  else if (field.dataset.change === "meter-floor") state.meterFloor = field.value;
+  else return;
+  render().catch(error => message(error.message));
+});
+root.addEventListener("submit", async event => {
+  const form = event.target;
+  if (!["property-settings", "rates-settings", "excel-import", "excel-export"].includes(form.id)) return;
+  event.preventDefault();
+  const values = formValues(form);
+  const errorLine = form.querySelector(".form-error");
+  const submit = form.querySelector('[type="submit"]');
+  submit.disabled = true;
+  if (errorLine) errorLine.textContent = "";
+  try {
+    if (form.id === "property-settings") {
+      values.photo = values.photo.size ? await pictureUrl(values.photo) : null;
+      values.remove_qr = byName(form, "remove_qr")?.checked === true;
+      await put("/api/settings", values);
+      await done("Property settings saved.");
+    } else if (form.id === "rates-settings") {
+      const fields = Object.fromEntries(charges.map(key => [key, {rate: values[key], currency: values[`${key}_currency`]}]));
+      await put("/api/rates", {effective_on: values.effective_on, ...fields});
+      await done("Prices saved.");
+    } else if (form.id === "excel-import") {
+      const file = await dataUrl(values.file);
+      const result = await api("/api/excel", {file});
+      state.excel = {file, result};
+      await render();
+    } else {
+      values.full = values.full ? "true" : "false";
+      window.location.assign(`/api/excel?${new URLSearchParams(values)}`);
+    }
+  } catch (error) {
+    if (errorLine) errorLine.textContent = error.message;
+    else message(error.message);
+  } finally { submit.disabled = false; }
+});
+
+openSession().catch(() => showLogin());

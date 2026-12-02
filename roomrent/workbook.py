@@ -1,0 +1,233 @@
+import base64
+import binascii
+import io
+import zipfile
+from datetime import date, datetime
+
+from openpyxl import Workbook, load_workbook
+from openpyxl.styles import Font, PatternFill
+from openpyxl.utils import get_column_letter
+
+from .business import create_booking, move_in, room_list, save_tenant, set_floors
+from .store import FormError, many, one
+
+ROOM_HEADERS = ("room_number", "floor")
+TENANT_HEADERS = (
+    "room_number", "name", "phone", "telegram", "identity_number", "bank",
+    "bank_holder", "bank_account", "status", "booking_date", "move_in_date", "billing_start_on", "rent",
+    "rent_currency", "billing_day", "deposit", "deposit_currency", "deposit_date",
+    "opening_electricity", "opening_water",
+)
+
+
+def style(sheet):
+    sheet.freeze_panes = "A2"
+    sheet.auto_filter.ref = sheet.dimensions
+    for cell in sheet[1]:
+        cell.fill = PatternFill("solid", fgColor="173C38")
+        cell.font = Font(color="FFFFFF", bold=True)
+    for column in sheet.columns:
+        width = max(len(str(cell.value or "")) for cell in column)
+        sheet.column_dimensions[get_column_letter(column[0].column)].width = max(14, min(38, width + 4))
+
+
+def append(sheet, fields):
+    sheet.append(fields)
+    for cell in sheet[sheet.max_row]:
+        if isinstance(cell.value, str):
+            cell.data_type = "s"
+
+
+def bytes_of(book):
+    output = io.BytesIO()
+    book.save(output)
+    return output.getvalue()
+
+
+def export_register(db, filters, full=False, template=False):
+    book = Workbook()
+    rooms = book.active
+    rooms.title = "Rooms"
+    append(rooms, ROOM_HEADERS)
+    register = book.create_sheet("Tenants")
+    public = ("room_number", "floor", "name", "phone", "telegram", "status", "booking_date",
+              "move_in_date", "billing_start_on", "move_out_date", "rent", "rent_currency", "billing_day",
+              "deposit", "deposit_currency", "deposit_date", "deposit_returned",
+              "deposit_deducted", "deposit_remaining", "deposit_status")
+    private = ("identity_number", "bank", "bank_holder", "bank_account")
+    headers = TENANT_HEADERS if template else (*public, *(private if full else ()))
+    append(register, headers)
+    for room in room_list(db):
+        if template or not filters.get("floor") or room["floor"] == filters["floor"]:
+            if template or not filters.get("status") or room["state"] == filters["status"] or filters["status"] in ("closed", "cancelled"):
+                append(rooms, (room["id"], room["floor"] or ""))
+    if template:
+        guide = book.create_sheet("Instructions")
+        for row in (
+            ("Step", "Instruction"),
+            ("Rooms", "Enter the correct floor for each room using ground or upper. Confirm 11 ground and 10 upper."),
+            ("Tenants", "Copy tenant rows into this sheet. Enter reserved or active in status. Leave vacant rooms on Rooms only."),
+            ("Dates", "Use YYYY-MM-DD. Active agreements require the verified move-in date and both opening meter readings."),
+            ("Existing tenants", "If billing starts later than move-in, enter billing_start_on and the readings from that date."),
+            ("Text values", "Format room, phone, ID, and bank account columns as Text before pasting."),
+            ("Amounts", "Enter numbers without currency symbols and select USD or KHR in currency columns."),
+            ("Privacy", "Keep this workbook private. The blank template has no tenant data."),
+        ):
+            append(guide, row)
+        style(guide)
+    else:
+        rows = many(db, """
+            SELECT l.*, r.floor, t.name, t.phone, t.telegram,
+                   t.identity_number,t.bank,t.bank_holder,t.bank_account,
+                   COALESCE((SELECT SUM(s.amount) FROM settlements s WHERE s.lease=l.id AND s.kind='refund'),0) AS refunded,
+                   COALESCE((SELECT SUM(s.amount) FROM settlements s WHERE s.lease=l.id AND s.kind='deduction'),0) AS deducted
+            FROM leases l JOIN rooms r ON r.id=l.room JOIN tenants t ON t.id=l.tenant
+            ORDER BY l.room,l.id
+        """)
+        for row in rows:
+            if (filters.get("floor") and row["floor"] != filters["floor"]) or (
+                filters.get("status") and row["state"] != filters["status"]
+            ) or (filters.get("moved_after") and (not row["end_on"] or row["end_on"] < filters["moved_after"])):
+                continue
+            def display(value, currency):
+                return value / 100 if value is not None and currency == "USD" else value
+            currency = row["deposit_currency"]
+            remainder = row["deposit"] - row["refunded"] - row["deducted"]
+            state = "No deposit" if not row["deposit"] else "Settled" if not remainder else (
+                "Held" if row["state"] in ("reserved", "active") else "Refund or deduction pending"
+            )
+            fields = [
+                row["room"], row["floor"], row["name"], row["phone"], row["telegram"],
+                row["state"], row["booked_on"], row["start_on"], row["billing_start_on"], row["end_on"],
+                display(row["rent"], row["rent_currency"]), row["rent_currency"], row["billing_day"],
+                display(row["deposit"], currency), currency, row["deposit_on"], display(row["refunded"], currency),
+                display(row["deducted"], currency), display(remainder, currency), state,
+            ]
+            if full:
+                fields.extend(row[key] for key in private)
+            append(register, fields)
+    style(rooms)
+    style(register)
+    return bytes_of(book)
+
+
+def open_upload(value):
+    if not isinstance(value, str) or len(value) > 8_400_000:
+        raise FormError("Choose an Excel .xlsx workbook up to 6 MB.")
+    try:
+        raw = base64.b64decode(value.split(",", 1)[1], validate=True)
+        stream = io.BytesIO(raw)
+        with zipfile.ZipFile(stream) as archive:
+            entries = archive.infolist()
+            if len(entries) > 500 or sum(item.file_size for item in entries) > 24_000_000:
+                raise FormError("This workbook is too large. Use the tenant import template.")
+        stream.seek(0)
+        return load_workbook(stream, read_only=True, data_only=False, keep_links=False)
+    except FormError:
+        raise
+    except (IndexError, OSError, binascii.Error, zipfile.BadZipFile, KeyError, ValueError) as error:
+        raise FormError("Open the tenant import template in Excel and save it as .xlsx.") from error
+
+
+def clean_cell(cell):
+    if cell.data_type == "f":
+        raise FormError("Paste formulas as values before importing.")
+    value = cell.value
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    return "" if value is None else str(value).strip()
+
+
+def sheet_rows(sheet, allowed, required):
+    if sheet.max_row and sheet.max_row > 350 or sheet.max_column and sheet.max_column > 40:
+        raise FormError("The worksheet is too large. Copy the records into the import template.")
+    cells = sheet.iter_rows(max_row=min(sheet.max_row or 350, 350), max_col=min(sheet.max_column or 40, 40))
+    headings = [clean_cell(cell).lower() for cell in next(cells, ())]
+    if not set(required) <= set(headings) or any(headings.count(key) > 1 for key in required):
+        raise FormError(f"The {sheet.title} worksheet needs the template column names.")
+    for number, row in enumerate(cells, 2):
+        values = {heading: clean_cell(cell) for heading, cell in zip(headings, row)
+                  if heading in allowed}
+        if any(values.values()):
+            yield number, values
+
+
+def room_code(value):
+    return value.zfill(3) if value.isascii() and value.isdecimal() and len(value) <= 3 else value
+
+
+def import_tenant(db, fields, user):
+    room = room_code(fields.get("room_number", ""))
+    if not room:
+        raise FormError("Enter a room number.")
+    name = fields.get("name", "")
+    phone = fields.get("phone", "")
+    identity = fields.get("identity_number", "")
+    tenant = one(db, "SELECT id,name,phone FROM tenants WHERE identity_number=? AND identity_number<>''", (identity,))
+    if tenant and (tenant["name"], tenant["phone"]) != (name, phone):
+        raise FormError("This ID matches a tenant with different contact details. Verify the records first.")
+    if not tenant:
+        tenant = one(db, "SELECT id FROM tenants WHERE name=? AND phone=? AND identity_number=?",
+                     (name, phone, identity))
+    identifier = tenant["id"] if tenant else save_tenant(db, fields)
+    start = fields.get("move_in_date")
+    status = fields.get("status")
+    if status not in ("active", "reserved"):
+        raise FormError("Enter active or reserved in the status column.")
+    agreement = create_booking(db, {
+        "room": room, "tenant": identifier, "booked_on": fields.get("booking_date") or start,
+        "deposit": fields.get("deposit"), "deposit_currency": fields.get("deposit_currency") or "USD",
+        "deposit_on": fields.get("deposit_date"),
+    })
+    if status == "active":
+        move_in(db, agreement, {
+            "start_on": start, "billing_start_on": fields.get("billing_start_on"), "rent": fields.get("rent"), "rent_currency": fields.get("rent_currency"),
+            "billing_day": fields.get("billing_day"),
+            "readings": {kind: {"value": fields.get(f"opening_{kind}")} for kind in ("electricity", "water")},
+        }, user)
+    return {"room": room, "name": name, "status": status}
+
+
+def import_register(db, value, user, apply=False):
+    workbook = open_upload(value)
+    issues = []
+    preview = []
+    db.execute("SAVEPOINT workbook")
+    try:
+        if "Rooms" in workbook.sheetnames:
+            room_rows = list(sheet_rows(workbook["Rooms"], ROOM_HEADERS, ROOM_HEADERS))
+            if any(fields.get("floor") for _, fields in room_rows):
+                mapped = {}
+                known = {room["id"] for room in room_list(db)}
+                for number, fields in room_rows:
+                    room = room_code(fields["room_number"])
+                    floor = fields["floor"].lower()
+                    if room not in known or room in mapped or floor not in ("ground", "upper"):
+                        issues.append(f"Rooms row {number}: check the room number, duplicate, and floor.")
+                    mapped[room] = floor
+                if not issues:
+                    if mapped.keys() != known:
+                        issues.append("Rooms: assign a floor to all 21 room numbers.")
+                    else:
+                        set_floors(db, {"ground": [room for room, floor in mapped.items() if floor == "ground"]})
+        if "Tenants" in workbook.sheetnames:
+            for number, fields in sheet_rows(workbook["Tenants"], TENANT_HEADERS,
+                                              ("room_number", "name", "phone", "status")):
+                db.execute("SAVEPOINT tenant_row")
+                try:
+                    preview.append(import_tenant(db, fields, user))
+                except FormError as error:
+                    db.execute("ROLLBACK TO tenant_row")
+                    issues.append(f"Tenants row {number}: {error}")
+                finally:
+                    db.execute("RELEASE tenant_row")
+        elif "Rooms" not in workbook.sheetnames:
+            raise FormError("The workbook needs a Rooms or Tenants worksheet. Use the import template.")
+    finally:
+        workbook.close()
+        if issues or not apply:
+            db.execute("ROLLBACK TO workbook")
+        db.execute("RELEASE workbook")
+    return {"issues": issues, "preview": preview, "applied": apply and not issues}

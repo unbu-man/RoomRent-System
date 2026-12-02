@@ -1,4 +1,54 @@
-# RoomRent-System MVP Plan
+# RoomRent-System
+
+RoomRent-System manages rooms, tenants, meter photos, Khmer invoices, payments, and deposit refunds for a 21-room property in Cambodia.
+
+## Run the app
+
+### With Docker
+
+1. Copy `.env.example` to `.env`. Set an owner password of at least 12 characters. Set a separate staff password if someone else will record meter readings.
+2. Run `docker compose up --build`.
+3. Open [http://127.0.0.1:8000](http://127.0.0.1:8000) and sign in as Owner.
+
+The Docker volume named `records` keeps the SQLite database and photos across restarts. Back up the private database with SQLite's online backup facility before upgrades or bulk imports.
+
+### With Python
+
+Use Python 3.12, Tesseract with `eng` and `khm` language data, and the Noto Sans Khmer font. On macOS, Homebrew provides Tesseract and its language data through `tesseract` and `tesseract-lang`. Set `ROOMRENT_CHROMIUM` to the path of an installed Chromium-compatible browser if you use a system browser for PDF downloads.
+
+```sh
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m playwright install chromium --only-shell
+export ROOMRENT_OWNER_PASSWORD='replace-with-your-own-password'
+python -m uvicorn roomrent.app:app --host 127.0.0.1 --port 8000
+```
+
+The default database is `data/roomrent.sqlite3`. For staff access from phones, run the app behind an HTTPS reverse proxy and set `ROOMRENT_SECURE_COOKIE=1` in that deployment. Keep the app running to generate drafts automatically. The Billing screen can also catch up on any due drafts.
+
+## First billing cycle
+
+1. In **Rooms**, confirm which 11 room numbers are downstairs. The remaining 10 go upstairs.
+2. In **Settings**, enter the property information, payment due days, partial-month rule, electricity and water unit rates, Wi-Fi and trash fees, and the optional owner payment QR. Rates use the schedule in effect at the opening of a billing period. Bills use Cambodia dates, and a billing day beyond the end of a short month uses that month's last day.
+3. In **Tenants**, add a test tenant or go to **Excel records** to download the import template. Keep room, phone, ID, and bank account cells as text when copying from your existing workbook. For current tenants whose historical move-in readings are unavailable, use the optional `billing_start_on` column and the readings from that date. Preview and resolve any conflicting room assignments before importing.
+4. In **Rooms**, book a room and complete move-in with both opening readings. The default ground-floor rent is 50 USD. Enter the confirmed rent when moving someone into an upper-floor room.
+5. In **Meter readings**, open each meter to set its physical location and download its QR sticker. Photograph the sticker to select the room and meter, then photograph the display and confirm the extracted digits. This also works with manual entry.
+6. In **Billing**, review the draft after recording both cutoff readings. Issue the invoice to print or download two Khmer copies on one A4 page. Record payments in the currency received.
+7. At move-out, record both closing readings and issue the final invoice. Settle the refundable booking deposit and download the Khmer refund receipt. Use the **Rooms** page to book the room for the next tenant.
+
+The app supports manual cash and confirmed bank-transfer records. The payment QR is for display, and refunds are marked in the app after staff return the money. Review OCR suggestions against the original ID or meter display before saving. Test with the actual meter and ID formats during the property pilot.
+
+## Tests
+
+```sh
+python -m pip install -r requirements-dev.txt
+python -m unittest discover -s tests -v
+```
+
+The tests use fictional records and cover billing and separate currency balances, meter replacements, tenant handover, deposit refunds, Excel import rollback, QR stickers, and staff permissions.
+
+## MVP requirements
 
 RoomRent-System is a phone-friendly rental management app for a 21-room property in Cambodia. The first release covers booking, tenant registration, daily meter readings, monthly Khmer invoices, payments, and move-out refunds.
 

@@ -1,0 +1,14 @@
+services:
+  app:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      ROOMRENT_OWNER_PASSWORD: ${ROOMRENT_OWNER_PASSWORD:?Set ROOMRENT_OWNER_PASSWORD in .env}
+      ROOMRENT_STAFF_PASSWORD: ${ROOMRENT_STAFF_PASSWORD:-}
+    volumes:
+      - records:/var/lib/roomrent
+    restart: unless-stopped
+
+volumes:
+  records:

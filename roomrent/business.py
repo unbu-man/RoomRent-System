@@ -1,0 +1,584 @@
+import calendar
+import json
+from datetime import date, timedelta
+from decimal import Decimal
+
+from .store import (
+    CHARGES, CURRENCIES, UTILITIES, FormError, add, as_text, calendar_date,
+    choice, clean, decimal_value, encode, integer, many, minor_units, one,
+    payload, require, rounded_minor, save_photo, today, utc_now,
+)
+
+
+def room_list(db):
+    return many(db, """
+        SELECT r.id, r.floor, COALESCE(l.state, 'vacant') AS state,
+               l.id AS lease, l.start_on, l.billing_day, l.rent, l.rent_currency,
+               t.name AS tenant
+        FROM rooms r LEFT JOIN leases l ON l.room=r.id AND l.state IN ('active','reserved')
+        LEFT JOIN tenants t ON l.tenant=t.id ORDER BY r.id
+    """)
+
+
+def set_floors(db, data):
+    data = payload(data)
+    ground = data.get("ground")
+    rooms = {row["id"] for row in room_list(db)}
+    if not isinstance(ground, list) or not all(isinstance(room, str) for room in ground):
+        raise FormError("Select the 11 ground-floor rooms.")
+    ground = set(ground)
+    if len(ground) != 11 or not ground <= rooms:
+        raise FormError("Select exactly 11 ground-floor rooms.")
+    db.executemany("UPDATE rooms SET floor=? WHERE id=?",
+                   [("ground" if room in ground else "upper", room) for room in sorted(rooms)])
+
+
+def tenant_fields(data):
+    return tuple(clean(data.get(key), label, limit, required) for key, label, limit, required in (
+        ("name", "Full name", 120, True), ("phone", "Phone number", 50, True),
+        ("telegram", "Telegram", 100, False), ("identity_number", "ID number", 60, False),
+        ("bank", "Bank name", 60, False), ("bank_holder", "Account holder", 120, False),
+        ("bank_account", "Account number", 60, False),
+    ))
+
+
+def save_tenant(db, data, tenant_id=None):
+    fields = tenant_fields(data)
+    match = one(db, "SELECT id FROM tenants WHERE identity_number=? AND identity_number<>''", (fields[3],))
+    if match and match["id"] != tenant_id:
+        raise FormError("A tenant already has this ID number. Open the existing tenant record.")
+    picture = save_photo(db, data.get("photo"), "identity")
+    if tenant_id is None:
+        return add(db, """
+            INSERT INTO tenants(name,phone,telegram,identity_number,bank,bank_holder,bank_account,identity_photo)
+            VALUES (?,?,?,?,?,?,?,?)
+        """, (*fields, picture))
+    prior = require(one(db, "SELECT identity_photo FROM tenants WHERE id=?", (tenant_id,)), "Tenant not found.")
+    photo = picture or (None if data.get("remove_photo") is True else prior["identity_photo"])
+    db.execute("""
+        UPDATE tenants SET name=?,phone=?,telegram=?,identity_number=?,bank=?,bank_holder=?,
+        bank_account=?,identity_photo=? WHERE id=?
+    """, (*fields, photo, tenant_id))
+    if prior["identity_photo"] and prior["identity_photo"] != photo:
+        db.execute("DELETE FROM photos WHERE id=?", (prior["identity_photo"],))
+    return tenant_id
+
+
+def meter_list(db):
+    return many(db, """
+        SELECT m.*, r.floor, latest.value AS last_value, latest.on_date AS last_date
+        FROM meters m JOIN rooms r ON r.id=m.room
+        LEFT JOIN readings latest ON latest.id=(
+            SELECT id FROM readings WHERE meter=m.id ORDER BY on_date DESC,id DESC LIMIT 1
+        )
+        WHERE m.retired_on IS NULL ORDER BY m.room, m.kind
+    """)
+
+
+def record_reading(db, meter_id, reading_date, value, user, purpose="daily", lease=None, photo=None):
+    meter = require(one(db, "SELECT * FROM meters WHERE id=?", (meter_id,)), "Meter not found.")
+    raw = decimal_value(value, "Meter reading")
+    on = reading_date.isoformat()
+    if (meter["installed_on"] and meter["installed_on"] > on) or (
+        meter["retired_on"] and meter["retired_on"] <= on and purpose != "removed"
+    ):
+        raise FormError("This meter was not in service on the selected date.")
+    earlier = one(db, """
+        SELECT value FROM readings WHERE meter=? AND on_date<=?
+        ORDER BY on_date DESC,id DESC LIMIT 1
+    """, (meter_id, on))
+    later = one(db, """
+        SELECT value FROM readings WHERE meter=? AND on_date>?
+        ORDER BY on_date,id LIMIT 1
+    """, (meter_id, on))
+    if earlier and Decimal(earlier["value"]) > raw:
+        raise FormError("This reading is below an earlier reading. Check the photo or record a meter replacement.")
+    if later and Decimal(later["value"]) < raw:
+        raise FormError("This reading exceeds a later saved reading. Check the date and value.")
+    return add(db, """
+        INSERT INTO readings(meter,on_date,value,cumulative,purpose,lease,photo,recorded_by,saved_at)
+        VALUES (?,?,?,?,?,?,?,?,?)
+    """, (meter_id, on, as_text(raw), as_text(raw + Decimal(meter["offset"])),
+          purpose, lease, photo, user, utc_now()))
+
+
+def save_daily(db, data, user):
+    meter_id = integer(data.get("meter"), "Meter", 1, 10**9)
+    day = calendar_date(data.get("on_date"), "Reading date")
+    photo = save_photo(db, data.get("photo"), "meter")
+    return record_reading(db, meter_id, day, data.get("value"), user, photo=photo)
+
+
+def change_meter(db, meter_id, data, user):
+    meter = require(one(db, "SELECT * FROM meters WHERE id=? AND retired_on IS NULL", (meter_id,)),
+                    "The meter is no longer active.")
+    day = calendar_date(data.get("on_date"), "Replacement date")
+    if one(db, "SELECT id FROM readings WHERE meter=? AND on_date>?", (meter_id, day.isoformat())):
+        raise FormError("The old meter has readings after the replacement date.")
+    final = decimal_value(data.get("final"), "Old meter closing reading")
+    initial = decimal_value(data.get("initial"), "New meter opening reading")
+    location = clean(data.get("location"), "Meter location", 100, True)
+    record_reading(db, meter_id, day, final, user, purpose="removed")
+    db.execute("UPDATE meters SET retired_on=? WHERE id=?", (day.isoformat(), meter_id))
+    offset = Decimal(meter["offset"]) + final - initial
+    new_id = add(db, "INSERT INTO meters(room,kind,location,offset,installed_on) VALUES (?,?,?,?,?)",
+                 (meter["room"], meter["kind"], location, as_text(offset), day.isoformat()))
+    record_reading(db, new_id, day, initial, user, purpose="installed")
+    return new_id
+
+
+def lease_by_id(db, lease_id):
+    return require(one(db, """
+        SELECT l.*, r.floor, t.name AS tenant_name FROM leases l
+        JOIN rooms r ON l.room=r.id JOIN tenants t ON t.id=l.tenant WHERE l.id=?
+    """, (lease_id,)), "Agreement not found.")
+
+
+def create_booking(db, data):
+    room = clean(data.get("room"), "Room number", 16, True)
+    require(one(db, "SELECT id FROM rooms WHERE id=?", (room,)), "Room not found.")
+    tenant = integer(data.get("tenant"), "Tenant", 1, 10**9)
+    require(one(db, "SELECT id FROM tenants WHERE id=?", (tenant,)), "Tenant not found.")
+    if one(db, "SELECT id FROM leases WHERE room=? AND state IN ('reserved','active')", (room,)):
+        raise FormError("This room already has a current agreement.")
+    booked = calendar_date(data.get("booked_on"), "Booking date")
+    currency = choice(data.get("deposit_currency"), CURRENCIES, "Deposit currency")
+    deposit = minor_units(data.get("deposit") or "0", currency, "Deposit")
+    deposit_on = calendar_date(data.get("deposit_on"), "Deposit date", optional=True)
+    if deposit and deposit_on is None:
+        raise FormError("Enter the date the deposit was received.")
+    return add(db, """
+        INSERT INTO leases(room,tenant,state,booked_on,deposit,deposit_currency,deposit_on)
+        VALUES (?,?,'reserved',?,?,?,?)
+    """, (room, tenant, booked.isoformat(), deposit, currency, deposit_on.isoformat() if deposit_on else None))
+
+
+def lease_meter(db, room, kind, day):
+    on = day.isoformat()
+    return require(one(db, """
+        SELECT * FROM meters WHERE room=? AND kind=?
+        AND (installed_on IS NULL OR installed_on<=?) AND (retired_on IS NULL OR retired_on>?)
+        ORDER BY id DESC LIMIT 1
+    """, (room, kind, on, on)), f"No {kind} meter was assigned on that date.")
+
+
+def record_boundary(db, lease, day, purpose, values, user):
+    values = payload(values)
+    for utility in UTILITIES:
+        item = payload(values.get(utility))
+        meter = lease_meter(db, lease["room"], utility, day)
+        picture = save_photo(db, item.get("photo"), "meter")
+        record_reading(db, meter["id"], day, item.get("value"), user, purpose, lease["id"], picture)
+
+
+def move_in(db, lease_id, data, user):
+    lease = lease_by_id(db, lease_id)
+    if lease["state"] != "reserved":
+        raise FormError("Only a reserved agreement can be checked in.")
+    start = calendar_date(data.get("start_on"), "Move-in date")
+    if start.isoformat() < lease["booked_on"]:
+        raise FormError("The move-in date cannot precede the booking date.")
+    if one(db, "SELECT id FROM leases WHERE room=? AND state='closed' AND end_on>?", (lease["room"], start.isoformat())):
+        raise FormError("The move-in date overlaps a previous agreement.")
+    rent = data.get("rent")
+    currency = choice(data.get("rent_currency") or ("USD" if lease["floor"] == "ground" else ""), CURRENCIES, "Rent currency")
+    if rent in ("", None) and lease["floor"] == "ground":
+        rent, currency = "50", "USD"
+    rent = minor_units(rent, currency, "Monthly rent")
+    config = one(db, "SELECT billing_day FROM configuration WHERE id=1")
+    billing = integer(data.get("billing_day"), "Billing day", 1, 31, optional=True)
+    billing_start = calendar_date(data.get("billing_start_on"), "Start billing on", optional=True) or start
+    if billing_start < start:
+        raise FormError("Billing cannot start before move-in.")
+    record_boundary(db, lease, billing_start, "move_in", data.get("readings"), user)
+    db.execute("""
+        UPDATE leases SET state='active',start_on=?,billing_start_on=?,rent=?,rent_currency=?,billing_day=? WHERE id=?
+    """, (start.isoformat(), billing_start.isoformat(), rent, currency, billing or config["billing_day"] or start.day, lease_id))
+
+
+def cutoff_after(start, bill_day):
+    last_day = calendar.monthrange(start.year, start.month)[1]
+    cutoff = start.replace(day=min(bill_day, last_day))
+    if cutoff > start:
+        return cutoff
+    next_month = (start.replace(day=1) + timedelta(days=32)).replace(day=1)
+    return next_month.replace(day=min(bill_day, calendar.monthrange(next_month.year, next_month.month)[1]))
+
+
+def periods(lease, through):
+    start = date.fromisoformat(lease["billing_start_on"])
+    end = date.fromisoformat(lease["end_on"]) if lease["end_on"] else None
+    if start == end and end <= through:
+        yield start, end
+        return
+    while start < through:
+        next_date = cutoff_after(start, lease["billing_day"])
+        stop = min(next_date, end) if end else next_date
+        if stop > through or stop <= start:
+            break
+        yield start, stop
+        if stop == end:
+            break
+        start = stop
+
+
+def cancel_booking(db, lease_id):
+    lease = lease_by_id(db, lease_id)
+    if lease["state"] != "reserved":
+        raise FormError("Only a reservation can be cancelled.")
+    db.execute("UPDATE leases SET state='cancelled' WHERE id=?", (lease_id,))
+
+
+def move_out(db, lease_id, data, user):
+    lease = lease_by_id(db, lease_id)
+    if lease["state"] != "active":
+        raise FormError("Only an active agreement can be checked out.")
+    end = calendar_date(data.get("end_on"), "Move-out date")
+    if end.isoformat() < lease["billing_start_on"]:
+        raise FormError("The move-out date precedes the first billing date.")
+    if one(db, "SELECT id FROM invoices WHERE lease=? AND status='issued' AND period_end>?",
+           (lease_id, end.isoformat())):
+        raise FormError("An issued invoice extends beyond this move-out date. Correct that invoice first.")
+    record_boundary(db, lease, end, "move_out", data.get("readings"), user)
+    issued = one(db, "SELECT snapshot FROM invoices WHERE lease=? AND status='issued' AND period_end=?",
+                 (lease_id, end.isoformat()))
+    if issued:
+        for line in json.loads(issued["snapshot"])["lines"]:
+            if line["kind"] in UTILITIES:
+                actual = handover(db, lease_id, line["kind"], "move_out")
+                if Decimal(actual["cumulative"]) != Decimal(line["closing_cumulative"]):
+                    raise FormError("The closing readings differ from an invoice issued for this date. Correct that invoice first.")
+    db.execute("""
+        UPDATE invoices SET status='void',void_reason='Period superseded by move-out'
+        WHERE lease=? AND status='draft' AND period_end>?
+    """, (lease_id, end.isoformat()))
+    db.execute("UPDATE leases SET state='closed',end_on=? WHERE id=?", (end.isoformat(), lease_id))
+    create_drafts(db, today(), lease_id)
+
+
+def create_drafts(db, through, lease_id=None):
+    query = "SELECT * FROM leases WHERE state IN ('active','closed')"
+    args = ()
+    if lease_id is not None:
+        query += " AND id=?"
+        args = (lease_id,)
+    count = 0
+    for lease in many(db, query, args):
+        for start, end in periods(lease, through):
+            row = db.execute("""
+                INSERT OR IGNORE INTO invoices(lease,period_start,period_end) VALUES (?,?,?)
+            """, (lease["id"], start.isoformat(), end.isoformat()))
+            count += row.rowcount
+    return count
+
+
+def save_configuration(db, data):
+    name = clean(data.get("business_name"), "Property name", 100, True)
+    address = clean(data.get("address"), "Property address", 280)
+    phone = clean(data.get("phone"), "Property phone", 50)
+    due = integer(data.get("due_days"), "Days until payment is due", 0, 60, optional=True)
+    day = integer(data.get("billing_day"), "Shared billing day", 1, 31, optional=True)
+    policy = data.get("proration") or None
+    if policy:
+        choice(policy, ("daily", "full"), "Partial-month rule")
+    image = save_photo(db, data.get("photo"), "payment_qr")
+    existing = one(db, "SELECT payment_qr FROM configuration WHERE id=1")
+    qr = image or (None if data.get("remove_qr") is True else existing["payment_qr"])
+    db.execute("""
+        UPDATE configuration SET business_name=?,address=?,phone=?,due_days=?,billing_day=?,
+        proration=?,payment_qr=? WHERE id=1
+    """, (name, address, phone, due, day, policy, qr))
+
+
+def save_rates(db, data):
+    when = calendar_date(data.get("effective_on"), "Effective date", future=True)
+    sheet = {}
+    for key in CHARGES:
+        entry = payload(data.get(key))
+        currency = choice(entry.get("currency"), CURRENCIES, f"{key} currency")
+        if key in UTILITIES:
+            amount = decimal_value(entry.get("rate"), f"{key} unit rate")
+        else:
+            amount = Decimal(minor_units(entry.get("rate"), currency, f"{key} monthly fee")) / CURRENCIES[currency]
+        sheet[key] = {"rate": as_text(amount), "currency": currency}
+    db.execute("""
+        INSERT INTO rate_sheets(effective_on,rates) VALUES (?,?)
+        ON CONFLICT(effective_on) DO UPDATE SET rates=excluded.rates
+    """, (when.isoformat(), encode(sheet)))
+
+
+def handover(db, lease_id, kind, purpose):
+    return one(db, """
+        SELECT r.* FROM readings r JOIN meters m ON r.meter=m.id
+        WHERE r.lease=? AND m.kind=? AND r.purpose=? ORDER BY r.id DESC LIMIT 1
+    """, (lease_id, kind, purpose))
+
+
+def daily_boundary(db, room, kind, day):
+    return one(db, """
+        SELECT r.* FROM readings r JOIN meters m ON r.meter=m.id
+        WHERE m.room=? AND m.kind=? AND r.on_date=? AND r.purpose IN ('daily','installed')
+        ORDER BY r.id DESC LIMIT 1
+    """, (room, kind, day))
+
+
+def invoice_by_id(db, invoice_id):
+    return require(one(db, """
+        SELECT i.*, l.room, l.rent, l.rent_currency, l.start_on, l.billing_start_on, l.end_on, l.billing_day,
+               t.name AS tenant_name
+        FROM invoices i JOIN leases l ON i.lease=l.id JOIN tenants t ON l.tenant=t.id
+        WHERE i.id=?
+    """, (invoice_id,)), "Invoice not found.")
+
+
+def draft_breakdown(db, invoice):
+    start = date.fromisoformat(invoice["period_start"])
+    end = date.fromisoformat(invoice["period_end"])
+    front = one(db, "SELECT * FROM configuration WHERE id=1")
+    rate_sheet = one(db, "SELECT * FROM rate_sheets WHERE effective_on<=? ORDER BY effective_on DESC LIMIT 1",
+                     (start.isoformat(),))
+    issues = []
+    if not rate_sheet:
+        issues.append(f"No utility prices take effect on or before {start}.")
+    rates = json.loads(rate_sheet["rates"]) if rate_sheet else {}
+    if front["due_days"] is None:
+        issues.append("Set the payment due days in Settings.")
+    prev = one(db, """
+        SELECT status,snapshot FROM invoices WHERE lease=? AND period_end=? AND period_start<?
+        AND status<>'void'
+    """, (invoice["lease"], start.isoformat(), start.isoformat()))
+    if start.isoformat() != invoice["billing_start_on"] and (not prev or prev["status"] != "issued"):
+        issues.append("Issue the previous billing period first.")
+    previous = {line["kind"]: line for line in json.loads(prev["snapshot"])["lines"]} if prev and prev["snapshot"] else {}
+    final = end.isoformat() == invoice["end_on"]
+    lines = []
+    nominal_days = (
+        cutoff_after(start, invoice["billing_day"]) - start
+        if start.day == min(invoice["billing_day"], calendar.monthrange(start.year, start.month)[1])
+        else end_of_start_cycle(start, invoice["billing_day"])
+    ).days
+    days = (end - start).days
+    if days < nominal_days and front["proration"] is None:
+        issues.append("Set a partial-month rule in Settings.")
+    fraction = Decimal(days) / nominal_days if front["proration"] == "daily" and days < nominal_days else Decimal(1)
+    for fee in ("rent", "wifi", "trash"):
+        if fee == "rent":
+            currency = invoice["rent_currency"]
+            rate = Decimal(invoice["rent"]) / CURRENCIES[currency]
+        elif fee in rates:
+            currency = rates[fee]["currency"]
+            rate = Decimal(rates[fee]["rate"])
+        else:
+            continue
+        lines.append({"kind": fee, "currency": currency, "rate": as_text(rate),
+                      "amount": rounded_minor(rate * fraction, currency),
+                      "days": days, "nominal_days": nominal_days, "prorated": fraction != 1})
+    for kind in UTILITIES:
+        if start.isoformat() == invoice["billing_start_on"]:
+            opening = handover(db, invoice["lease"], kind, "move_in")
+        elif kind in previous:
+            opening = one(db, "SELECT * FROM readings WHERE id=?", (previous[kind]["closing_reading"],))
+        else:
+            opening = daily_boundary(db, invoice["room"], kind, start.isoformat())
+        closing = (handover(db, invoice["lease"], kind, "move_out") if final
+                   else daily_boundary(db, invoice["room"], kind, end.isoformat()))
+        if not opening:
+            issues.append(f"Missing {kind} opening reading on {start}.")
+        if not closing:
+            issues.append(f"Missing {kind} closing reading on {end}.")
+        if not (opening and closing and kind in rates):
+            continue
+        usage = Decimal(closing["cumulative"]) - Decimal(opening["cumulative"])
+        if usage < 0:
+            issues.append(f"Review the {kind} readings because usage would be negative.")
+            continue
+        price = rates[kind]
+        currency = price["currency"]
+        lines.append({
+            "kind": kind, "currency": currency, "rate": price["rate"],
+            "amount": rounded_minor(usage * Decimal(price["rate"]), currency),
+            "opening": opening["value"], "closing": closing["value"], "usage": as_text(usage),
+            "opening_meter": opening["meter"], "closing_meter": closing["meter"],
+            "opening_reading": opening["id"], "closing_reading": closing["id"],
+            "closing_cumulative": closing["cumulative"],
+        })
+    sums = {currency: sum(line["amount"] for line in lines if line["currency"] == currency)
+            for currency in CURRENCIES}
+    if any(value > 10**14 for value in sums.values()):
+        issues.append("Check the unit prices and readings. The amount exceeds the supported range.")
+    order = ("rent", *CHARGES)
+    return {
+        "lines": sorted(lines, key=lambda line: order.index(line["kind"])),
+        "totals": sums, "issues": issues, "final": final,
+        "business": {key: front[key] for key in ("business_name", "address", "phone", "payment_qr")},
+        "tenant_name": invoice["tenant_name"], "room": invoice["room"],
+    }
+
+
+def end_of_start_cycle(start, billing_day):
+    cutoff = cutoff_after(start, billing_day)
+    previous_month = cutoff.replace(day=1) - timedelta(days=1)
+    previous_cutoff = previous_month.replace(day=min(billing_day, previous_month.day))
+    return cutoff - previous_cutoff
+
+
+def payment_summary(db, invoice_id, totals):
+    payments = many(db, "SELECT * FROM payments WHERE invoice=? ORDER BY id", (invoice_id,))
+    due = {key: value - sum(row["amount"] for row in payments
+                           if row["currency"] == key and not row["reversed_reason"])
+           for key, value in totals.items()}
+    return payments, due
+
+
+def invoice_detail(db, invoice):
+    detail = draft_breakdown(db, invoice) if invoice["status"] == "draft" else (
+        json.loads(invoice["snapshot"]) if invoice["snapshot"] else None
+    )
+    answer = {key: value for key, value in invoice.items() if key != "snapshot"}
+    if detail:
+        payments, due = payment_summary(db, invoice["id"], detail["totals"])
+        answer.update(detail, payments=payments, balance=due)
+    return answer
+
+
+def issue_invoice(db, invoice_id):
+    invoice = invoice_by_id(db, invoice_id)
+    if invoice["status"] != "draft":
+        raise FormError("Only a draft invoice can be issued.")
+    built = draft_breakdown(db, invoice)
+    if built["issues"]:
+        raise FormError(" ".join(built["issues"]))
+    front = one(db, "SELECT due_days FROM configuration WHERE id=1")
+    issued = today()
+    due = issued + timedelta(days=front["due_days"])
+    db.execute("UPDATE invoices SET status='issued',issued_on=?,due_on=?,snapshot=? WHERE id=?",
+               (issued.isoformat(), due.isoformat(), encode(built), invoice_id))
+
+
+def void_invoice(db, invoice_id, data):
+    invoice = invoice_by_id(db, invoice_id)
+    if invoice["status"] != "issued":
+        raise FormError("Only an issued invoice can be voided for correction.")
+    reason = clean(data.get("reason"), "Correction reason", 300, True)
+    if one(db, "SELECT id FROM payments WHERE invoice=? AND reversed_reason IS NULL", (invoice_id,)):
+        raise FormError("Reverse or correct the recorded payments before voiding this invoice.")
+    if one(db, "SELECT id FROM invoices WHERE lease=? AND status='issued' AND period_start>=?",
+           (invoice["lease"], invoice["period_end"] if invoice["period_end"] > invoice["period_start"] else "9999-12-31")):
+        raise FormError("Correct later issued periods first so their balances and readings stay consistent.")
+    db.execute("UPDATE invoices SET status='void',void_reason=? WHERE id=?", (reason, invoice_id))
+    return add(db, "INSERT INTO invoices(lease,period_start,period_end) VALUES (?,?,?)",
+               (invoice["lease"], invoice["period_start"], invoice["period_end"]))
+
+
+def post_payment(db, invoice_id, data, deposit=False):
+    invoice = invoice_by_id(db, invoice_id)
+    if invoice["status"] != "issued":
+        raise FormError("Issue the invoice before recording payment.")
+    currency = choice(data.get("currency"), CURRENCIES, "Currency")
+    amount = minor_units(data.get("amount"), currency, "Payment")
+    _, due = payment_summary(db, invoice_id, json.loads(invoice["snapshot"])["totals"])
+    if not 0 < amount <= due[currency]:
+        raise FormError("Enter a payment greater than zero and within the outstanding balance for that currency.")
+    day = calendar_date(data.get("on_date"), "Payment date")
+    if day.isoformat() < invoice["issued_on"]:
+        raise FormError("The payment date cannot precede the issue date.")
+    method = "deposit" if deposit else choice(data.get("method"), ("cash", "bank"), "Payment method")
+    ref = clean(data.get("reference"), "Transfer reference", 100, method == "bank")
+    return add(db, "INSERT INTO payments(invoice,amount,currency,on_date,method,reference) VALUES (?,?,?,?,?,?)",
+               (invoice_id, amount, currency, day.isoformat(), method, ref))
+
+
+def reverse_payment(db, payment_id, data):
+    payment = require(one(db, "SELECT * FROM payments WHERE id=?", (payment_id,)), "Payment not found.")
+    if payment["reversed_reason"]:
+        raise FormError("This payment has already been reversed.")
+    if one(db, "SELECT id FROM settlements WHERE applied=?", (payment_id,)):
+        raise FormError("This payment belongs to a deposit settlement.")
+    reason = clean(data.get("reason"), "Reversal reason", 300, True)
+    db.execute("UPDATE payments SET reversed_reason=? WHERE id=?", (reason, payment_id))
+
+
+def deposit_balance(db, lease):
+    settlements = many(db, "SELECT * FROM settlements WHERE lease=? ORDER BY id", (lease["id"],))
+    return settlements, lease["deposit"] - sum(item["amount"] for item in settlements)
+
+
+def settle_deposit(db, lease_id, data):
+    lease = lease_by_id(db, lease_id)
+    if lease["state"] not in ("closed", "cancelled"):
+        raise FormError("Close the rental agreement or cancel the reservation before settling its deposit.")
+    _, remainder = deposit_balance(db, lease)
+    currency = lease["deposit_currency"]
+    amount = minor_units(data.get("amount"), currency, "Settlement amount")
+    if not 0 < amount <= remainder:
+        raise FormError("Enter a settlement amount within the remaining deposit.")
+    day = calendar_date(data.get("on_date"), "Settlement date")
+    if day.isoformat() < (lease["end_on"] or lease["deposit_on"] or lease["booked_on"]):
+        raise FormError("Enter a settlement date after the deposit became payable.")
+    kind = choice(data.get("kind"), ("deduction", "refund"), "Settlement type")
+    reason = clean(data.get("reason"), "Deduction reason", 300, kind == "deduction")
+    method = choice(data.get("method"), ("cash", "bank"), "Refund method") if kind == "refund" else None
+    ref = clean(data.get("reference"), "Transfer reference", 100, method == "bank")
+    invoice = applied = None
+    if kind == "deduction" and data.get("invoice"):
+        invoice = integer(data["invoice"], "Invoice", 1, 10**9)
+        if invoice_by_id(db, invoice)["lease"] != lease_id:
+            raise FormError("Select an invoice belonging to this rental agreement.")
+        applied = post_payment(db, invoice, {
+            "amount": data["amount"], "currency": currency, "on_date": day.isoformat(),
+            "reference": "",
+        }, deposit=True)
+    return add(db, """
+        INSERT INTO settlements(lease,kind,amount,on_date,method,reference,reason,invoice,applied)
+        VALUES (?,?,?,?,?,?,?,?,?)
+    """, (lease_id, kind, amount, day.isoformat(), method, ref, reason, invoice, applied))
+
+
+def update_reading(db, reading_id, data, user):
+    reading = require(one(db, "SELECT * FROM readings WHERE id=?", (reading_id,)), "Reading not found.")
+    if reading["purpose"] != "daily":
+        raise FormError("Only a daily reading can be corrected here.")
+    in_use = one(db, """
+        SELECT i.id FROM invoices i, json_each(i.snapshot,'$.lines') AS line
+        WHERE i.status='issued' AND (json_extract(line.value,'$.opening_reading')=?
+        OR json_extract(line.value,'$.closing_reading')=?)
+    """, (reading_id, reading_id))
+    if in_use:
+        raise FormError("Void the invoice that uses this reading before correcting it.")
+    value = decimal_value(data.get("value"), "Reading")
+    older = one(db, """
+        SELECT value FROM readings WHERE meter=? AND (on_date,id)<(?,?)
+        ORDER BY on_date DESC,id DESC LIMIT 1
+    """, (reading["meter"], reading["on_date"], reading_id))
+    newer = one(db, """
+        SELECT value FROM readings WHERE meter=? AND (on_date,id)>(?,?) ORDER BY on_date,id LIMIT 1
+    """, (reading["meter"], reading["on_date"], reading_id))
+    if (older and value < Decimal(older["value"])) or (newer and value > Decimal(newer["value"])):
+        raise FormError("The corrected value must fall between surrounding readings.")
+    photo = save_photo(db, data.get("photo"), "meter") or reading["photo"]
+    meter = one(db, "SELECT offset FROM meters WHERE id=?", (reading["meter"],))
+    db.execute("""
+        INSERT INTO reading_corrections(reading,old_value,old_photo,reason,corrected_by,corrected_at)
+        VALUES (?,?,?,?,?,?)
+    """, (reading_id, reading["value"], reading["photo"],
+          clean(data.get("reason"), "Correction reason", 300, True), user, utc_now()))
+    db.execute("UPDATE readings SET value=?,cumulative=?,photo=? WHERE id=?",
+               (as_text(value), as_text(value + Decimal(meter["offset"])), photo, reading_id))
+
+
+def vacancy_usage(db, lease):
+    if not lease["start_on"] or lease["billing_start_on"] != lease["start_on"]:
+        return None
+    prior = one(db, """
+        SELECT id,end_on FROM leases WHERE room=? AND id<>? AND state='closed' AND end_on<=?
+        ORDER BY end_on DESC,id DESC LIMIT 1
+    """, (lease["room"], lease["id"], lease["start_on"]))
+    if not prior:
+        return None
+    totals = {}
+    for kind in UTILITIES:
+        final = handover(db, prior["id"], kind, "move_out")
+        opening = handover(db, lease["id"], kind, "move_in")
+        if final and opening:
+            totals[kind] = as_text(Decimal(opening["cumulative"]) - Decimal(final["cumulative"]))
+    return {"from": prior["end_on"], "to": lease["start_on"], "usage": totals}
