@@ -194,6 +194,84 @@ def move_in(db, lease_id, data, user):
     db.execute("""
         UPDATE leases SET state='active',start_on=?,billing_start_on=?,rent=?,rent_currency=?,billing_day=? WHERE id=?
     """, (start.isoformat(), billing_start.isoformat(), rent, currency, billing or config["billing_day"] or start.day, lease_id))
+    record_move_in_bill(db, lease_id, data)
+
+
+def move_in_snapshot(db, lease):
+    tenant = one(db, "SELECT name,phone FROM tenants WHERE id=?", (lease["tenant"],))
+    business = one(db, """
+        SELECT business_name,address,phone,payment_qr FROM configuration WHERE id=1
+    """)
+    readings = {kind: handover(db, lease["id"], kind, "move_in") for kind in UTILITIES}
+    billing_start = date.fromisoformat(lease["billing_start_on"])
+    return {
+        "room": lease["room"], "tenant_name": tenant["name"], "tenant_phone": tenant["phone"],
+        "start_on": lease["start_on"], "billing_start_on": lease["billing_start_on"],
+        "period_end": cutoff_after(billing_start, lease["billing_day"]).isoformat(),
+        "rent": lease["rent"], "rent_currency": lease["rent_currency"], "deposit": lease["deposit"],
+        "deposit_currency": lease["deposit_currency"], "deposit_on": lease["deposit_on"],
+        "business": business,
+        "readings": {kind: reading["value"] for kind, reading in readings.items() if reading},
+    }
+
+
+def record_move_in_bill(db, lease_id, data):
+    lease = lease_by_id(db, lease_id)
+    amount = minor_units(data.get("rent_received") or "0", lease["rent_currency"], "Rent received")
+    method = received = None
+    reference = ""
+    if amount:
+        if amount > lease["rent"]:
+            raise FormError("Rent received at move-in cannot exceed one month of rent.")
+        received = calendar_date(data.get("rent_received_on") or lease["start_on"], "Date rent was received")
+        if received.isoformat() < lease["booked_on"]:
+            raise FormError("Rent receipt date cannot precede the reservation.")
+        method = choice(data.get("rent_method"), ("cash", "bank"), "Rent payment method")
+        reference = clean(data.get("rent_reference"), "Transfer reference", 100, method == "bank") if method == "bank" else ""
+        if reference and one(db, "SELECT id FROM payments WHERE method='bank' AND reference=? AND reversed_reason IS NULL", (reference,)):
+            raise FormError("This bank transfer is already recorded as a payment.")
+    db.execute("""
+        INSERT INTO move_in_bills(lease,issued_on,snapshot,advance,received_on,method,reference)
+        VALUES (?,?,?,?,?,?,?)
+    """, (lease_id, today().isoformat(), encode(move_in_snapshot(db, lease)), amount,
+          received.isoformat() if received else None, method, reference))
+
+
+def move_in_bill(db, lease):
+    if not lease["start_on"]:
+        raise FormError("Complete move-in before printing this bill.")
+    bill = one(db, "SELECT * FROM move_in_bills WHERE lease=?", (lease["id"],))
+    if bill:
+        return {**json.loads(bill["snapshot"]), **bill, "remaining": advance_remaining(db, bill)}
+    return {
+        **move_in_snapshot(db, lease), "lease": lease["id"], "issued_on": None,
+        "advance": 0, "remaining": 0, "refund": 0, "method": None, "received_on": None,
+    }
+
+
+def advance_remaining(db, bill):
+    applied = one(db, """
+        SELECT COALESCE(SUM(json_extract(snapshot,'$.advance_credit.amount')),0) AS paid
+        FROM invoices WHERE lease=? AND status='issued'
+    """, (bill["lease"],))["paid"]
+    return bill["advance"] - bill["refund"] - applied
+
+
+def refund_rent_advance(db, lease_id, data):
+    lease = lease_by_id(db, lease_id)
+    if lease["state"] != "closed":
+        raise FormError("Close the agreement before returning unused rent.")
+    if one(db, "SELECT id FROM invoices WHERE lease=? AND status='draft'", (lease_id,)):
+        raise FormError("Issue all final bills before returning unused rent.")
+    bill = require(one(db, "SELECT * FROM move_in_bills WHERE lease=?", (lease_id,)), "Move-in bill not found.")
+    remaining = advance_remaining(db, bill)
+    if remaining <= 0:
+        raise FormError("There is no unused rent to return.")
+    method = choice(data.get("method"), ("cash", "bank"), "Refund method")
+    reference = clean(data.get("reference"), "Transfer reference", 100, method == "bank") if method == "bank" else ""
+    db.execute("""
+        UPDATE move_in_bills SET refund=?,refunded_on=?,refund_method=?,refund_reference=? WHERE lease=?
+    """, (remaining, today().isoformat(), method, reference, lease_id))
 
 
 def cutoff_after(start, bill_day):
@@ -347,7 +425,8 @@ def draft_breakdown(db, invoice):
         SELECT status,snapshot FROM invoices WHERE lease=? AND period_end=? AND period_start<?
         AND status<>'void'
     """, (invoice["lease"], start.isoformat(), start.isoformat()))
-    if start.isoformat() != invoice["billing_start_on"] and (not prev or prev["status"] != "issued"):
+    previous_issued = start.isoformat() == invoice["billing_start_on"] or (prev and prev["status"] == "issued")
+    if not previous_issued:
         issues.append("Issue the previous billing period first.")
     previous = {line["kind"]: line for line in json.loads(prev["snapshot"])["lines"]} if prev and prev["snapshot"] else {}
     final = end.isoformat() == invoice["end_on"]
@@ -407,8 +486,18 @@ def draft_breakdown(db, invoice):
     if any(value > 10**14 for value in sums.values()):
         issues.append("Check the unit prices and readings. The amount exceeds the supported range.")
     order = ("rent", *CHARGES)
+    bill = one(db, "SELECT * FROM move_in_bills WHERE lease=? AND advance>0", (invoice["lease"],))
+    credit = None
+    if bill and previous_issued:
+        rent_line = next(line for line in lines if line["kind"] == "rent")
+        applied = min(rent_line["amount"], advance_remaining(db, bill))
+        if applied > 0:
+            currency = rent_line["currency"]
+            sums[currency] -= applied
+            credit = {"amount": applied, "currency": currency}
     return {
         "lines": sorted(lines, key=lambda line: order.index(line["kind"])),
+        "advance_credit": credit,
         "totals": sums, "issues": issues, "final": final,
         "business": {key: front[key] for key in ("business_name", "address", "phone", "payment_qr")},
         "tenant_name": invoice["tenant_name"], "tenant_phone": invoice["tenant_phone"],
@@ -463,6 +552,10 @@ def void_invoice(db, invoice_id, data):
     if invoice["status"] != "issued":
         raise FormError("Only an issued invoice can be voided for correction.")
     reason = clean(data.get("reason"), "Correction reason", 300, True)
+    if json.loads(invoice["snapshot"]).get("advance_credit") and one(
+        db, "SELECT lease FROM move_in_bills WHERE lease=? AND refund>0", (invoice["lease"],)
+    ):
+        raise FormError("This bill used a rent advance and its unused balance has already been refunded.")
     if one(db, "SELECT id FROM payments WHERE invoice=? AND reversed_reason IS NULL", (invoice_id,)):
         raise FormError("Reverse or correct the recorded payments before voiding this invoice.")
     if one(db, "SELECT id FROM invoices WHERE lease=? AND status='issued' AND period_start>=?",
@@ -487,6 +580,8 @@ def post_payment(db, invoice_id, data, deposit=False):
         raise FormError("The payment date cannot precede the issue date.")
     method = "deposit" if deposit else choice(data.get("method"), ("cash", "bank"), "Payment method")
     ref = clean(data.get("reference"), "Transfer reference", 100, method == "bank")
+    if method == "bank" and one(db, "SELECT lease FROM move_in_bills WHERE method='bank' AND reference=?", (ref,)):
+        raise FormError("This bank transfer is already recorded as rent received at move-in.")
     return add(db, "INSERT INTO payments(invoice,amount,currency,on_date,method,reference) VALUES (?,?,?,?,?,?)",
                (invoice_id, amount, currency, day.isoformat(), method, ref))
 

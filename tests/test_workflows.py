@@ -4,7 +4,7 @@ import os
 import shutil
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,9 +12,9 @@ from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 from PIL import Image, ImageDraw, ImageFont
 
-from roomrent import business, media
+from roomrent import business, media, tasks
 from roomrent.app import app
-from roomrent.store import today
+from roomrent.store import database, today
 
 
 def data_url(content, mime):
@@ -213,6 +213,70 @@ class RentWorkflow(unittest.TestCase):
         self.write("/api/readings", {"meter": meter["id"], "on_date": self.now, "value": "139.6", "photo": photo})
         reading = self.read(f"/api/meters/{meter['id']}/history")["readings"][0]
         self.assertEqual(self.client.get(f"/api/photos/{reading['photo']}").headers["Content-Type"], "image/jpeg")
+
+    def test_move_in_bill_keeps_deposit_separate_and_credits_paid_rent(self):
+        self.setup_property()
+        lease = self.book("Move-in example", "003", "2025-01-01", "25")
+        self.assertEqual(self.client.get(f"/print/move-in/{lease}").status_code, 422)
+        self.write(f"/api/agreements/{lease}/move-in", {
+            "start_on": "2025-01-01", "rent": "45", "rent_currency": "USD",
+            "rent_received": "45", "rent_method": "bank", "rent_reference": "example-advance",
+            "readings": {"electricity": {"value": "106.5"}, "water": {"value": "19"}},
+            "staff_handover": True,
+        })
+        html = self.client.get(f"/print/move-in/{lease}")
+        self.assertEqual(html.status_code, 200)
+        for snippet in ("<h2>វិក្កយបត្រចូលស្នាក់នៅ", "ថ្ងៃចូលស្នាក់នៅ៖ 01/01/2025",
+                        "01/02/2025", "106.5", "25.00 USD", "70.00 USD"):
+            self.assertEqual(html.text.count(snippet), 2, snippet)
+        handovers = self.read("/api/tasks")["tasks"]
+        self.assertEqual([(item["room"], item["kind"]) for item in handovers], [("003", "handover")])
+
+        self.move(lease, "move-out", "2025-01-16", "130.5", "21")
+        end_bill = next(row["id"] for row in self.read(f"/api/agreements/{lease}")["invoices"]
+                        if row["status"] == "draft")
+        self.write(f"/api/agreements/{lease}/refund-advance", {"method": "cash"}, expected=422)
+        self.write(f"/api/invoices/{end_bill}/issue", {})
+        invoice = self.read(f"/api/invoices/{end_bill}")
+        self.assertEqual(invoice["advance_credit"], {"amount": 2177, "currency": "USD"})
+        self.assertEqual(invoice["balance"]["USD"], 0)
+        self.assertEqual(self.read(f"/api/agreements/{lease}")["held"], 2500)
+        self.write(f"/api/agreements/{lease}/refund-advance", {"method": "cash"})
+        self.assertEqual(self.read(f"/api/agreements/{lease}")["move_in_bill"],
+                         {"advance": 4500, "remaining": 0, "refund": 2323})
+        self.write(f"/api/agreements/{lease}/refund-advance", {"method": "cash"}, expected=422)
+
+    def test_staff_tasks_queue_telegram_assignments_and_reminders(self):
+        due = (today() + timedelta(days=1)).isoformat()
+        with patch.dict(os.environ, {
+            "ROOMRENT_TELEGRAM_TOKEN": "123456:abcdefghijklmnopqrstuv",
+            "ROOMRENT_TELEGRAM_CHAT_ID": "-100123456789",
+        }), patch.object(tasks, "telegram_call") as telegram:
+            task_id = self.write("/api/tasks", {
+                "kind": "clean", "room": "003", "due_on": due, "assignee": "Team A",
+                "instructions": "Private tenant information for testing",
+            })["id"]
+            tasks.deliver_notifications()
+            tasks.deliver_notifications()
+            telegram.assert_called_once()
+            method, payload = telegram.call_args.args
+            self.assertEqual(method, "sendMessage")
+            self.assertEqual(payload["chat_id"], "-100123456789")
+            self.assertIn("Room 003", payload["text"])
+            self.assertIn(due, payload["text"])
+            self.assertNotIn("Private tenant", payload["text"])
+            self.assertEqual(self.read("/api/tasks")["tasks"][0]["telegram"], {"assigned": "sent", "due": "pending"})
+
+            self.login("staff")
+            self.write("/api/tasks", {"kind": "clean", "due_on": due}, expected=403)
+            self.write(f"/api/tasks/{task_id}/cancel", {}, expected=403)
+            self.write(f"/api/tasks/{task_id}/complete", {})
+            with database(write=True) as db:
+                db.execute("UPDATE task_notices SET next_attempt=0 WHERE task=? AND kind='due'", (task_id,))
+            tasks.deliver_notifications()
+            telegram.assert_called_once()
+            self.assertEqual(self.read("/api/tasks")["tasks"][0]["state"], "done")
+            self.assertEqual(self.client.get("/print/move-in/1").status_code, 403)
 
 
 if __name__ == "__main__":

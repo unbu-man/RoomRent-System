@@ -139,3 +139,45 @@ CREATE TABLE IF NOT EXISTS reading_corrections (
     corrected_by TEXT NOT NULL,
     corrected_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS move_in_bills (
+    lease INTEGER PRIMARY KEY REFERENCES leases,
+    issued_on TEXT NOT NULL,
+    snapshot TEXT NOT NULL,
+    advance INTEGER NOT NULL DEFAULT 0 CHECK (advance >= 0),
+    received_on TEXT,
+    method TEXT CHECK (method IN ('cash', 'bank')),
+    reference TEXT NOT NULL DEFAULT '',
+    refund INTEGER NOT NULL DEFAULT 0 CHECK (refund BETWEEN 0 AND advance),
+    refunded_on TEXT,
+    refund_method TEXT CHECK (refund_method IN ('cash', 'bank')),
+    refund_reference TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS move_in_bank_reference ON move_in_bills(reference)
+    WHERE method='bank' AND reference<>'';
+CREATE UNIQUE INDEX IF NOT EXISTS advance_refund_bank_reference ON move_in_bills(refund_reference)
+    WHERE refund_method='bank' AND refund_reference<>'';
+
+CREATE TABLE IF NOT EXISTS staff_tasks (
+    id INTEGER PRIMARY KEY,
+    room TEXT REFERENCES rooms,
+    kind TEXT NOT NULL CHECK (kind IN ('handover', 'clean', 'inspect', 'repair', 'meter', 'other')),
+    assignee TEXT NOT NULL DEFAULT '',
+    instructions TEXT NOT NULL DEFAULT '',
+    due_on TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'done', 'cancelled')),
+    created_at TEXT NOT NULL,
+    completed_at TEXT,
+    completed_by TEXT
+);
+CREATE INDEX IF NOT EXISTS staff_tasks_state_due ON staff_tasks(state, due_on);
+CREATE TABLE IF NOT EXISTS task_notices (
+    id INTEGER PRIMARY KEY,
+    task INTEGER NOT NULL REFERENCES staff_tasks,
+    kind TEXT NOT NULL CHECK (kind IN ('assigned', 'due')),
+    next_attempt INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'sent', 'failed', 'skipped')),
+    UNIQUE(task, kind)
+);
+CREATE INDEX IF NOT EXISTS task_notices_state_next ON task_notices(state, next_attempt);

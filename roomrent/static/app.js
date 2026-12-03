@@ -15,6 +15,7 @@ const icons = {
   gear: '<circle cx="12" cy="12" r="3"/><path d="M9 3h6l1 3 3 1 2 4-2 2v4l-4 3-3-1-3 1-4-3v-4l-2-2 2-4 3-1z"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   up: '<path d="M12 16V4m-4 4 4-4 4 4M4 15v5h16v-5"/>',
+  tasks: '<path d="M8 5H5v16h14V5h-3M8 3h8v5H8zM8 14l2 2 5-5"/>',
   out: '<path d="M10 3H4v18h6m3-5 4-4-4-4m-5 4h13"/>',
   tick: '<path d="m5 12 4 4L19 6"/>',
   arrow: '<path d="M5 12h14m-6-6 6 6-6 6"/>',
@@ -29,11 +30,15 @@ function icon(name) {
 }
 const pages = {
   overview: ["Home", "house"], rooms: ["Rooms", "room"], tenants: ["Tenants", "users"],
-  meters: ["Meters", "meter"], billing: ["Bills", "bill"], excel: ["Excel records", "sheet"],
+  meters: ["Meters", "meter"], billing: ["Bills", "bill"], tasks: ["Tasks", "tasks"], excel: ["Excel records", "sheet"],
   settings: ["Settings", "gear"],
 };
-const mainPages = ["overview", "rooms", "meters", "billing"];
+const mainPages = ["overview", "rooms", "meters", "tasks", "billing"];
 const adminPages = ["tenants", "excel", "settings"];
+const taskTypes = {
+  handover: "Hand over keys and check room", clean: "Clean room", inspect: "Inspect room",
+  repair: "Repair", meter: "Record meter readings", other: "Other staff task",
+};
 const labels = {
   active: "Occupied", vacant: "Vacant", reserved: "Reserved", closed: "Moved out", cancelled: "Cancelled",
   draft: "Draft", issued: "Issued", void: "Voided", overdue: "Overdue", partial: "Part paid", paid: "Paid",
@@ -132,6 +137,7 @@ function pageLink(id, current) {
 function shell(page, body) {
   const primary = mainPages.filter(id => owner() || id !== "billing");
   const nav = primary.map(id => pageLink(id, page)).join("");
+  const phoneNav = primary.filter(id => !owner() || id !== "meters").map(id => pageLink(id, page)).join("");
   const more = owner() ? `<button type="button" data-action="more" aria-haspopup="dialog">${icon("more")}<span>More</span></button>` : "";
   root.innerHTML = `<div class="layout"><aside class="sidebar">
     <a class="brand" href="#overview"><span class="mark">${icon("house")}</span><strong>RoomRent</strong></a>
@@ -139,21 +145,21 @@ function shell(page, body) {
       ${owner() ? '<hr>' + adminPages.map(id => pageLink(id, page)).join("") : ""}</nav>
     <footer><small>${owner() ? "Owner" : "Meter staff"}</small><button type="button" data-action="logout" aria-label="Sign out" title="Sign out">${icon("out")}</button></footer>
     </aside><main class="workspace" id="content">${body}</main>
-    <nav class="mobile-nav" aria-label="Main navigation">${nav}${more}</nav></div>`;
+    <nav class="mobile-nav" aria-label="Main navigation">${phoneNav}${more}</nav></div>`;
 }
 async function render() {
   const wanted = location.hash.slice(1);
-  const page = pages[wanted] && (owner() || ["overview", "rooms", "meters"].includes(wanted)) ? wanted : "overview";
+  const page = pages[wanted] && (owner() || ["overview", "rooms", "meters", "tasks"].includes(wanted)) ? wanted : "overview";
   state.page = page;
-  const urls = {rooms: "/api/agreements", tenants: "/api/tenants", billing: "/api/invoices", settings: "/api/settings"};
+  const urls = {rooms: "/api/agreements", tenants: "/api/tenants", billing: "/api/invoices", settings: "/api/settings", tasks: "/api/tasks"};
   const [overview, content] = await Promise.all([
-    api("/api/overview"), urls[page] && owner() ? api(urls[page]) : Promise.resolve(null),
+    api("/api/overview"), urls[page] && (owner() || page === "tasks") ? api(urls[page]) : Promise.resolve(null),
   ]);
   if (state.page !== page || !state.session) return;
   state.overview = overview;
   const views = {
     overview: overviewView, rooms: roomsView, tenants: tenantsView, meters: metersView,
-    billing: billingView, excel: excelView, settings: settingsView,
+    billing: billingView, excel: excelView, settings: settingsView, tasks: tasksView,
   };
   shell(page, views[page](content));
   if (page === "billing") filterBills();
@@ -185,7 +191,8 @@ function overviewView() {
     dateStyle: "long", timeZone: "Asia/Phnom_Penh",
   });
   const start = action("Record reading", "reading", {classes: "primary", icon: "meter"}) +
-    (owner() ? action("Book a room", "book", {icon: "room"}) + link("Review bills", "#billing") : "");
+    (owner() ? action("Book a room", "book", {icon: "room"}) + link("Review bills", "#billing") : "") +
+    link("Staff tasks", "#tasks");
   const setup = owner() && rooms.some(room => !room.floor)
     ? `<div class="setup-line"><span>Assign the 11 ground-floor rooms to finish room setup.</span>${action("Assign floors", "floors", {classes: "small"})}</div>`
     : "";
@@ -268,6 +275,55 @@ function filterBills() {
   root.querySelector("#bill-none").hidden = rows.some(row => !row.hidden);
 }
 
+function tasksView(board) {
+  const open = board.tasks.filter(item => item.state === "open");
+  const history = board.tasks.filter(item => item.state !== "open");
+  const notices = {pending: "Queued", sent: "Sent", skipped: "Skipped", failed: "Failed"};
+  const rows = open.map(task => `<article class="staff-task"><div>
+    <strong>${task.room ? `Room ${esc(task.room)} · ` : ""}${esc(taskTypes[task.kind])}</strong>
+    <small>${task.assignee ? esc(task.assignee) + " · " : ""}<span class="${task.due_on < currentDay() ? "task-overdue" : ""}">Due ${esc(task.due_on)}</span></small>
+    ${task.instructions ? `<p>${esc(task.instructions)}</p>` : ""}
+    ${task.telegram?.assigned ? `<small>Telegram ${esc(notices[task.telegram.assigned])}</small>` : ""}</div>
+    <div class="actions">${action("Mark done", "task-complete", {id: task.id, classes: "primary small"})}
+    ${owner() ? action("Cancel", "task-cancel", {id: task.id, classes: "small"}) : ""}</div></article>`);
+  const historyTable = table(["Task", "Room", "Staff", "Due", "Status"], history.map(task => [
+    esc(taskTypes[task.kind]), esc(task.room || "—"), esc(task.assignee || "—"), esc(task.due_on),
+    task.state === "done" ? "Done" : "Cancelled",
+  ]), "No completed or cancelled tasks.");
+  return head("Staff tasks", owner() && board.telegram_ready ? "Telegram alerts are enabled." : "",
+    owner() ? action("Add task", "task-create", {classes: "primary", icon: "plus"}) : "") +
+    panel("Open tasks", rows.join("") || empty("No open tasks.")) +
+    (history.length ? fields("Task history", historyTable) : "");
+}
+
+async function openTask() {
+  const board = await api("/api/tasks");
+  const rooms = [["", "Property-wide"], ...state.overview.rooms.map(room => [room.id, `Room ${room.id}`])];
+  formDialog("Add staff task",
+    row(select("Task", "kind", Object.entries(taskTypes), "clean"), select("Room", "room", rooms, "")) +
+    row(input("Assign to", "assignee", "", 'maxlength="80" placeholder="Staff name, optional"'),
+      input("Due date", "due_on", currentDay(), dateFormat)) +
+    '<label>Instructions<textarea name="instructions" maxlength="400"></textarea></label>' +
+    (board.telegram_ready ? '<label class="inline"><input type="checkbox" name="notify" checked> Notify staff in Telegram</label>' : ""),
+    "Save task", async (form, values) => {
+      values.notify = Boolean(byName(form, "notify")?.checked);
+      await api("/api/tasks", values);
+      await done("Task added.");
+    });
+}
+
+async function closeTask(id, cancel) {
+  if (!cancel) {
+    await api(`/api/tasks/${id}/complete`, {});
+    await done("Task marked done.");
+    return;
+  }
+  formDialog("Cancel this task", "<p>It will be moved to task history.</p>", "Cancel task", async () => {
+    await api(`/api/tasks/${id}/cancel`, {});
+    await done("Task cancelled.");
+  });
+}
+
 function dialog(title, body, wide = false) {
   modal.classList.toggle("wide", wide);
   modal.innerHTML = `<div class="dialog-head"><h2 id="dialog-title">${esc(title)}</h2><button type="button" aria-label="Close" data-action="close">×</button></div><div class="dialog-body">${body}</div>`;
@@ -295,7 +351,7 @@ function detail(rows) {
   return `<dl>${rows.map(([key, value]) => `<dt>${esc(key)}</dt><dd>${value}</dd>`).join("")}</dl>`;
 }
 function openMore() {
-  const content = `<div class="menu-list">${adminPages.map(id => pageLink(id, state.page)).join("")}</div>`;
+  const content = `<div class="menu-list">${["meters", ...adminPages].map(id => pageLink(id, state.page)).join("")}</div>`;
   const menu = dialog("More", content);
   menu.querySelectorAll("a").forEach(item => item.addEventListener("click", () => modal.close()));
 }
@@ -327,6 +383,7 @@ function openRoom(roomId) {
   ]) + `<div class="actions">
    ${owner() ? (room.lease ? action("Open agreement", "agreement", {id: room.lease, classes: "primary"})
      : action("Book room", "book", {id: room.id, classes: "primary"})) : ""}
+   ${owner() && room.state === "active" ? action("Print move-in bill", "print-move-in", {id: room.lease}) : ""}
    ${meters.map(meter => action(`Record ${meter.kind}`, "reading", {id: meter.id})).join("")}</div>`);
 }
 function dataUrl(file) {
@@ -588,7 +645,14 @@ async function openAgreement(id) {
   if (record.state === "reserved") {
     tools.push(action("Move in", "move-in", {id, classes: "primary"}), action("Cancel reservation", "cancel-booking", {id}));
   }
-  if (record.state === "active") tools.push(action("Move out", "move-out", {id, classes: "primary"}));
+  if (record.move_in_bill) {
+    tools.push(action("Print move-in bill", "print-move-in", {id, classes: "primary", icon: "print"}),
+      link("Move-in PDF", `/print/move-in/${id}?pdf=true`));
+  }
+  if (record.state === "active") tools.push(action("Move out", "move-out", {id}));
+  if (record.state === "closed" && record.move_in_bill?.remaining > 0 && !record.invoices.some(item => item.status === "draft")) {
+    tools.push(action("Record unused rent refund", "refund-advance", {id}));
+  }
   if (["closed", "cancelled"].includes(record.state) && record.held > 0) tools.push(action("Settle deposit", "settle", {id, classes: "primary"}));
   const invoiceRows = record.invoices.map(invoice => [
     esc(invoiceNo(invoice.id)), `${esc(invoice.period_start)} → ${esc(invoice.period_end)}`, chip(invoice.status),
@@ -606,6 +670,11 @@ async function openAgreement(id) {
     ["Monthly rent", record.rent == null ? "—" : money(record.rent, record.rent_currency)],
     ["Billing day", esc(record.billing_day || "—")], ["Deposit received", depositIn],
     ["Deposit remaining", held],
+    ...(record.move_in_bill?.advance ? [
+      ["Rent received at move-in", money(record.move_in_bill.advance, record.rent_currency)],
+      ["Unused rent credit", money(record.move_in_bill.remaining, record.rent_currency)],
+    ] : []),
+    ...(record.move_in_bill?.refund ? [["Unused rent refunded", money(record.move_in_bill.refund, record.rent_currency)]] : []),
   ]) + `<div class="actions">${tools.join("")}</div>` +
     (record.vacancy ? `<p class="notice">Vacancy usage ${esc(record.vacancy.from)} → ${esc(record.vacancy.to)}:
        ${utilityKeys.map(key => `${esc(record.vacancy.usage[key] ?? "—")} ${unit(key)}`).join(" · ")}</p>` : "") +
@@ -619,14 +688,23 @@ async function openHandover(id, movingIn) {
   const rent = movingIn ? row(input("Monthly rent", "rent", agreement.floor === "ground" ? "50" : "", decimalFormat),
     select("Rent currency", "rent_currency", currencies, "USD")) +
     input("Billing day", "billing_day", "", 'type="number" min="1" max="31" placeholder="Use property setting or move-in day"') : "";
+  const advance = fields("Rent paid at move-in",
+    row(input("Rent received", "rent_received", "", 'inputmode="decimal"'),
+      input("Date received", "rent_received_on", "", 'type="date"')) +
+    row(select("Payment method", "rent_method", [["cash", "Cash"], ["bank", "Bank transfer"]], "cash"),
+      input("Transfer reference", "rent_reference", "", 'maxlength="100"')) +
+    '<p class="muted">Use the rent currency above. The amount is credited to later rent bills.</p>');
+  const task = '<label class="inline"><input type="checkbox" name="staff_handover" checked> Add a staff task to hand over keys and check the room</label>';
   const form = formDialog(`Move ${movingIn ? "in" : "out"} · Room ${agreement.room}`,
     input(movingIn ? "Move-in date" : "Move-out date", movingIn ? "start_on" : "end_on", currentDay(), dateFormat) + rent +
     utilityKeys.map(kind => scanBox(`Photograph ${kind} display`, kind) +
-      input(`Confirmed ${kind} reading (${unit(kind)})`, kind, "", decimalFormat)).join(""),
-    movingIn ? "Complete move-in" : "Close agreement", async (_, values) => {
+      input(`Confirmed ${kind} reading (${unit(kind)})`, kind, "", decimalFormat)).join("") +
+      (movingIn ? advance + task : ""),
+    movingIn ? "Complete move-in" : "Close agreement", async (form, values) => {
       values.readings = Object.fromEntries(utilityKeys.map(kind => [kind, {value: values[kind], photo: captures[kind]()}]));
+      if (movingIn) values.staff_handover = byName(form, "staff_handover").checked;
       await api(`/api/agreements/${id}/move-${movingIn ? "in" : "out"}`, values);
-      await done(movingIn ? "Tenant moved in." : "Agreement closed. Review the final invoice and deposit.");
+      await done(movingIn ? "Move-in bill is ready to print." : "Agreement closed. Review the final invoice and deposit.");
       await openAgreement(id);
     });
   const captures = Object.fromEntries(utilityKeys.map(kind => [kind,
@@ -635,6 +713,18 @@ async function openHandover(id, movingIn) {
       return current() ? fillSuggestions(form, kind, result, ` ${unit(kind)}`) : "";
     })
   ]));
+}
+async function openAdvanceRefund(id) {
+  const agreement = await api(`/api/agreements/${id}`);
+  formDialog("Record unused rent refund",
+    detail([["Amount returned", money(agreement.move_in_bill.remaining, agreement.rent_currency)]]) +
+    row(select("Method", "method", [["cash", "Cash"], ["bank", "Bank transfer"]], "cash"),
+      input("Transfer reference", "reference", "", 'maxlength="100"')),
+    "Save refund", async (_, values) => {
+      await api(`/api/agreements/${id}/refund-advance`, values);
+      await done("Unused rent refund recorded.");
+      await openAgreement(id);
+    });
 }
 function openCancel(id) {
   formDialog("Cancel reservation", "<p>The room becomes vacant. Any deposit stays on this record for settlement.</p>",
@@ -687,6 +777,10 @@ async function openInvoice(id) {
     `${esc(line.rate)} ${esc(line.currency)}`,
     money(line.amount, line.currency),
   ]);
+  if (item.advance_credit) {
+    lineRows.push(["Rent paid at move-in", "—", "—", "—", "—",
+      `−${money(item.advance_credit.amount, item.advance_credit.currency)}`]);
+  }
   const actions = [];
   if (item.status === "draft" && !item.issues?.length) {
     actions.push(action("Issue invoice", "issue", {id, classes: "primary"}));
@@ -826,6 +920,7 @@ const handlers = {
   "move-out": id => openHandover(id, false),
   "cancel-booking": openCancel,
   settle: openSettlement,
+  "refund-advance": openAdvanceRefund,
   meter: openMeter,
   reading: id => openReading(id),
   sticker: openSticker,
@@ -836,6 +931,10 @@ const handlers = {
   payment: openPayment,
   "print-invoice": id => printDocument("invoice", id),
   "print-refund": id => printDocument("refund", id),
+  "print-move-in": id => printDocument("move-in", id),
+  "task-create": openTask,
+  "task-complete": id => closeTask(id, false),
+  "task-cancel": id => closeTask(id, true),
   "void-invoice": id => openCorrection(id),
   "reverse-payment": (_, key) => openCorrection(key, true),
   generate: async () => {

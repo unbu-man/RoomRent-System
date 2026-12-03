@@ -82,6 +82,12 @@ small,.muted { color: var(--muted) }
 .bill-row small { margin-top: 2px }
 .bill-row .actions { justify-content: flex-end }
 .bill-state > .status { margin-bottom: 1px }
+.staff-task { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: 10px;
+              padding: 10px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.staff-task > div:first-child { flex: 1 1 15rem; min-width: 0; }
+.staff-task strong,.staff-task small { display: block; }
+.staff-task p { margin: 4px 0; white-space: pre-wrap; }
+.task-overdue { color: var(--red); }
 table { background: white; width: 100%; border-collapse: collapse }
 th,td { border-bottom: 1px solid #e8ede8; padding: 9px 10px; text-align: left; vertical-align: middle }
 th { color: var(--muted); background: #f7faf6; font-size: 12px; white-space: nowrap }

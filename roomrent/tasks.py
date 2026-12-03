@@ -1,0 +1,170 @@
+import json
+import os
+import re
+import time
+from datetime import datetime, time as hour
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+from .store import CAMBODIA, FormError, add, calendar_date, choice, clean, database, many, one, require, today, utc_now
+
+TASK_KINDS = {
+    "handover": "Hand over keys and check room",
+    "clean": "Clean room",
+    "inspect": "Inspect room",
+    "repair": "Repair",
+    "meter": "Record meter readings",
+    "other": "Other staff task",
+}
+
+
+class TelegramError(Exception):
+    def __init__(self, retry_after=None):
+        self.retry_after = retry_after
+
+
+def bot_token():
+    token = os.environ.get("ROOMRENT_TELEGRAM_TOKEN", "").strip()
+    return token if re.fullmatch(r"\d{4,20}:[A-Za-z0-9_-]{20,100}", token) else ""
+
+
+def telegram_target():
+    room = os.environ.get("ROOMRENT_TELEGRAM_CHAT_ID", "").strip()
+    if bot_token() and re.fullmatch(r"-?[1-9][0-9]{0,19}", room):
+        return room
+    return ""
+
+
+def telegram_call(method, fields):
+    url = f"https://api.telegram.org/bot{bot_token()}/{method}"
+    request = Request(url, json.dumps(fields).encode(), {"Content-Type": "application/json"}, method="POST")
+    try:
+        with urlopen(request, timeout=8) as response:
+            reply = json.load(response)
+    except HTTPError as error:
+        delay = None
+        if error.code == 429:
+            try:
+                delay = int(json.load(error).get("parameters", {}).get("retry_after", 60))
+            except (ValueError, TypeError):
+                delay = 60
+        elif error.code >= 500:
+            delay = 60
+        raise TelegramError(delay) from None
+    except (URLError, TimeoutError, OSError, ValueError):
+        raise TelegramError(60) from None
+    if not isinstance(reply, dict) or not reply.get("ok") or "result" not in reply:
+        raise TelegramError()
+    return reply["result"]
+
+
+def create_task(db, data):
+    room = clean(data.get("room"), "Room", 16)
+    if room:
+        require(one(db, "SELECT id FROM rooms WHERE id=?", (room,)), "Room not found.")
+    kind = choice(data.get("kind"), TASK_KINDS, "Task type")
+    due = calendar_date(data.get("due_on"), "Due date", future=True)
+    assignee = clean(data.get("assignee"), "Staff name", 80)
+    instructions = clean(data.get("instructions"), "Instructions", 400)
+    task_id = add(db, """
+        INSERT INTO staff_tasks(room,kind,assignee,instructions,due_on,created_at)
+        VALUES (?,?,?,?,?,?)
+    """, (room or None, kind, assignee, instructions, due.isoformat(), utc_now()))
+    if data.get("notify") is not False and telegram_target():
+        db.execute("INSERT INTO task_notices(task,kind,next_attempt) VALUES (?,'assigned',?)",
+                   (task_id, int(time.time())))
+        if due > today():
+            reminder = datetime.combine(due, hour(8), tzinfo=CAMBODIA)
+            db.execute("INSERT INTO task_notices(task,kind,next_attempt) VALUES (?,'due',?)",
+                       (task_id, int(reminder.timestamp())))
+    return task_id
+
+
+def list_tasks(db, include_delivery=False):
+    results = many(db, """
+        SELECT * FROM staff_tasks
+        ORDER BY state <> 'open', due_on, id DESC LIMIT 200
+    """)
+    if include_delivery:
+        notices = {}
+        for notice in many(db, "SELECT task,kind,state FROM task_notices"):
+            notices.setdefault(notice["task"], {})[notice["kind"]] = notice["state"]
+        for task in results:
+            task["telegram"] = notices.get(task["id"], {})
+    return results
+
+
+def change_task(db, task_id, action, role):
+    task = require(one(db, "SELECT state FROM staff_tasks WHERE id=?", (task_id,)), "Task not found.")
+    state = "done" if action == "complete" else "cancelled"
+    if task["state"] == state:
+        return
+    if task["state"] != "open":
+        raise FormError("This task is already closed.")
+    db.execute("UPDATE staff_tasks SET state=?,completed_at=?,completed_by=? WHERE id=?",
+               (state, utc_now(), role, task_id))
+    db.execute("UPDATE task_notices SET state='skipped' WHERE task=? AND state='pending'", (task_id,))
+
+
+def claim_notice():
+    current = int(time.time())
+    with database(write=True) as db:
+        row = one(db, """
+            SELECT n.id, n.kind AS notice_kind, n.attempts, t.id AS task_id, t.kind, t.room, t.due_on
+            FROM task_notices n JOIN staff_tasks t ON t.id=n.task
+            WHERE n.state='pending' AND n.next_attempt<=? AND t.state='open'
+            ORDER BY n.next_attempt,n.id LIMIT 1
+        """, (current,))
+        if row:
+            db.execute("UPDATE task_notices SET next_attempt=? WHERE id=?", (current + 60, row["id"]))
+    return row
+
+
+def deliver_notifications():
+    target = telegram_target()
+    if not target:
+        return
+    for _ in range(5):
+        notice = claim_notice()
+        if not notice:
+            return
+        header = "Task reminder" if notice["notice_kind"] == "due" else "New staff task"
+        location = f"Room {notice['room']}\n" if notice["room"] else ""
+        message = (
+            f"RoomRent · {header} #{notice['task_id']}\n"
+            f"{location}{TASK_KINDS[notice['kind']]}\nDue: {notice['due_on']}\nOpen Tasks in RoomRent."
+        )
+        next_attempt = int(time.time())
+        attempts = notice["attempts"] + 1
+        try:
+            telegram_call("sendMessage", {"chat_id": target, "text": message})
+            state = "sent"
+        except TelegramError as error:
+            retry = error.retry_after is not None and attempts < 5
+            state = "pending" if retry else "failed"
+            if retry:
+                next_attempt += max(error.retry_after, 2 ** attempts * 30)
+        with database(write=True) as db:
+            db.execute("""
+                UPDATE task_notices SET state=?, attempts=?, next_attempt=?
+                WHERE id=? AND state='pending'
+            """, (state, attempts, next_attempt, notice["id"]))
+
+
+if __name__ == "__main__":
+    if not bot_token():
+        raise SystemExit("Set ROOMRENT_TELEGRAM_TOKEN first.")
+    try:
+        updates = telegram_call("getUpdates", {"allowed_updates": ["message", "my_chat_member"]})
+    except TelegramError:
+        raise SystemExit("Telegram did not return updates. Check the token and that this bot is not being used by another app.") from None
+    chats = {}
+    for update in updates:
+        entry = update.get("message") or update.get("my_chat_member") or {}
+        chat = entry.get("chat", {})
+        if chat.get("type") in ("group", "supergroup"):
+            chats[chat["id"]] = chat.get("title", "")
+    if not chats:
+        raise SystemExit("Add the bot to a staff group, send it a command there, then try again.")
+    for identifier, title in chats.items():
+        print(f"{identifier}  {title}")

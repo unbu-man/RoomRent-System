@@ -39,6 +39,21 @@ The default database is `data/roomrent.sqlite3`. For staff access from phones, r
 
 The app supports manual cash and confirmed bank-transfer records. The payment QR is for display, and refunds are marked in the app after staff return the money. Review OCR suggestions against the original ID or meter display before saving. Test with the actual meter and ID formats during the property pilot.
 
+## Move-in bills and staff tasks
+
+In **Rooms**, open the agreement and complete **Move in**. Select **Print move-in bill** right away or download the PDF. The Khmer form uses the same two-copy A4 layout as the monthly bill. It shows the room's agreed rent, move-in date, initial meter readings, any deposit received, and any rent actually paid. The received total counts the deposit and rent payments. Future utility charges appear on monthly bills.
+
+Fill in **Rent paid at move-in** only when money has been received. The app applies it to rent on the following invoices and shows the deduction. Any unused rent credit stays available until applied or recorded as returned after move-out and final billing.
+
+Owners can add tasks for cleaning, repairs, meter readings, inspections, or key handover. Assign a staff name and due date as needed. Turn on the handover task during move-in to add it automatically. Staff sign in with the existing **Meter staff** account and mark tasks done in **Tasks**.
+
+### Telegram notifications
+
+1. Create a bot with [BotFather](https://t.me/BotFather), add it to your staff Telegram group, and send a command such as `/start@YourBotName` in that group. Set its private token as `ROOMRENT_TELEGRAM_TOKEN` in `.env`.
+2. Recreate the container with `docker compose --env-file .env up -d --build`. Run `docker compose exec app python -m roomrent.tasks` to list group IDs seen by the bot.
+3. Add the staff group's numeric ID as `ROOMRENT_TELEGRAM_CHAT_ID` in `.env`, then run `docker compose --env-file .env up -d` again.
+4. Choose **Notify staff in Telegram** when adding tasks. While RoomRent is running, the bot sends an assignment alert and sends an 8 a.m. Cambodia-time reminder for tasks created for a later date that are still open when due. The alert includes the task type, room, and due date. Staff open RoomRent for the instructions and to mark the task done.
+
 ## Tests
 
 ```sh

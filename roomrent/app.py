@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import business as ledger
-from . import media, workbook
+from . import media, tasks, workbook
 from .store import FormError, choice, clean, database, initialize, many, one, require, today
 
 LOGGER = logging.getLogger(__name__)
@@ -48,6 +48,15 @@ async def billing_loop():
         await asyncio.sleep(60)
 
 
+async def telegram_loop():
+    while True:
+        try:
+            await asyncio.to_thread(tasks.deliver_notifications)
+        except sqlite3.Error:
+            LOGGER.exception("Telegram task notifications could not run.")
+        await asyncio.sleep(15)
+
+
 @asynccontextmanager
 async def lifespan(app):
     credentials = {}
@@ -62,13 +71,17 @@ async def lifespan(app):
     app.state.credentials = credentials
     app.state.attempts = {}
     initialize()
-    task = asyncio.create_task(billing_loop())
+    workers = [asyncio.create_task(billing_loop())]
+    if tasks.telegram_target():
+        workers.append(asyncio.create_task(telegram_loop()))
     try:
         yield
     finally:
-        task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
+        for worker in workers:
+            worker.cancel()
+        for worker in workers:
+            with suppress(asyncio.CancelledError):
+                await worker
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -263,6 +276,9 @@ def agreement(lease_id: int, user=Depends(owner)):
         item["bank"] = one(db, "SELECT bank,bank_holder,bank_account FROM tenants WHERE id=?", (item["tenant"],))
         item["invoices"] = many(db, "SELECT id,status,period_start,period_end FROM invoices WHERE lease=? ORDER BY period_start,id",
                                 (lease_id,))
+        if item["start_on"]:
+            bill = ledger.move_in_bill(db, item)
+            item["move_in_bill"] = {key: bill[key] for key in ("advance", "remaining", "refund")}
         return item
 
 
@@ -277,14 +293,44 @@ def agreement_action(lease_id: int, action: str, body: dict, user=Depends(owner)
     with database(write=True) as db:
         if action == "move-in":
             ledger.move_in(db, lease_id, body, user["role"])
+            if body.get("staff_handover") is True:
+                lease = ledger.lease_by_id(db, lease_id)
+                tasks.create_task(db, {
+                    "kind": "handover", "room": lease["room"], "due_on": today().isoformat(),
+                })
         elif action == "move-out":
             ledger.move_out(db, lease_id, body, user["role"])
         elif action == "cancel":
             ledger.cancel_booking(db, lease_id)
         elif action == "settle":
             return {"id": ledger.settle_deposit(db, lease_id, body)}
+        elif action == "refund-advance":
+            ledger.refund_rent_advance(db, lease_id, body)
         else:
             raise FormError("Select an agreement action.")
+    return {"ok": True}
+
+
+@app.get("/api/tasks")
+def staff_tasks(user=Depends(session)):
+    is_owner = user["role"] == "owner"
+    with database() as db:
+        return {"tasks": tasks.list_tasks(db, is_owner), "telegram_ready": is_owner and bool(tasks.telegram_target())}
+
+
+@app.post("/api/tasks")
+def new_staff_task(body: dict, user=Depends(owner)):
+    with database(write=True) as db:
+        return {"id": tasks.create_task(db, body)}
+
+
+@app.post("/api/tasks/{task_id}/{action}")
+def update_staff_task(task_id: int, action: str, body: dict, user=Depends(session)):
+    choice(action, ("complete", "cancel"), "Task action")
+    if action == "cancel" and user["role"] != "owner":
+        raise AccessError("Owner access is required.", 403)
+    with database(write=True) as db:
+        tasks.change_task(db, task_id, action, user["role"])
     return {"ok": True}
 
 
@@ -426,6 +472,14 @@ def print_refund(refund_id: int, pdf: bool = False, user=Depends(owner)):
     with database() as db:
         html = media.refund_document(db, refund_id)
     return printed(html, f"refund-RF-{refund_id:05}", pdf)
+
+
+@app.get("/print/move-in/{lease_id}")
+def print_move_in(lease_id: int, pdf: bool = False, user=Depends(owner)):
+    with database() as db:
+        bill = ledger.move_in_bill(db, ledger.lease_by_id(db, lease_id))
+        html = media.move_in_document(db, bill)
+    return printed(html, f"move-in-MI-{lease_id:05}", pdf)
 
 
 @app.get("/api/settings")

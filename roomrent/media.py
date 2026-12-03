@@ -120,7 +120,7 @@ p {{ margin: 4px 0; overflow-wrap: anywhere }}
 .notice {{ margin-top: 1mm; font-size: 9px; }}
 .print-tools {{ display: none; }}
 @media print {{
-  .bill-stack.compact {{ zoom: .92; }}
+  .bill-stack.compact {{ zoom: .89; }}
   .bill-stack.compact .bill-copy {{ min-height: 118mm; line-height: 1.32; }}
   .bill-stack.compact .bill-copy + .bill-copy {{ margin-top: 7mm; }}
   .bill-stack.compact .bill-head {{ grid-template-columns: 22mm minmax(0,1fr) 25mm; }}
@@ -156,10 +156,6 @@ def bill_amount(value, currency):
 
 def invoice_document(db, invoice):
     title = f"វិក្កយបត្រលេខ៖ RR-{invoice['id']:05}"
-    business = invoice["business"]
-    qr = one(db, "SELECT jpg FROM photos WHERE id=? AND kind='payment_qr'", (business["payment_qr"],))
-    qr_html = ('<img alt="QR សម្រាប់បង់ប្រាក់" src="data:image/jpeg;base64,'
-               + base64.b64encode(qr["jpg"]).decode() + '">') if qr else "<span></span>"
     rows = []
     replacement = False
     prorated = False
@@ -186,15 +182,32 @@ def invoice_document(db, invoice):
             for currency in ("KHR", "USD")
         )
         rows.append(f"<tr>{cells}{amounts}</tr>")
-    totals = "".join(
-        f'<td class="bill-amount">{bill_amount(invoice["totals"][currency], currency)}</td>'
-        for currency in ("KHR", "USD")
-    )
+    credit = invoice.get("advance_credit")
+    if credit:
+        amounts = "".join(
+            f'<td class="bill-amount">{("−" + bill_amount(credit["amount"], currency)) if currency == credit["currency"] else ""}</td>'
+            for currency in ("KHR", "USD")
+        )
+        rows.append(f'<tr><td colspan="4">កាត់ថ្លៃបន្ទប់ដែលបានបង់មុន</td>{amounts}</tr>')
     note = ""
     if replacement:
         note += "<p class='notice'>បានប្ដូរកុងទ័រក្នុងអំឡុងពេលនេះ។ ការប្រើប្រាស់សរុបគិតពីកុងទ័រទាំងពីរ។</p>"
     if prorated:
         note += "<p class='notice'>ថ្លៃសេវាប្រចាំខែត្រូវបានគិតតាមចំនួនថ្ងៃ។</p>"
+    issued = f"ថ្ងៃចេញវិក្កយបត្រ៖ {bill_date(invoice['issued_on'])}"
+    due = f"សូមបង់ប្រាក់យ៉ាងយូរត្រឹមថ្ងៃទី {bill_date(invoice['due_on'])}។"
+    return two_copy_bill(db, title, invoice, rows, invoice["totals"], issued, due, note=note)
+
+
+def two_copy_bill(db, title, invoice, rows, totals, date_line, footer, *, note="", total_label="សរុប"):
+    business = invoice["business"]
+    qr = one(db, "SELECT jpg FROM photos WHERE id=? AND kind='payment_qr'", (business["payment_qr"],))
+    qr_html = ('<img alt="QR សម្រាប់បង់ប្រាក់" src="data:image/jpeg;base64,'
+               + base64.b64encode(qr["jpg"]).decode() + '">') if qr else "<span></span>"
+    total_cells = "".join(
+        f'<td class="bill-amount">{bill_amount(totals[currency], currency)}</td>'
+        for currency in ("KHR", "USD")
+    )
     body = []
     phone = f"ទូរស័ព្ទ៖ {escape(business['phone'])}" if business["phone"] else ""
     tenant_phone = (f"<span>ទូរស័ព្ទ៖ {escape(invoice['tenant_phone'])}</span>"
@@ -213,10 +226,10 @@ def invoice_document(db, invoice):
 <col style="width:14%"><col style="width:20%"><col style="width:20%"></colgroup>
 <thead><tr><th scope="col">បរិយាយ</th><th scope="col">លេខចាស់</th><th scope="col">លេខថ្មី</th>
 <th scope="col">ចំនួនប្រើ</th><th scope="col">តម្លៃបង់ជារៀល</th><th scope="col">តម្លៃបង់ជាដុល្លារ</th></tr></thead>
-<tbody>{''.join(rows)}</tbody><tfoot><tr><th scope="row" colspan="4">សរុប</th>{totals}</tr></tfoot></table>
-<div class="bill-bottom"><p class="bill-date">ថ្ងៃចេញវិក្កយបត្រ៖ {bill_date(invoice['issued_on'])}</p>
+<tbody>{''.join(rows)}</tbody><tfoot><tr><th scope="row" colspan="4">{total_label}</th>{total_cells}</tr></tfoot></table>
+<div class="bill-bottom"><p class="bill-date">{date_line}</p>
 {note}<div class="sign"><span>អ្នកបង់ប្រាក់</span><span>អ្នកទទួលប្រាក់</span></div>
-<p class="bill-due">សូមបង់ប្រាក់យ៉ាងយូរត្រឹមថ្ងៃទី {bill_date(invoice['due_on'])}។</p>
+<p class="bill-due">{footer}</p>
 </div></div></section>""")
     compact = any(len(value) > limit for value, limit in (
         (business["business_name"], 60), (business["address"], 150),
@@ -225,6 +238,38 @@ def invoice_document(db, invoice):
     ))
     stack = "bill-stack compact" if compact else "bill-stack"
     return document(title, f'<main class="{stack}">{"".join(body)}</main>', printing_tools=True)
+
+
+def move_in_document(db, bill):
+    title = f"វិក្កយបត្រចូលស្នាក់នៅ MI-{bill['lease']:05}"
+    rows = []
+    charges = (
+        ("ថ្លៃបន្ទប់ប្រចាំខែ", bill_date(bill["billing_start_on"]), bill_date(bill["period_end"]),
+         bill["rent"], bill["rent_currency"]),
+        ("ប្រាក់កក់ដែលបានទទួល", "", bill_date(bill["deposit_on"]) if bill["deposit"] and bill["deposit_on"] else "",
+         bill["deposit"], bill["deposit_currency"]),
+        ("ថ្លៃបន្ទប់ដែលបានបង់មុន", "", bill_date(bill["received_on"]) if bill["received_on"] else "",
+         bill["advance"], bill["rent_currency"]),
+    )
+    for label, start, stop, amount, currency in charges:
+        cells = "".join(f"<td>{value}</td>" for value in (label, start, stop, ""))
+        amounts = "".join(
+            f'<td class="bill-amount">{bill_amount(amount, key) if currency == key else ""}</td>'
+            for key in ("KHR", "USD")
+        )
+        rows.append(f"<tr>{cells}{amounts}</tr>")
+    for kind in ("water", "electricity"):
+        if kind in bill["readings"]:
+            value = escape(bill["readings"][kind])
+            rows.append(f"<tr><td>{LABELS[kind]}</td><td></td><td>{value}</td><td></td><td></td><td></td></tr>")
+    totals = {"KHR": 0, "USD": 0}
+    totals[bill["deposit_currency"]] += bill["deposit"]
+    totals[bill["rent_currency"]] += bill["advance"]
+    start_line = f"ថ្ងៃចូលស្នាក់នៅ៖ {bill_date(bill['start_on'])}"
+    footer = "ថ្លៃទឹក និងថ្លៃភ្លើង គិតនៅវិក្កយបត្រប្រចាំខែ។"
+    note = ("<p class='notice'>ថ្លៃបន្ទប់ដែលបានបង់មុននឹងត្រូវកាត់ចេញពីវិក្កយបត្រប្រចាំខែ។</p>"
+            if bill["advance"] else "")
+    return two_copy_bill(db, title, bill, rows, totals, start_line, footer, note=note, total_label="សរុបប្រាក់ដែលបានទទួល")
 
 
 def refund_document(db, refund_id):
