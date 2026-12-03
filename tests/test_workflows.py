@@ -139,6 +139,48 @@ class RentWorkflow(unittest.TestCase):
         self.assertEqual(agreement["held"], 4500)
         self.assertEqual(self.read(f"/api/invoices/{invoice}")["balance"]["USD"], 2500)
 
+    def test_first_bill_shows_move_in_readings_until_both_cutoff_readings_arrive(self):
+        self.setup_property()
+        self.write("/api/settings", {"business_name": "RoomRent example", "due_days": 5,
+                   "proration": "daily", "billing_day": 1}, "PUT")
+        self.write("/api/rates", {"effective_on": "2025-12-04", **{
+            kind: {"rate": "2000" if kind in business.UTILITIES else "0", "currency": "KHR"}
+            for kind in business.CHARGES
+        }}, "PUT")
+        lease = self.book("First bill example", "001", "2025-12-04")
+        self.move(lease, "move-in", "2025-12-04", "5", "20")
+        self.write("/api/invoices/generate", {})
+        period = next(row for row in self.read(f"/api/agreements/{lease}")["invoices"]
+                      if row["period_end"] == "2026-01-01")
+        self.assertEqual(period["period_start"], "2025-12-04")
+        invoice = period["id"]
+        path = f"/api/invoices/{invoice}"
+        meters = {meter["kind"]: meter["id"] for meter in self.read("/api/overview")["meters"]
+                  if meter["room"] == "001"}
+        draft = self.read(path)
+        self.assertEqual(draft["meter_readings"], {
+            "electricity": {"opening": "5", "closing": None, "cutoff_meter_id": meters["electricity"]},
+            "water": {"opening": "20", "closing": None, "cutoff_meter_id": meters["water"]},
+        })
+        self.write(f"{path}/issue", {}, expected=422)
+        self.assertEqual(self.client.get(f"/print/invoice/{invoice}").status_code, 422)
+        self.write("/api/readings", {"meter": meters["electricity"], "on_date": "2026-01-01", "value": "10"})
+        draft = self.read(path)
+        self.assertEqual(draft["meter_readings"]["electricity"], {
+            "opening": "5", "closing": "10", "cutoff_meter_id": None,
+        })
+        self.assertIn("Missing water closing reading", self.write(f"{path}/issue", {}, expected=422)["error"])
+        self.write("/api/readings", {"meter": meters["water"], "on_date": "2026-01-01", "value": "23"})
+        self.write(f"{path}/issue", {})
+        issued = self.read(path)
+        self.assertNotIn("meter_readings", issued)
+        electricity = next(line for line in issued["lines"] if line["kind"] == "electricity")
+        self.assertEqual((electricity["opening"], electricity["closing"], electricity["usage"],
+                          electricity["amount"]), ("5", "10", "5", 10000))
+        printed = self.client.get(f"/print/invoice/{invoice}")
+        self.assertEqual(printed.status_code, 200)
+        self.assertIn('<html lang="km">', printed.text)
+
     def test_overtime_periods_and_meter_replacement(self):
         self.setup_property()
         lease = self.book("Meter example", "002", "2025-01-31")

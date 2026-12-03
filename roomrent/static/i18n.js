@@ -186,6 +186,8 @@ const khmer = {
   "Reading date": "ថ្ងៃកត់លេខ",
   "Latest reading": "លេខកុងទ័រចុងក្រោយ",
   "Last reading {value} {unit} on {date}": "លេខចុងក្រោយ {value} {unit} នៅថ្ងៃទី {date}",
+  "Opening reading {value} {unit} on {date}": "លេខដើម {value} {unit} នៅថ្ងៃទី {date}",
+  "This sticker is for a different meter.": "ស្លាក QR នេះជារបស់កុងទ័រផ្សេង។",
   "No previous reading saved.": "មិនទាន់មានលេខកុងទ័រចាស់។",
   "Save reading": "រក្សាទុកលេខកុងទ័រ",
   "Save & add another": "រក្សាទុក រួចបន្ថែមមួយទៀត",

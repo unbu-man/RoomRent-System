@@ -44,6 +44,7 @@ small,.muted { color: var(--muted) }
 .home-banner .btn { min-height: 42px }
 .setup-line { display: flex; gap: 10px; align-items: center; justify-content: space-between; border: 1px solid var(--line); border-radius: 9px; padding: 9px 13px; margin-bottom: 16px; background: #fbfcf9 }
 .actions,.filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
+.invoice-meter-actions { margin-bottom: 10px }
 .filters { margin-bottom: 14px }
 .filters input,.filters select { width: auto; max-width: 100% }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; text-decoration: none; background: white; border: 1px solid var(--line); color: var(--ink); border-radius: 9px; padding: 8px 12px; min-height: 38px; white-space: nowrap; font-weight: 620 }

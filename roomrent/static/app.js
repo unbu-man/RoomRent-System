@@ -531,15 +531,15 @@ async function openBooking(roomId, tenantId) {
   });
 }
 
-function openReading(id, day = currentDay()) {
+function openReading(id, day = currentDay(), bill = null) {
   const meters = state.overview.meters;
-  const readingMeter = meters.find(meter => meter.id === id);
+  const readingMeter = bill?.meter || meters.find(meter => meter.id === id);
   const roomOptions = [["", "Choose room"], ...state.overview.rooms.map(room => [room.id, tr("Room {room}", {room: room.id})])];
   const form = formDialog("Record meter reading",
-    row(select("Room", "room", roomOptions, readingMeter?.room, "required"),
-      select("Meter", "kind", utilityKeys.map(kind => [kind, label(kind)]), readingMeter?.kind || "electricity")) +
+    row(select("Room", "room", roomOptions, readingMeter?.room, bill ? "disabled" : "required"),
+      select("Meter", "kind", utilityKeys.map(kind => [kind, label(kind)]), readingMeter?.kind || "electricity", bill ? "disabled" : "")) +
     '<p class="muted" data-last-reading></p>' +
-    row(input("Confirmed reading", "value", "", decimalFormat), input("Reading date", "on_date", day, dateFormat)) +
+    row(input("Confirmed reading", "value", "", decimalFormat), input("Reading date", "on_date", day, bill ? 'type="date" readonly' : dateFormat)) +
     fields("Scan QR or meter photo",
     scanBox("Scan meter QR sticker", "qr", "The sticker selects the room and meter.") +
     scanBox("Photograph meter display", "display", "Fill the frame with the reading, including decimal digits.")),
@@ -548,24 +548,33 @@ function openReading(id, day = currentDay()) {
       const meter = selected();
       if (!meter) throw Error("Choose a room and meter.");
       await api("/api/readings", {
-        meter: meter.id, value: values.value, on_date: values.on_date, photo: meterImage(),
+        meter: meter.id, value: values.value, on_date: bill ? day : values.on_date, photo: meterImage(),
       });
       await done("Meter reading saved.");
-      if (next) {
+      if (bill) {
+        await openInvoice(bill.id);
+      } else if (next) {
         const other = meters.find(item => item.room === meter.room && item.id !== meter.id);
         const nextMeter = other && (!other.last_date || other.last_date < values.on_date) ? other.id : null;
         openReading(nextMeter, values.on_date);
       }
     });
-  form.querySelector(".form-actions").insertAdjacentHTML("beforeend",
+  if (!bill) form.querySelector(".form-actions").insertAdjacentHTML("beforeend",
     `<button class="btn" type="submit" value="next">${tx("Save & add another")}</button>`);
-  const selected = () => meters.find(meter => meter.room === byName(form, "room").value &&
+  const selected = () => bill?.meter || meters.find(meter => meter.room === byName(form, "room").value &&
     meter.kind === byName(form, "kind").value);
   const summarize = () => {
     const meter = selected();
-    form.querySelector("[data-last-reading]").textContent = meter && meter.last_value != null
-      ? tr("Last reading {value} {unit} on {date}", {value: meter.last_value, unit: unit(meter.kind), date: meter.last_date})
-      : tr("No previous reading saved.");
+    const note = form.querySelector("[data-last-reading]");
+    if (bill) {
+      note.textContent = bill.opening == null ? "" : tr("Opening reading {value} {unit} on {date}", {
+        value: bill.opening, unit: unit(meter.kind), date: bill.opened_on,
+      });
+    } else {
+      note.textContent = meter && meter.last_value != null
+        ? tr("Last reading {value} {unit} on {date}", {value: meter.last_value, unit: unit(meter.kind), date: meter.last_date})
+        : tr("No previous reading saved.");
+    }
   };
   byName(form, "room").addEventListener("change", summarize);
   byName(form, "kind").addEventListener("change", summarize);
@@ -573,6 +582,7 @@ function openReading(id, day = currentDay()) {
   const qrImage = capture(form, "qr", async (photo, current) => {
     const hit = await api("/api/scan/qr", {photo});
     if (!current()) return "";
+    if (bill && hit.id !== bill.meter.id) throw Error("This sticker is for a different meter.");
     byName(form, "room").value = hit.room;
     byName(form, "kind").value = hit.kind;
     summarize();
@@ -584,6 +594,18 @@ function openReading(id, day = currentDay()) {
     if (!current()) return "";
     return fillSuggestions(form, "value", result, selected() ? ` ${unit(selected().kind)}` : "");
   });
+}
+
+async function openInvoiceReading(key) {
+  const [invoiceId, kind] = key.split(":");
+  const item = await api(`/api/invoices/${invoiceId}`);
+  const reading = item.meter_readings?.[kind];
+  if (item.status !== "draft" || !reading?.cutoff_meter_id) {
+    await openInvoice(item.id);
+    return;
+  }
+  const meter = {id: reading.cutoff_meter_id, room: item.room, kind};
+  openReading(meter.id, item.period_end, {id: item.id, meter, opening: reading.opening, opened_on: item.period_start});
 }
 
 async function openMeter(id) {
@@ -889,17 +911,25 @@ async function openSettlement(id) {
 async function openInvoice(id) {
   const item = await api(`/api/invoices/${id}`);
   const status = invoiceStatus(item);
-  const lineRows = (item.lines || []).map(line => [
+  const lines = item.lines || [];
+  const meterReadings = item.status === "draft" ? Object.entries(item.meter_readings || {}) : [];
+  const pending = meterReadings.filter(([kind]) => !lines.some(line => line.kind === kind))
+    .map(([kind, reading]) => ({kind, opening: reading.opening, closing: reading.closing}));
+  const order = ["rent", ...charges];
+  const lineRows = [...lines, ...pending].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind)).map(line => [
     esc(label(line.kind)), esc(line.opening ?? "—"), esc(line.closing ?? "—"),
     line.usage != null ? `${esc(line.usage)} ${unit(line.kind)}` : line.prorated ? tx("{days} days", {days: `${line.days}/${line.nominal_days}`}) : "—",
-    `${esc(line.rate)} ${esc(line.currency)}`,
-    money(line.amount, line.currency),
+    line.rate == null ? "—" : `${esc(line.rate)} ${esc(line.currency)}`,
+    line.amount == null ? "—" : money(line.amount, line.currency),
   ]);
   if (item.advance_credit) {
     lineRows.push([tx("Rent paid at move-in"), "—", "—", "—", "—",
       `−${money(item.advance_credit.amount, item.advance_credit.currency)}`]);
   }
   const actions = [];
+  const readingActions = meterReadings.filter(([, reading]) => reading.cutoff_meter_id)
+    .map(([kind]) => action(kind === "electricity" ? "Record electricity" : "Record water", "invoice-reading",
+      {id: `${item.id}:${kind}`, icon: "meter"}));
   if (item.status === "draft" && !item.issues?.length) {
     actions.push(action("Issue invoice", "issue", {id, classes: "primary"}));
   }
@@ -916,12 +946,14 @@ async function openInvoice(id) {
   ]);
   dialog(`${invoiceNo(id)} · ${tr("Room {room}", {room: item.room})}`, detail([
     ["Tenant", esc(item.tenant_name)], ["Status", chip(status)],
+    ["Move-in date", esc(item.start_on)],
     ["Period", `${esc(item.period_start)} → ${esc(item.period_end)}`],
     ...(item.issued_on ? [["Issued", esc(item.issued_on)], ["Due date", esc(item.due_on)]] : []),
     ...(item.void_reason ? [["Correction reason", esc(item.void_reason)]] : []),
   ]) + (item.issues?.length ? `<ul class="notice">${item.issues.map(issue => `<li>${esc(localizeIssue(issue))}</li>`).join("")}</ul>` : "") +
+  (readingActions.length ? `<div class="actions invoice-meter-actions">${readingActions.join("")}</div>` : "") +
   table(["Charge", "Opening", "Closing", "Usage", "Unit rate", "Amount"], lineRows, "No charge lines are available.") +
-  (item.totals ? `<hr class="divider">${detail([["Invoice total", twoMoney(item.totals)], ["Remaining balance", twoMoney(item.balance)]])}` : "") +
+  (item.totals && !item.issues?.length ? `<hr class="divider">${detail([["Invoice total", twoMoney(item.totals)], ["Remaining balance", twoMoney(item.balance)]])}` : "") +
   `<div class="actions">${actions.join("")}</div>` +
   (item.status === "issued" ? `<hr class="divider"><h3>${tx("Payment history")}</h3>` +
     table(["Date", "Amount", "Method", "Reference or reason", ""], payments, "No payments recorded.") +
@@ -1073,6 +1105,7 @@ const handlers = {
   "replace-meter": openReplacement,
   "correct-reading": (_, key) => openCorrectReading(key),
   invoice: openInvoice,
+  "invoice-reading": (_, key) => openInvoiceReading(key),
   payment: openPayment,
   "print-invoice": id => printDocument("invoice", id),
   "print-refund": id => printDocument("refund", id),

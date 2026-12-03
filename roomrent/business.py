@@ -154,13 +154,14 @@ def create_booking(db, data):
     """, (room, tenant, booked.isoformat(), deposit, currency, deposit_on.isoformat() if deposit_on else None))
 
 
-def lease_meter(db, room, kind, day):
+def lease_meter(db, room, kind, day, *, required=True):
     on = day.isoformat()
-    return require(one(db, """
+    meter = one(db, """
         SELECT * FROM meters WHERE room=? AND kind=?
         AND (installed_on IS NULL OR installed_on<=?) AND (retired_on IS NULL OR retired_on>?)
         ORDER BY id DESC LIMIT 1
-    """, (room, kind, on, on)), f"No {kind} meter was assigned on that date.")
+    """, (room, kind, on, on))
+    return require(meter, f"No {kind} meter was assigned on that date.") if required else meter
 
 
 def record_boundary(db, lease, day, purpose, values, user):
@@ -522,6 +523,7 @@ def draft_breakdown(db, invoice):
     previous = {line["kind"]: line for line in json.loads(prev["snapshot"])["lines"]} if prev and prev["snapshot"] else {}
     final = end.isoformat() == invoice["end_on"]
     lines = []
+    meter_readings = {}
     nominal_days = (
         cutoff_after(start, invoice["billing_day"]) - start
         if start.day == min(invoice["billing_day"], calendar.monthrange(start.year, start.month)[1])
@@ -552,6 +554,12 @@ def draft_breakdown(db, invoice):
             opening = daily_boundary(db, invoice["room"], kind, start.isoformat())
         closing = (handover(db, invoice["lease"], kind, "move_out") if final
                    else daily_boundary(db, invoice["room"], kind, end.isoformat()))
+        cutoff_meter = lease_meter(db, invoice["room"], kind, end, required=False) if not closing and not final else None
+        meter_readings[kind] = {
+            "opening": opening["value"] if opening else None,
+            "closing": closing["value"] if closing else None,
+            "cutoff_meter_id": cutoff_meter["id"] if cutoff_meter else None,
+        }
         if not opening:
             issues.append(f"Missing {kind} opening reading on {start}.")
         if not closing:
@@ -588,6 +596,7 @@ def draft_breakdown(db, invoice):
             credit = {"amount": applied, "currency": currency}
     return {
         "lines": sorted(lines, key=lambda line: order.index(line["kind"])),
+        "meter_readings": meter_readings,
         "advance_credit": credit,
         "totals": sums, "issues": issues, "final": final,
         "business": {key: front[key] for key in ("business_name", "address", "phone", "payment_qr")},
@@ -631,6 +640,7 @@ def issue_invoice(db, invoice_id):
     built = draft_breakdown(db, invoice)
     if built["issues"]:
         raise FormError(" ".join(built["issues"]))
+    built.pop("meter_readings")
     front = one(db, "SELECT due_days FROM configuration WHERE id=1")
     issued = today()
     due = issued + timedelta(days=front["due_days"])
