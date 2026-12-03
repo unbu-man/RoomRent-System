@@ -173,6 +173,8 @@ class RentWorkflow(unittest.TestCase):
         for index, sheet_row in enumerate(book["Rooms"].iter_rows(min_row=2), 1):
             sheet_row[1].value = "ground" if index <= 11 else "upper"
         tab = book["Tenants"]
+        for legacy_column in ("bank", "bank_account", "opening_electricity", "opening_water"):
+            tab.cell(row=1, column=tab.max_column + 1, value=legacy_column)
         values = {
             "room_number": "002", "name": "Spreadsheet tenant", "phone": "010000000",
             "status": "active", "move_in_date": "2025-01-01", "billing_start_on": "2025-07-01",
@@ -205,6 +207,42 @@ class RentWorkflow(unittest.TestCase):
         self.assertEqual(self.client.get("/api/excel?full=true").status_code, 403)
         self.assertNotIn("tenant", self.read("/api/overview")["rooms"][1])
         self.assertEqual(self.client.post("/api/readings", json={}).status_code, 403)
+
+    def test_simplified_register_uses_separately_imported_meter_readings(self):
+        template = self.client.get("/api/excel?template=true")
+        book = load_workbook(io.BytesIO(template.content))
+        for room in book["Rooms"].iter_rows(min_row=2):
+            room[1].value = "ground" if int(room[0].value) <= 11 else "upper"
+        tab = book["Tenants"]
+        headers = [cell.value for cell in tab[1]]
+        self.assertNotIn("opening_water", headers)
+        self.assertNotIn("opening_electricity", headers)
+        fields = {"room_number": "001", "name": "Register example", "phone": "010000000",
+                  "status": "active", "move_in_date": "2025-01-15", "billing_start_on": "2025-02-01"}
+        tab.append([fields.get(key) for key in headers])
+        readings = book["Meter Readings"]
+
+        def file_data():
+            buffer = io.BytesIO()
+            book.save(buffer)
+            return data_url(buffer.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+        readings.append(["001", "2025-02-01", None, 100])
+        self.assertTrue(self.write("/api/excel/meter-history", {"file": file_data(), "apply": True})["applied"])
+        preview = self.write("/api/excel", {"file": file_data(), "apply": True})
+        self.assertFalse(preview["applied"])
+        self.assertIn("Missing water opening reading on 2025-02-01", preview["issues"][0])
+        self.assertEqual(self.read("/api/tenants"), [])
+
+        readings.cell(row=2, column=3, value=0)
+        self.assertTrue(self.write("/api/excel/meter-history", {"file": file_data(), "apply": True})["applied"])
+        self.assertTrue(self.write("/api/excel", {"file": file_data(), "apply": True})["applied"])
+        room = self.read("/api/overview")["rooms"][0]
+        self.assertEqual((room["state"], room["floor"]), ("active", "ground"))
+        with database() as db:
+            for kind, expected in (("electricity", "100"), ("water", "0")):
+                reading = business.handover(db, room["lease"], kind, "move_in")
+                self.assertEqual((reading["on_date"], reading["value"]), ("2025-02-01", expected))
 
     def test_room_profile_and_current_services(self):
         self.setup_property()

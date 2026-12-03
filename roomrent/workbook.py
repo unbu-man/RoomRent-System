@@ -8,16 +8,17 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-from .business import create_booking, lease_meter, move_in, record_reading, room_list, save_tenant, set_floors
-from .store import FormError, calendar_date, clean, decimal_value, many, one
+from .business import create_booking, daily_boundary, lease_meter, move_in, record_reading, room_list, save_tenant, set_floors
+from .store import UTILITIES, FormError, calendar_date, clean, decimal_value, many, one
 
 ROOM_HEADERS = ("room_number", "floor")
-TENANT_HEADERS = (
-    "room_number", "name", "phone", "telegram", "identity_number", "bank",
-    "bank_holder", "bank_account", "status", "booking_date", "move_in_date", "billing_start_on", "rent",
-    "rent_currency", "billing_day", "deposit", "deposit_currency", "deposit_date",
-    "opening_electricity", "opening_water", "gender",
+TENANT_TEMPLATE_HEADERS = (
+    "room_number", "name", "gender", "phone", "telegram", "identity_number", "status",
+    "move_in_date", "rent", "rent_currency", "deposit", "deposit_currency", "deposit_date",
+    "billing_start_on", "booking_date",
 )
+TENANT_HEADERS = (*TENANT_TEMPLATE_HEADERS, "bank", "bank_holder", "bank_account", "billing_day",
+                  "opening_electricity", "opening_water")
 METER_COLUMNS = {"water_m3": "water", "electricity_kwh": "electricity"}
 METER_HEADERS = ("room_number", "reading_date", *METER_COLUMNS)
 
@@ -93,21 +94,26 @@ def export_register(db, filters, full=False, template=False):
               "deposit", "deposit_currency", "deposit_date", "deposit_returned",
               "deposit_deducted", "deposit_remaining", "deposit_status", "gender")
     private = ("identity_number", "bank", "bank_holder", "bank_account")
-    headers = TENANT_HEADERS if template else (*public, *(private if full else ()))
+    headers = TENANT_TEMPLATE_HEADERS if template else (*public, *(private if full else ()))
     append(register, headers)
     for room in room_list(db):
         if template or not filters.get("floor") or room["floor"] == filters["floor"]:
             if template or not filters.get("status") or room["state"] == filters["status"] or filters["status"] in ("closed", "cancelled"):
                 append(rooms, (room["id"], room["floor"] or ""))
     if template:
+        meter_sheet = book.create_sheet("Meter Readings")
+        append(meter_sheet, METER_HEADERS)
+        meter_sheet.column_dimensions["A"].number_format = "@"
+        style(meter_sheet)
         guide = book.create_sheet("Instructions")
         for row in (
             ("Step", "Instruction"),
             ("Rooms", "Enter the correct floor for each room using ground or upper. Confirm 11 ground and 10 upper."),
             ("Tenants", "Copy tenant rows into this sheet. Enter reserved or active in status. Leave vacant rooms on Rooms only."),
-            ("Dates", "Use YYYY-MM-DD. Active agreements require the verified move-in date and both opening meter readings."),
-            ("Existing tenants", "If billing starts later than move-in, enter billing_start_on and the readings from that date."),
-            ("Text values", "Format room, phone, ID, and bank account columns as Text before pasting."),
+            ("Dates", "Use YYYY-MM-DD. Active agreements require a verified move-in date. Reservations require a booking date."),
+            ("Meter Readings", "Import this tab in Import meter history before importing Tenants. Enter both opening readings for each active room."),
+            ("Existing tenants", "If billing starts later than move-in, enter billing_start_on. Use that same date for the opening meter readings."),
+            ("Text values", "Format room, phone, and ID columns as Text before pasting."),
             ("Amounts", "Enter numbers without currency symbols and select USD or KHR in currency columns."),
             ("Privacy", "Keep this workbook private. The blank template has no tenant data."),
         ):
@@ -279,10 +285,20 @@ def import_tenant(db, fields, user):
         "deposit_on": fields.get("deposit_date"),
     })
     if status == "active":
+        billing_start = calendar_date(fields.get("billing_start_on") or start, "Start billing on")
+        readings = {}
+        for kind in UTILITIES:
+            value = fields.get(f"opening_{kind}")
+            if not value:
+                reading = daily_boundary(db, room, kind, billing_start.isoformat())
+                if reading is None:
+                    raise FormError(f"Missing {kind} opening reading on {billing_start}. Import meter history first.")
+                value = reading["value"]
+            readings[kind] = {"value": value}
         move_in(db, agreement, {
             "start_on": start, "billing_start_on": fields.get("billing_start_on"), "rent": fields.get("rent"), "rent_currency": fields.get("rent_currency"),
             "billing_day": fields.get("billing_day"),
-            "readings": {kind: {"value": fields.get(f"opening_{kind}")} for kind in ("electricity", "water")},
+            "readings": readings,
         }, user)
     return {"room": room, "name": name, "status": status}
 

@@ -42,7 +42,7 @@ const taskTypes = {
 const labels = {
   active: "Occupied", vacant: "Vacant", reserved: "Reserved", closed: "Moved out", cancelled: "Cancelled",
   draft: "Draft", issued: "Issued", void: "Voided", overdue: "Overdue", partial: "Part paid", paid: "Paid",
-  ground: "Ground floor", upper: "Upper floor", unknown: "Floor to confirm",
+  ground: "Ground floor", upper: "First floor", unknown: "Floor to confirm",
   electricity: "Electricity", water: "Water", wifi: "Wi-Fi", trash: "Trash", rent: "Room rent",
   daily: "Daily", move_in: "Move-in", move_out: "Move-out", removed: "Replacement closing",
   installed: "Replacement opening", cash: "Cash", bank: "Bank transfer", deposit: "Deposit deduction",
@@ -212,7 +212,7 @@ function overviewView() {
 }
 function roomsView(agreements) {
   const rooms = state.overview.rooms.filter(room => !state.floor || (room.floor || "unknown") === state.floor);
-  const controls = `<div class="filters"><select aria-label="${tx("Room floor")}" data-change="room-floor">${options([["", "All floors"], ["ground", "Ground floor"], ["upper", "Upper floor"], ["unknown", "Floor to confirm"]], state.floor)}</select></div>`;
+  const controls = `<div class="filters"><select aria-label="${tx("Room floor")}" data-change="room-floor">${options([["", "All floors"], ["ground", "Ground floor"], ["upper", "First floor"], ["unknown", "Floor to confirm"]], state.floor)}</select></div>`;
   const buttons = owner() ? action("Assign floors", "floors") + action("Book room", "book", {classes: "primary", icon: "plus"}) : "";
   const records = agreements ? agreements.filter(item => !state.floor || (item.floor || "unknown") === state.floor) : [];
   return head("Rooms", "Manage availability, bookings, and rental agreements.", buttons) +
@@ -235,7 +235,7 @@ function metersView() {
   const rows = meters.filter(meter => !state.meterFloor || (meter.floor || "unknown") === state.meterFloor);
   return head("Meter readings", "Photograph meter displays and keep a reading history.",
     action("Record reading", "reading", {classes: "primary", icon: "plus"})) +
-    panel("Electricity and water meters", `<div class="filters"><select aria-label="${tx("Room floor")}" data-change="meter-floor">${options([["", "All floors"], ["ground", "Ground floor"], ["upper", "Upper floor"], ["unknown", "Floor to confirm"]], state.meterFloor)}</select></div>` +
+    panel("Electricity and water meters", `<div class="filters"><select aria-label="${tx("Room floor")}" data-change="meter-floor">${options([["", "All floors"], ["ground", "Ground floor"], ["upper", "First floor"], ["unknown", "Floor to confirm"]], state.meterFloor)}</select></div>` +
     table(["Room", "Meter", "Physical location", "Latest reading", "Date", ""], rows.map(meter => [
       esc(meter.room), esc(label(meter.kind)), meter.location ? esc(meter.location) : tx("To confirm"),
       meter.last_value == null ? "—" : `${esc(meter.last_value)} ${unit(meter.kind)}`,
@@ -366,7 +366,7 @@ function openMore() {
 function openFloors() {
   const rooms = state.overview.rooms;
   const form = formDialog("Assign floors",
-    `<p>${tx("Select the 11 ground-floor rooms. The remaining 10 go on the upper floor.")}</p>
+    `<p>${tx("Select the 11 ground-floor rooms. The remaining 10 go on the first floor.")}</p>
     <div class="floor-checks">${rooms.map(room => `<label class="inline">
     <input type="checkbox" name="ground" value="${esc(room.id)}" ${room.floor === "ground" ? "checked" : ""}>${esc(room.id)}</label>`).join("")}</div>
     <p><strong data-counter></strong></p>`,
@@ -975,7 +975,7 @@ function excelView() {
   const issues = imported?.result.issues || [];
   const upload = `<form id="excel-import">
   <label>${tx("Tenant workbook")}<input type="file" name="file" accept=".xlsx" required></label>
-  <p class="muted">${tx("Use the Rooms and Tenants tabs in the template. Paste values from your existing register into the matching columns.")}</p>
+  <p class="muted">${tx("For active tenants, import their opening readings in Import meter history first. Then preview the Rooms and Tenants tabs here.")}</p>
   <button type="submit" class="btn primary">${tx("Preview workbook")}</button> ${link("Download template", "/api/excel?template=true")}
   <p class="form-error" role="alert"></p></form>`;
   const preview = imported ? `<hr class="divider"><h3>${tx("Import preview")}</h3>
@@ -983,7 +983,7 @@ function excelView() {
     ${table(["Room", "Tenant", "Status"], imported.result.preview.map(row => [esc(row.room), esc(row.name), chip(row.status)]), "No tenant rows. The workbook may contain floor assignments only.")}
     ${issues.length ? "" : `<div class="actions">${action("Apply import", "apply-excel", {classes: "primary"})}</div>`}` : "";
   const exportForm = `<form id="excel-export">
-  ${select("Floor", "floor", [["", "All floors"], ["ground", "Ground floor"], ["upper", "Upper floor"]], "")}
+  ${select("Floor", "floor", [["", "All floors"], ["ground", "Ground floor"], ["upper", "First floor"]], "")}
   ${select("Status", "status", status, "")}
   ${input("Moved out on or after", "moved_after", "", 'type="date"')}
   <label class="inline"><input name="full" type="checkbox"> ${tx("Include full ID and bank details")}</label>
