@@ -10,6 +10,8 @@ RoomRent-System manages rooms, tenants, meter photos, Khmer invoices, payments, 
 2. Run `docker compose up --build`.
 3. Open [http://127.0.0.1:8000](http://127.0.0.1:8000) and sign in as Owner.
 
+Choose **English** or **ខ្មែរ** on the sign-in screen or in the sidebar. RoomRent remembers the selection in that browser. Invoices, move-in bills, and refund receipts are printed in Khmer.
+
 The Docker volume named `records` keeps the SQLite database and photos across restarts. Back up the private database with SQLite's online backup facility before upgrades or bulk imports.
 
 ### With Python

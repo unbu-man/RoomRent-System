@@ -44,21 +44,22 @@ def tenant_fields(data):
 
 def save_tenant(db, data, tenant_id=None):
     fields = tenant_fields(data)
+    gender = clean(data["gender"], "Gender", 40) if "gender" in data else None
     match = one(db, "SELECT id FROM tenants WHERE identity_number=? AND identity_number<>''", (fields[3],))
     if match and match["id"] != tenant_id:
         raise FormError("A tenant already has this ID number. Open the existing tenant record.")
     picture = save_photo(db, data.get("photo"), "identity")
     if tenant_id is None:
         return add(db, """
-            INSERT INTO tenants(name,phone,telegram,identity_number,bank,bank_holder,bank_account,identity_photo)
-            VALUES (?,?,?,?,?,?,?,?)
-        """, (*fields, picture))
+            INSERT INTO tenants(name,phone,telegram,identity_number,bank,bank_holder,bank_account,identity_photo,gender)
+            VALUES (?,?,?,?,?,?,?,?,?)
+        """, (*fields, picture, gender or ""))
     prior = require(one(db, "SELECT identity_photo FROM tenants WHERE id=?", (tenant_id,)), "Tenant not found.")
     photo = picture or (None if data.get("remove_photo") is True else prior["identity_photo"])
     db.execute("""
         UPDATE tenants SET name=?,phone=?,telegram=?,identity_number=?,bank=?,bank_holder=?,
-        bank_account=?,identity_photo=? WHERE id=?
-    """, (*fields, photo, tenant_id))
+        bank_account=?,identity_photo=?,gender=COALESCE(?,gender) WHERE id=?
+    """, (*fields, photo, gender, tenant_id))
     if prior["identity_photo"] and prior["identity_photo"] != photo:
         db.execute("DELETE FROM photos WHERE id=?", (prior["identity_photo"],))
     return tenant_id
@@ -443,6 +444,46 @@ def daily_boundary(db, room, kind, day):
         WHERE m.room=? AND m.kind=? AND r.on_date=? AND r.purpose IN ('daily','installed')
         ORDER BY r.id DESC LIMIT 1
     """, (room, kind, day))
+
+
+def current_services(db, lease):
+    on = today()
+    start = date.fromisoformat(lease["billing_start_on"])
+    for _, cutoff in periods(lease, on):
+        start = cutoff
+    start_on = start.isoformat()
+    previous = one(db, """
+        SELECT snapshot FROM invoices WHERE lease=? AND period_end=? AND period_start<? AND status='issued'
+    """, (lease["id"], start_on, start_on))
+    billed = {line["kind"]: line for line in json.loads(previous["snapshot"])["lines"]} if previous else {}
+    metered = {}
+    for kind in UTILITIES:
+        if start_on == lease["billing_start_on"]:
+            opening = handover(db, lease["id"], kind, "move_in")
+        elif kind in billed:
+            opening = one(db, "SELECT * FROM readings WHERE id=?", (billed[kind]["closing_reading"],))
+        else:
+            opening = daily_boundary(db, lease["room"], kind, start_on)
+        latest = one(db, """
+            SELECT r.on_date,r.value,r.cumulative FROM readings r JOIN meters m ON m.id=r.meter
+            WHERE m.room=? AND m.kind=? AND r.on_date BETWEEN ? AND ?
+            AND (r.lease IS NULL OR r.lease=?)
+            ORDER BY r.on_date DESC,r.id DESC LIMIT 1
+        """, (lease["room"], kind, start_on, on.isoformat(), lease["id"]))
+        usage = None
+        if opening and latest:
+            delta = Decimal(latest["cumulative"]) - Decimal(opening["cumulative"])
+            if delta >= 0:
+                usage = as_text(delta)
+        metered[kind] = {"usage": usage, "last_reading": latest["value"] if latest else None,
+                         "as_of": latest["on_date"] if latest else None}
+    settings = fixed_fees_view(db, lease["id"], start_on)
+    fixed = {}
+    for kind, rule in settings["rules"].items():
+        enabled = rule["mode"] != "off"
+        price = rule if rule["mode"] == "fixed" else settings["standard"][kind]
+        fixed[kind] = {"enabled": enabled, "price": price if enabled else None}
+    return {"period_start": start_on, "metered": metered, "fixed": fixed}
 
 
 def invoice_by_id(db, invoice_id):

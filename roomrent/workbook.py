@@ -9,14 +9,14 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from .business import create_booking, lease_meter, move_in, record_reading, room_list, save_tenant, set_floors
-from .store import FormError, calendar_date, decimal_value, many, one
+from .store import FormError, calendar_date, clean, decimal_value, many, one
 
 ROOM_HEADERS = ("room_number", "floor")
 TENANT_HEADERS = (
     "room_number", "name", "phone", "telegram", "identity_number", "bank",
     "bank_holder", "bank_account", "status", "booking_date", "move_in_date", "billing_start_on", "rent",
     "rent_currency", "billing_day", "deposit", "deposit_currency", "deposit_date",
-    "opening_electricity", "opening_water",
+    "opening_electricity", "opening_water", "gender",
 )
 METER_COLUMNS = {"water_m3": "water", "electricity_kwh": "electricity"}
 METER_HEADERS = ("room_number", "reading_date", *METER_COLUMNS)
@@ -91,7 +91,7 @@ def export_register(db, filters, full=False, template=False):
     public = ("room_number", "floor", "name", "phone", "telegram", "status", "booking_date",
               "move_in_date", "billing_start_on", "move_out_date", "rent", "rent_currency", "billing_day",
               "deposit", "deposit_currency", "deposit_date", "deposit_returned",
-              "deposit_deducted", "deposit_remaining", "deposit_status")
+              "deposit_deducted", "deposit_remaining", "deposit_status", "gender")
     private = ("identity_number", "bank", "bank_holder", "bank_account")
     headers = TENANT_HEADERS if template else (*public, *(private if full else ()))
     append(register, headers)
@@ -115,7 +115,7 @@ def export_register(db, filters, full=False, template=False):
         style(guide)
     else:
         rows = many(db, """
-            SELECT l.*, r.floor, t.name, t.phone, t.telegram,
+            SELECT l.*, r.floor, t.name, t.phone, t.telegram, t.gender,
                    t.identity_number,t.bank,t.bank_holder,t.bank_account,
                    COALESCE((SELECT SUM(s.amount) FROM settlements s WHERE s.lease=l.id AND s.kind='refund'),0) AS refunded,
                    COALESCE((SELECT SUM(s.amount) FROM settlements s WHERE s.lease=l.id AND s.kind='deduction'),0) AS deducted
@@ -139,7 +139,7 @@ def export_register(db, filters, full=False, template=False):
                 row["state"], row["booked_on"], row["start_on"], row["billing_start_on"], row["end_on"],
                 display(row["rent"], row["rent_currency"]), row["rent_currency"], row["billing_day"],
                 display(row["deposit"], currency), currency, row["deposit_on"], display(row["refunded"], currency),
-                display(row["deducted"], currency), display(remainder, currency), state,
+                display(row["deducted"], currency), display(remainder, currency), state, row["gender"],
             ]
             if full:
                 fields.extend(row[key] for key in private)
@@ -259,13 +259,16 @@ def import_tenant(db, fields, user):
     name = fields.get("name", "")
     phone = fields.get("phone", "")
     identity = fields.get("identity_number", "")
-    tenant = one(db, "SELECT id,name,phone FROM tenants WHERE identity_number=? AND identity_number<>''", (identity,))
+    gender = clean(fields.get("gender"), "Gender", 40)
+    tenant = one(db, "SELECT id,name,phone,gender FROM tenants WHERE identity_number=? AND identity_number<>''", (identity,))
     if tenant and (tenant["name"], tenant["phone"]) != (name, phone):
         raise FormError("This ID matches a tenant with different contact details. Verify the records first.")
     if not tenant:
-        tenant = one(db, "SELECT id FROM tenants WHERE name=? AND phone=? AND identity_number=?",
+        tenant = one(db, "SELECT id,gender FROM tenants WHERE name=? AND phone=? AND identity_number=?",
                      (name, phone, identity))
     identifier = tenant["id"] if tenant else save_tenant(db, fields)
+    if tenant and gender and not tenant["gender"]:
+        db.execute("UPDATE tenants SET gender=? WHERE id=?", (gender, identifier))
     start = fields.get("move_in_date")
     status = fields.get("status")
     if status not in ("active", "reserved"):

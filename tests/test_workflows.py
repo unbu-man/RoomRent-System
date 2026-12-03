@@ -1,6 +1,7 @@
 import base64
 import io
 import os
+import secrets
 import shutil
 import tempfile
 import unittest
@@ -34,11 +35,13 @@ class RentWorkflow(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
+        self.passwords = {role: secrets.token_urlsafe(18) for role in ("owner", "staff")}
         self.env = patch.dict(os.environ, {
             "ROOMRENT_DB": str(Path(self.directory.name) / "test.sqlite3"),
-            "ROOMRENT_OWNER_PASSWORD": "owner-test-password",
-            "ROOMRENT_STAFF_PASSWORD": "staff-test-password",
+            "ROOMRENT_OWNER_PASSWORD": self.passwords["owner"],
+            "ROOMRENT_STAFF_PASSWORD": self.passwords["staff"],
             "ROOMRENT_SECURE_COOKIE": "0",
+            "ROOMRENT_TELEGRAM_TOKEN": "",
         })
         self.env.start()
         self.addCleanup(self.env.stop)
@@ -47,7 +50,7 @@ class RentWorkflow(unittest.TestCase):
         self.now = today().isoformat()
 
     def login(self, role):
-        result = self.client.post("/api/login", json={"role": role, "password": f"{role}-test-password"})
+        result = self.client.post("/api/login", json={"role": role, "password": self.passwords[role]})
         self.assertEqual(result.status_code, 200, result.text)
         self.csrf = {"X-CSRF-Token": result.json()["csrf"]}
 
@@ -174,7 +177,7 @@ class RentWorkflow(unittest.TestCase):
             "room_number": "002", "name": "Spreadsheet tenant", "phone": "010000000",
             "status": "active", "move_in_date": "2025-01-01", "billing_start_on": "2025-07-01",
             "opening_electricity": 80, "opening_water": 12, "identity_number": "001234567",
-            "bank": "ABA", "bank_account": "0009123",
+            "bank": "ABA", "bank_account": "0009123", "gender": "ស្រី",
         }
         headers = [cell.value for cell in tab[1]]
         tab.append([values.get(column) for column in headers])
@@ -194,6 +197,7 @@ class RentWorkflow(unittest.TestCase):
         self.assertIn("001234567", exported[1])
         self.assertIn("0009123", exported[1])
         self.assertIn("010000000", exported[1])
+        self.assertEqual(exported[1][exported[0].index("gender")], "ស្រី")
         self.write("/api/invoices/generate", {})
         self.assertEqual(min(row["period_start"] for row in self.read("/api/invoices")), "2025-07-01")
         self.login("staff")
@@ -201,6 +205,48 @@ class RentWorkflow(unittest.TestCase):
         self.assertEqual(self.client.get("/api/excel?full=true").status_code, 403)
         self.assertNotIn("tenant", self.read("/api/overview")["rooms"][1])
         self.assertEqual(self.client.post("/api/readings", json={}).status_code, 403)
+
+    def test_room_profile_and_current_services(self):
+        self.setup_property()
+        tenant = self.write("/api/tenants", {
+            "name": "Room profile test", "gender": "ប្រុស", "phone": "010000000", "identity_number": "001234567",
+        })["id"]
+        self.write(f"/api/tenants/{tenant}", {
+            "name": "Room profile test", "phone": "010000000", "identity_number": "001234567", "telegram": "@example",
+        }, "PUT")
+        lease = self.write("/api/agreements", {"room": "001", "tenant": tenant,
+                           "booked_on": "2025-01-01", "deposit_currency": "USD"})["id"]
+        path = f"/api/agreements/{lease}"
+        self.assertNotIn("services", self.read(path))
+        self.move(lease, "move-in", "2025-01-01", "100", "20")
+        meters = {item["kind"]: item["id"] for item in self.read("/api/overview")["meters"] if item["room"] == "001"}
+        self.write("/api/readings", {"meter": meters["electricity"], "on_date": "2025-02-01", "value": "135"})
+        replaced = self.write(f"/api/meters/{meters['electricity']}/replace", {
+            "on_date": "2025-02-05", "final": "145", "initial": "2", "location": "Cabinet",
+        })["id"]
+        self.write("/api/readings", {"meter": replaced, "on_date": "2025-02-10", "value": "17"})
+        self.write("/api/readings", {"meter": meters["water"], "on_date": "2025-02-10", "value": "26"})
+        self.write(f"{path}/services", {"effective_on": "2025-02-01", "wifi": {"mode": "off"},
+                   "trash": {"mode": "fixed", "rate": "7000", "currency": "KHR"}}, "PUT")
+        self.write(f"{path}/services", {"effective_on": "2025-02-03", "wifi": {"mode": "standard"},
+                   "trash": {"mode": "off"}}, "PUT")
+        with patch.object(business, "today", return_value=date(2025, 2, 10)):
+            profile = self.read(path)
+        self.assertEqual(profile["tenant_profile"]["gender"], "ប្រុស")
+        self.assertEqual(profile["tenant_profile"]["identity_number"], "001234567")
+        self.assertEqual(profile["tenant_profile"]["telegram"], "@example")
+        services = profile["services"]
+        self.assertEqual(services["period_start"], "2025-02-01")
+        self.assertEqual(services["metered"]["electricity"], {"usage": "25", "last_reading": "17", "as_of": "2025-02-10"})
+        self.assertIsNone(services["metered"]["water"]["usage"])
+        self.assertFalse(services["fixed"]["wifi"]["enabled"])
+        self.assertEqual(services["fixed"]["trash"]["price"]["rate"], "7000")
+        self.login("staff")
+        self.assertEqual(self.client.get(path).status_code, 403)
+        self.assertEqual(self.client.get(f"/api/tenants/{tenant}").status_code, 403)
+        room = self.read("/api/overview")["rooms"][0]
+        self.assertEqual(room["state"], "active")
+        self.assertNotIn("tenant", room)
 
     def test_synthetic_photo_scan_and_qr(self):
         meter = self.read("/api/overview")["meters"][0]
@@ -250,9 +296,11 @@ class RentWorkflow(unittest.TestCase):
 
     def test_staff_tasks_queue_telegram_assignments_and_reminders(self):
         due = (today() + timedelta(days=1)).isoformat()
+        token = f"{1000 + secrets.randbelow(9000)}:{secrets.token_urlsafe(18)}"
+        chat_id = str(-(1 + secrets.randbelow(10**9)))
         with patch.dict(os.environ, {
-            "ROOMRENT_TELEGRAM_TOKEN": "123456:abcdefghijklmnopqrstuv",
-            "ROOMRENT_TELEGRAM_CHAT_ID": "-100123456789",
+            "ROOMRENT_TELEGRAM_TOKEN": token,
+            "ROOMRENT_TELEGRAM_CHAT_ID": chat_id,
         }), patch.object(tasks, "telegram_call") as telegram:
             task_id = self.write("/api/tasks", {
                 "kind": "clean", "room": "003", "due_on": due, "assignee": "Team A",
@@ -263,7 +311,7 @@ class RentWorkflow(unittest.TestCase):
             telegram.assert_called_once()
             method, payload = telegram.call_args.args
             self.assertEqual(method, "sendMessage")
-            self.assertEqual(payload["chat_id"], "-100123456789")
+            self.assertEqual(payload["chat_id"], chat_id)
             self.assertIn("Room 003", payload["text"])
             self.assertIn(due, payload["text"])
             self.assertNotIn("Private tenant", payload["text"])

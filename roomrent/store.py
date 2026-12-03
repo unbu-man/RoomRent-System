@@ -59,6 +59,9 @@ def initialize():
         os.chmod(db_path(), 0o600)
         db.execute("PRAGMA journal_mode = WAL")
         db.executescript(Path(__file__).with_name("schema.sql").read_text())
+        db.execute("BEGIN IMMEDIATE")
+        if "gender" not in {column["name"] for column in db.execute("PRAGMA table_info(tenants)")}:
+            db.execute("ALTER TABLE tenants ADD COLUMN gender TEXT NOT NULL DEFAULT ''")
         db.executemany(
             "INSERT OR IGNORE INTO rooms(id) VALUES (?)",
             [(f"{number:03}",) for number in range(1, 22)],

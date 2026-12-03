@@ -56,7 +56,8 @@ const currentDay = () => state.session.today;
 const esc = value => String(value ?? "").replace(/[&<>"']/g, character => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
 })[character]);
-const label = value => labels[value] || value;
+const tx = (text, values) => esc(tr(text, values));
+const label = value => tr(labels[value] || value);
 const amount = (value, currency) => currency === "USD" ? (value / 100).toFixed(2) : String(value);
 const money = (value, currency) => currency === "USD"
   ? `$${(value / 100).toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2})}`
@@ -65,16 +66,16 @@ const twoMoney = values => `${money(values?.USD || 0, "USD")} <span class="suffi
 const invoiceNo = id => `RR-${String(id).padStart(5, "0")}`;
 const unit = kind => kind === "electricity" ? "kWh" : "m³";
 const chip = value => `<span class="status ${esc(value)}">${esc(label(value))}</span>`;
-const empty = text => `<div class="empty">${esc(text)}</div>`;
-const action = (text, command, settings = {}) => `<button class="btn ${esc(settings.classes || "")}" type="button" data-action="${esc(command)}" ${settings.id == null ? "" : `data-id="${esc(settings.id)}"`}>${settings.icon ? icon(settings.icon) : ""}${esc(text)}</button>`;
-const link = (text, href, extra = "") => `<a class="btn ${esc(extra)}" href="${esc(href)}">${esc(text)}</a>`;
-const table = (headings, rows, fallback) => rows.length ? `<div class="table-wrap"><table><thead><tr>${headings.map(name => `<th>${esc(name)}</th>`).join("")}</tr></thead><tbody>${rows.map(row => `<tr>${row.map(cell => `<td>${cell}</td>`).join("")}</tr>`).join("")}</tbody></table></div>` : empty(fallback);
-const panel = (title, body, tools = "") => `<section class="panel"><header><h2>${esc(title)}</h2>${tools}</header>${body}</section>`;
-const head = (title, description, tools = "") => `<div class="pagehead"><div><h1>${esc(title)}</h1>${description ? `<p>${esc(description)}</p>` : ""}</div>${tools ? `<div class="actions">${tools}</div>` : ""}</div>`;
-const fields = (title, content) => `<details class="fields"><summary>${esc(title)}</summary><div>${content}</div></details>`;
-const options = (items, selected) => items.map(([value, name]) => `<option value="${esc(value)}" ${String(value) === String(selected ?? "") ? "selected" : ""}>${esc(name)}</option>`).join("");
-const input = (title, name, value = "", attrs = "") => `<label>${esc(title)}<input name="${esc(name)}" value="${esc(value)}" ${attrs}></label>`;
-const select = (title, name, items, current, attrs = "") => `<label>${esc(title)}<select name="${esc(name)}" aria-label="${esc(title)}" ${attrs}>${options(items, current)}</select></label>`;
+const empty = text => `<div class="empty">${tx(text)}</div>`;
+const action = (text, command, settings = {}) => `<button class="btn ${esc(settings.classes || "")}" type="button" data-action="${esc(command)}" ${settings.id == null ? "" : `data-id="${esc(settings.id)}"`}>${settings.icon ? icon(settings.icon) : ""}${tx(text)}</button>`;
+const link = (text, href, extra = "") => `<a class="btn ${esc(extra)}" href="${esc(href)}">${tx(text)}</a>`;
+const table = (headings, rows, fallback) => rows.length ? `<div class="table-wrap"><table><thead><tr>${headings.map(name => `<th>${tx(name)}</th>`).join("")}</tr></thead><tbody>${rows.map(row => `<tr>${row.map(cell => `<td>${cell}</td>`).join("")}</tr>`).join("")}</tbody></table></div>` : empty(fallback);
+const panel = (title, body, tools = "") => `<section class="panel"><header><h2>${tx(title)}</h2>${tools}</header>${body}</section>`;
+const head = (title, description, tools = "") => `<div class="pagehead"><div><h1>${tx(title)}</h1>${description ? `<p>${tx(description)}</p>` : ""}</div>${tools ? `<div class="actions">${tools}</div>` : ""}</div>`;
+const fields = (title, content) => `<details class="fields"><summary>${tx(title)}</summary><div>${content}</div></details>`;
+const options = (items, selected) => items.map(([value, name]) => `<option value="${esc(value)}" ${String(value) === String(selected ?? "") ? "selected" : ""}>${tx(name)}</option>`).join("");
+const input = (title, name, value = "", attrs = "") => `<label>${tx(title)}<input name="${esc(name)}" value="${esc(value)}" ${attrs}></label>`;
+const select = (title, name, items, current, attrs = "") => `<label>${tx(title)}<select name="${esc(name)}" aria-label="${tx(title)}" ${attrs}>${options(items, current)}</select></label>`;
 const row = (...parts) => `<div class="row">${parts.join("")}</div>`;
 const phoneFormat = 'autocomplete="tel" maxlength="50"';
 const decimalFormat = 'inputmode="decimal" required';
@@ -82,7 +83,7 @@ const dateFormat = 'type="date" required';
 
 let toastTimer;
 function message(text) {
-  toast.textContent = text;
+  toast.textContent = localizeIssue(text);
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { toast.textContent = ""; }, 4400);
 }
@@ -103,15 +104,20 @@ const put = (path, body) => api(path, body, "PUT");
 const formValues = form => Object.fromEntries(new FormData(form));
 const byName = (form, name) => form.elements.namedItem(name);
 
+function languageControl() {
+  return `<select class="language-select" id="language-select" aria-label="${tx("Language")}">
+    ${options([["en", "English"], ["km", "ខ្មែរ"]], uiLanguage)}</select>`;
+}
+
 function showLogin() {
   if (modal.open) modal.close();
   state.meterImport = null;
-  root.innerHTML = `<main class="login"><section class="login-card"><span class="mark">${icon("house")}</span>
-  <h1>RoomRent</h1><p class="muted">Sign in to manage rooms and readings.</p>
+  root.innerHTML = `<main class="login"><section class="login-card"><div class="login-heading"><span class="mark">${icon("house")}</span>${languageControl()}</div>
+  <h1>RoomRent</h1><p class="muted">${tx("Sign in to manage rooms and readings.")}</p>
   <form id="login-form">
     ${select("Account", "role", [["owner", "Owner"], ["staff", "Meter staff"]], "owner")}
     ${input("Password", "password", "", 'type="password" required autocomplete="current-password"')}
-    <button class="btn primary" type="submit">Sign in</button><p class="form-error" role="alert"></p>
+    <button class="btn primary" type="submit">${tx("Sign in")}</button><p class="form-error" role="alert"></p>
   </form></section></main>`;
   root.querySelector("form").addEventListener("submit", async event => {
     event.preventDefault();
@@ -121,7 +127,7 @@ function showLogin() {
     try {
       await api("/api/login", formValues(form));
       await openSession();
-    } catch (error) { form.querySelector(".form-error").textContent = error.message; }
+    } catch (error) { form.querySelector(".form-error").textContent = localizeIssue(error.message); }
     finally { button.disabled = false; }
   });
 }
@@ -133,20 +139,21 @@ window.addEventListener("hashchange", () => { if (state.session) render().catch(
 
 function pageLink(id, current) {
   const [name, glyph] = pages[id];
-  return `<a href="#${id}" ${current === id ? 'aria-current="page"' : ""}>${icon(glyph)}<span>${esc(name)}</span></a>`;
+  return `<a href="#${id}" ${current === id ? 'aria-current="page"' : ""}>${icon(glyph)}<span>${tx(name)}</span></a>`;
 }
 function shell(page, body) {
   const primary = mainPages.filter(id => owner() || id !== "billing");
   const nav = primary.map(id => pageLink(id, page)).join("");
   const phoneNav = primary.filter(id => !owner() || id !== "meters").map(id => pageLink(id, page)).join("");
-  const more = owner() ? `<button type="button" data-action="more" aria-haspopup="dialog">${icon("more")}<span>More</span></button>` : "";
+  const more = owner() ? `<button type="button" data-action="more" aria-haspopup="dialog">${icon("more")}<span>${tx("More")}</span></button>` : "";
   root.innerHTML = `<div class="layout"><aside class="sidebar">
     <a class="brand" href="#overview"><span class="mark">${icon("house")}</span><strong>RoomRent</strong></a>
-    <nav class="desktop-nav" aria-label="Main navigation">${nav}
+    <nav class="desktop-nav" aria-label="${tx("Main navigation")}">${nav}
       ${owner() ? '<hr>' + adminPages.map(id => pageLink(id, page)).join("") : ""}</nav>
-    <footer><small>${owner() ? "Owner" : "Meter staff"}</small><button type="button" data-action="logout" aria-label="Sign out" title="Sign out">${icon("out")}</button></footer>
+    <footer><div><small>${tx(owner() ? "Owner" : "Meter staff")}</small>${languageControl()}</div>
+    <button type="button" data-action="logout" aria-label="${tx("Sign out")}" title="${tx("Sign out")}">${icon("out")}</button></footer>
     </aside><main class="workspace" id="content">${body}</main>
-    <nav class="mobile-nav" aria-label="Main navigation">${phoneNav}${more}</nav></div>`;
+    <nav class="mobile-nav" aria-label="${tx("Main navigation")}">${phoneNav}${more}</nav></div>`;
 }
 async function render() {
   const wanted = location.hash.slice(1);
@@ -175,27 +182,27 @@ function floorGroups(rooms) {
     const group = rooms.filter(room => (room.floor || "unknown") === floor);
     if (!group.length) return "";
     return `<div class="room-floor">${label(floor)} · ${group.length}</div><div class="room-grid">${group.map(room => `
-      <button class="room-card" type="button" data-action="room" data-id="${esc(room.id)}">
+      <button class="room-card ${esc(room.state)}" type="button" data-action="room" data-id="${esc(room.id)}">
         <strong>${esc(room.id)}</strong>${chip(room.state)}${room.tenant ? `<small>${esc(room.tenant)}</small>` : ""}
       </button>`).join("")}</div>`;
   }).join("") || empty("No rooms match this filter.");
 }
 function metric(title, value) {
-  return `<article class="metric"><span>${esc(title)}</span><strong>${value}</strong></article>`;
+  return `<article class="metric"><span>${tx(title)}</span><strong>${value}</strong></article>`;
 }
 function overviewView() {
   const {rooms, meters, counts} = state.overview;
   const occupied = rooms.filter(room => room.state === "active").length;
   const vacant = rooms.filter(room => room.state === "vacant").length;
   const completed = meters.filter(meter => meter.last_date === currentDay()).length;
-  const date = new Date(`${currentDay()}T12:00:00+07:00`).toLocaleDateString("en-GB", {
+  const date = new Date(`${currentDay()}T12:00:00+07:00`).toLocaleDateString(uiLanguage === "km" ? "km-KH" : "en-GB", {
     dateStyle: "long", timeZone: "Asia/Phnom_Penh",
   });
   const start = action("Record reading", "reading", {classes: "primary", icon: "meter"}) +
     (owner() ? action("Book a room", "book", {icon: "room"}) + link("Review bills", "#billing") : "") +
     link("Staff tasks", "#tasks");
   const setup = owner() && rooms.some(room => !room.floor)
-    ? `<div class="setup-line"><span>Assign the 11 ground-floor rooms to finish room setup.</span>${action("Assign floors", "floors", {classes: "small"})}</div>`
+    ? `<div class="setup-line"><span>${tx("Assign the 11 ground-floor rooms to finish room setup.")}</span>${action("Assign floors", "floors", {classes: "small"})}</div>`
     : "";
   return `<section class="home-banner">${head("Property overview", date)}<div class="actions">${start}</div></section>
     <div class="metrics">${metric("Occupied rooms", occupied)}${metric("Vacant rooms", vacant)}
@@ -205,7 +212,7 @@ function overviewView() {
 }
 function roomsView(agreements) {
   const rooms = state.overview.rooms.filter(room => !state.floor || (room.floor || "unknown") === state.floor);
-  const controls = `<div class="filters"><select aria-label="Room floor" data-change="room-floor">${options([["", "All floors"], ["ground", "Ground floor"], ["upper", "Upper floor"], ["unknown", "Floor to confirm"]], state.floor)}</select></div>`;
+  const controls = `<div class="filters"><select aria-label="${tx("Room floor")}" data-change="room-floor">${options([["", "All floors"], ["ground", "Ground floor"], ["upper", "Upper floor"], ["unknown", "Floor to confirm"]], state.floor)}</select></div>`;
   const buttons = owner() ? action("Assign floors", "floors") + action("Book room", "book", {classes: "primary", icon: "plus"}) : "";
   const records = agreements ? agreements.filter(item => !state.floor || (item.floor || "unknown") === state.floor) : [];
   return head("Rooms", "Manage availability, bookings, and rental agreements.", buttons) +
@@ -228,9 +235,9 @@ function metersView() {
   const rows = meters.filter(meter => !state.meterFloor || (meter.floor || "unknown") === state.meterFloor);
   return head("Meter readings", "Photograph meter displays and keep a reading history.",
     action("Record reading", "reading", {classes: "primary", icon: "plus"})) +
-    panel("Electricity and water meters", `<div class="filters"><select aria-label="Room floor" data-change="meter-floor">${options([["", "All floors"], ["ground", "Ground floor"], ["upper", "Upper floor"], ["unknown", "Floor to confirm"]], state.meterFloor)}</select></div>` +
+    panel("Electricity and water meters", `<div class="filters"><select aria-label="${tx("Room floor")}" data-change="meter-floor">${options([["", "All floors"], ["ground", "Ground floor"], ["upper", "Upper floor"], ["unknown", "Floor to confirm"]], state.meterFloor)}</select></div>` +
     table(["Room", "Meter", "Physical location", "Latest reading", "Date", ""], rows.map(meter => [
-      esc(meter.room), label(meter.kind), esc(meter.location || "To confirm"),
+      esc(meter.room), esc(label(meter.kind)), meter.location ? esc(meter.location) : tx("To confirm"),
       meter.last_value == null ? "—" : `${esc(meter.last_value)} ${unit(meter.kind)}`,
       esc(meter.last_date || "—"),
       `<div class="actions">${action("Record", "reading", {id: meter.id, classes: "small"})}${action("Open", "meter", {id: meter.id, classes: "small"})}</div>`,
@@ -248,22 +255,22 @@ function billingView(invoices) {
   ];
   return head("Bills", "", action("Generate due drafts", "generate", {icon: "plus"})) +
     `<section class="panel"><div class="filters bill-filters">
-      <input type="search" placeholder="Find room, tenant or bill" aria-label="Find room, tenant or bill" id="bill-search" value="${esc(state.billSearch)}">
-      <select aria-label="Bill status" id="bill-filter">${options(filter, state.billFilter)}</select>
+      <input type="search" placeholder="${tx("Find room, tenant or bill")}" aria-label="${tx("Find room, tenant or bill")}" id="bill-search" value="${esc(state.billSearch)}">
+      <select aria-label="${tx("Bill status")}" id="bill-filter">${options(filter, state.billFilter)}</select>
     </div><div class="bill-list" id="bill-list">${invoices.map(item => {
       const status = invoiceStatus(item);
       const filterStatus = ["issued", "partial", "overdue"].includes(status) ? "unpaid" : status;
       const name = invoiceNo(item.id);
       return `<article class="bill-row" data-bill-status="${filterStatus}" data-bill-search="${esc(`${item.room} ${item.tenant_name} ${name}`.toLowerCase())}">
-        <div><strong>Room ${esc(item.room)} · ${esc(item.tenant_name)}</strong>
+        <div><strong>${tx("Room {room}", {room: item.room})} · ${esc(item.tenant_name)}</strong>
         <small>${esc(name)} · ${esc(item.period_start)} → ${esc(item.period_end)}</small></div>
-        <div class="bill-state">${chip(status)}${filterStatus === "unpaid" ? `<small>${twoMoney(item.balance)} due</small>` : ""}</div>
+        <div class="bill-state">${chip(status)}${filterStatus === "unpaid" ? `<small>${tx("Amount due")} ${twoMoney(item.balance)}</small>` : ""}</div>
         <div class="actions">
         ${item.status === "issued" ? action("Print Khmer bill", "print-invoice", {id: item.id, classes: "primary small", icon: "print"}) : ""}
         ${action(status === "draft" ? "Review draft" : "Details", "invoice", {id: item.id, classes: "small"})}
         </div></article>`;
     }).join("")}</div>
-    <div class="empty" id="bill-none" ${invoices.length ? "hidden" : ""}>${invoices.length ? "No bills match." : "Draft bills appear when an agreement reaches its billing date."}</div></section>`;
+    <div class="empty" id="bill-none" ${invoices.length ? "hidden" : ""}>${tx(invoices.length ? "No bills match." : "Draft bills appear when an agreement reaches its billing date.")}</div></section>`;
 }
 
 function filterBills() {
@@ -281,15 +288,15 @@ function tasksView(board) {
   const history = board.tasks.filter(item => item.state !== "open");
   const notices = {pending: "Queued", sent: "Sent", skipped: "Skipped", failed: "Failed"};
   const rows = open.map(task => `<article class="staff-task"><div>
-    <strong>${task.room ? `Room ${esc(task.room)} · ` : ""}${esc(taskTypes[task.kind])}</strong>
-    <small>${task.assignee ? esc(task.assignee) + " · " : ""}<span class="${task.due_on < currentDay() ? "task-overdue" : ""}">Due ${esc(task.due_on)}</span></small>
+    <strong>${task.room ? `${tx("Room {room}", {room: task.room})} · ` : ""}${tx(taskTypes[task.kind])}</strong>
+    <small>${task.assignee ? esc(task.assignee) + " · " : ""}<span class="${task.due_on < currentDay() ? "task-overdue" : ""}">${tx("Due {date}", {date: task.due_on})}</span></small>
     ${task.instructions ? `<p>${esc(task.instructions)}</p>` : ""}
-    ${task.telegram?.assigned ? `<small>Telegram ${esc(notices[task.telegram.assigned])}</small>` : ""}</div>
+    ${task.telegram?.assigned ? `<small>Telegram · ${tx(notices[task.telegram.assigned])}</small>` : ""}</div>
     <div class="actions">${action("Mark done", "task-complete", {id: task.id, classes: "primary small"})}
     ${owner() ? action("Cancel", "task-cancel", {id: task.id, classes: "small"}) : ""}</div></article>`);
   const historyTable = table(["Task", "Room", "Staff", "Due", "Status"], history.map(task => [
-    esc(taskTypes[task.kind]), esc(task.room || "—"), esc(task.assignee || "—"), esc(task.due_on),
-    task.state === "done" ? "Done" : "Cancelled",
+    tx(taskTypes[task.kind]), esc(task.room || "—"), esc(task.assignee || "—"), esc(task.due_on),
+    tx(task.state === "done" ? "Done" : "Cancelled"),
   ]), "No completed or cancelled tasks.");
   return head("Staff tasks", owner() && board.telegram_ready ? "Telegram alerts are enabled." : "",
     owner() ? action("Add task", "task-create", {classes: "primary", icon: "plus"}) : "") +
@@ -299,13 +306,13 @@ function tasksView(board) {
 
 async function openTask() {
   const board = await api("/api/tasks");
-  const rooms = [["", "Property-wide"], ...state.overview.rooms.map(room => [room.id, `Room ${room.id}`])];
+  const rooms = [["", "Property-wide"], ...state.overview.rooms.map(room => [room.id, tr("Room {room}", {room: room.id})])];
   formDialog("Add staff task",
     row(select("Task", "kind", Object.entries(taskTypes), "clean"), select("Room", "room", rooms, "")) +
-    row(input("Assign to", "assignee", "", 'maxlength="80" placeholder="Staff name, optional"'),
+    row(input("Assign to", "assignee", "", `maxlength="80" placeholder="${tx("Staff name, optional")}"`),
       input("Due date", "due_on", currentDay(), dateFormat)) +
-    '<label>Instructions<textarea name="instructions" maxlength="400"></textarea></label>' +
-    (board.telegram_ready ? '<label class="inline"><input type="checkbox" name="notify" checked> Notify staff in Telegram</label>' : ""),
+    `<label>${tx("Instructions")}<textarea name="instructions" maxlength="400"></textarea></label>` +
+    (board.telegram_ready ? `<label class="inline"><input type="checkbox" name="notify" checked> ${tx("Notify staff in Telegram")}</label>` : ""),
     "Save task", async (form, values) => {
       values.notify = Boolean(byName(form, "notify")?.checked);
       await api("/api/tasks", values);
@@ -319,7 +326,7 @@ async function closeTask(id, cancel) {
     await done("Task marked done.");
     return;
   }
-  formDialog("Cancel this task", "<p>It will be moved to task history.</p>", "Cancel task", async () => {
+  formDialog("Cancel this task", `<p>${tx("It will be moved to task history.")}</p>`, "Cancel task", async () => {
     await api(`/api/tasks/${id}/cancel`, {});
     await done("Task cancelled.");
   });
@@ -327,13 +334,13 @@ async function closeTask(id, cancel) {
 
 function dialog(title, body, wide = false) {
   modal.classList.toggle("wide", wide);
-  modal.innerHTML = `<div class="dialog-head"><h2 id="dialog-title">${esc(title)}</h2><button type="button" aria-label="Close" data-action="close">×</button></div><div class="dialog-body">${body}</div>`;
+  modal.innerHTML = `<div class="dialog-head"><h2 id="dialog-title">${tx(title)}</h2><button type="button" aria-label="${tx("Close")}" data-action="close">×</button></div><div class="dialog-body">${body}</div>`;
   if (!modal.open) modal.showModal();
   return modal.querySelector(".dialog-body");
 }
 function formDialog(title, body, button, save, wide = false) {
   const container = dialog(title, `<form>${body}<p class="form-error" role="alert"></p><div class="form-actions">
-    ${action("Cancel", "close")}<button class="btn primary" type="submit">${esc(button)}</button></div></form>`, wide);
+    ${action("Cancel", "close")}<button class="btn primary" type="submit">${tx(button)}</button></div></form>`, wide);
   const form = container.querySelector("form");
   form.addEventListener("submit", async event => {
     event.preventDefault();
@@ -343,13 +350,13 @@ function formDialog(title, body, button, save, wide = false) {
     errorLine.textContent = "";
     submits.forEach(submit => { submit.disabled = true; });
     try { await save(form, formValues(form), next); }
-    catch (error) { errorLine.textContent = error.message; }
+    catch (error) { errorLine.textContent = localizeIssue(error.message); }
     finally { submits.forEach(submit => { submit.disabled = false; }); }
   });
   return form;
 }
 function detail(rows) {
-  return `<dl>${rows.map(([key, value]) => `<dt>${esc(key)}</dt><dd>${value}</dd>`).join("")}</dl>`;
+  return `<dl>${rows.map(([key, value]) => `<dt>${tx(key)}</dt><dd>${value}</dd>`).join("")}</dl>`;
 }
 function openMore() {
   const content = `<div class="menu-list">${["meters", ...adminPages].map(id => pageLink(id, state.page)).join("")}</div>`;
@@ -359,7 +366,7 @@ function openMore() {
 function openFloors() {
   const rooms = state.overview.rooms;
   const form = formDialog("Assign floors",
-    `<p>Select the 11 ground-floor rooms. The remaining 10 go on the upper floor.</p>
+    `<p>${tx("Select the 11 ground-floor rooms. The remaining 10 go on the upper floor.")}</p>
     <div class="floor-checks">${rooms.map(room => `<label class="inline">
     <input type="checkbox" name="ground" value="${esc(room.id)}" ${room.floor === "ground" ? "checked" : ""}>${esc(room.id)}</label>`).join("")}</div>
     <p><strong data-counter></strong></p>`,
@@ -368,24 +375,24 @@ function openFloors() {
       await put("/api/floors", {ground});
       await done("Floor assignments saved.");
     });
-  const count = () => { form.querySelector("[data-counter]").textContent = `${new FormData(form).getAll("ground").length} / 11 selected`; };
+  const count = () => {
+    form.querySelector("[data-counter]").textContent = tr("{count} / 11 selected", {count: new FormData(form).getAll("ground").length});
+  };
   form.addEventListener("change", count);
   count();
 }
-function openRoom(roomId) {
+async function openRoom(roomId) {
   const room = state.overview.rooms.find(item => item.id === roomId);
-  const meters = state.overview.meters.filter(item => item.room === roomId);
   if (!room) throw Error("Room not found.");
-  dialog(`Room ${room.id}`, detail([
+  if (owner() && room.lease) return openAgreement(room.lease);
+  const meters = state.overview.meters.filter(item => item.room === roomId);
+  dialog(tr("Room {room}", {room: room.id}), detail([
     ["Floor", esc(label(room.floor || "unknown"))],
     ["Occupancy", chip(room.state)],
-    ...(room.tenant ? [["Tenant", esc(room.tenant)]] : []),
-    ...(room.floor === "ground" ? [["Base rent", "$50.00 per month"]] : []),
+    ...(owner() && room.floor === "ground" ? [["Base rent", tx("{amount} per month", {amount: "$50.00"})]] : []),
   ]) + `<div class="actions">
-   ${owner() ? (room.lease ? action("Open agreement", "agreement", {id: room.lease, classes: "primary"})
-     : action("Book room", "book", {id: room.id, classes: "primary"})) : ""}
-   ${owner() && room.state === "active" ? action("Print move-in bill", "print-move-in", {id: room.lease}) : ""}
-   ${meters.map(meter => action(`Record ${meter.kind}`, "reading", {id: meter.id})).join("")}</div>`);
+   ${owner() ? action("Book room", "book", {id: room.id, classes: "primary"}) : ""}
+   ${meters.map(meter => action(meter.kind === "electricity" ? "Record electricity" : "Record water", "reading", {id: meter.id})).join("")}</div>`);
 }
 function dataUrl(file) {
   return new Promise((resolve, reject) => {
@@ -414,9 +421,9 @@ async function pictureUrl(file) {
 }
 function scanBox(title, key, note = "") {
   return `<div class="scan-zone" data-scan-box="${esc(key)}">
-  <label>${esc(title)}<input type="file" accept="image/jpeg,image/png,image/webp" capture="environment" data-picture></label>
-  <small aria-live="polite" data-scan-note>${esc(note)}</small>
-  <img class="photo-preview" hidden alt="Selected photo" data-scan-image></div>`;
+  <label>${tx(title)}<input type="file" accept="image/jpeg,image/png,image/webp" capture="environment" data-picture></label>
+  <small aria-live="polite" data-scan-note>${tx(note)}</small>
+  <img class="photo-preview" hidden alt="${tx("Selected photo")}" data-scan-image></div>`;
 }
 function capture(form, key, apply) {
   const box = form.querySelector(`[data-scan-box="${key}"]`);
@@ -432,7 +439,7 @@ function capture(form, key, apply) {
     preview.hidden = true;
     if (!source.files[0]) { pending = false; return; }
     pending = true;
-    note.textContent = "Reading photo…";
+    note.textContent = tr("Reading photo…");
     try {
       const photo = await pictureUrl(source.files[0]);
       if (next !== selection) return;
@@ -440,9 +447,9 @@ function capture(form, key, apply) {
       preview.src = photo;
       preview.hidden = false;
       const result = apply ? await apply(photo, () => next === selection) : "Photo ready to save.";
-      if (next === selection) note.textContent = result;
+      if (next === selection) note.textContent = localizeIssue(result);
     } catch (error) {
-      if (next === selection) note.textContent = error.message;
+      if (next === selection) note.textContent = localizeIssue(error.message);
     } finally {
       if (next === selection) pending = false;
     }
@@ -458,7 +465,7 @@ function fillSuggestions(form, field, result, suffix = "") {
   if (values.length && !input.value) input.value = values[0];
   if (result.message) return result.message;
   if (!values.length) return "The number could not be read. Enter it from the display.";
-  return `Detected ${values.slice(0, 5).join(", ")}${suffix}. Confirm the correct value before saving.`;
+  return tr("Detected {values}. Confirm the correct value before saving.", {values: values.slice(0, 5).join(", ") + suffix});
 }
 
 async function openTenant(id, bookingRoom) {
@@ -468,18 +475,19 @@ async function openTenant(id, bookingRoom) {
   const form = formDialog(id ? "Tenant record" : "Register tenant",
     row(input("Full name", "name", person.name, 'required maxlength="120"'),
         input("Phone number", "phone", person.phone, `required ${phoneFormat}`)) +
+    input("Gender", "gender", person.gender, 'maxlength="40"') +
     fields("ID card and contact details",
     scanBox("Scan ID card", "identity", "Photograph the ID card and confirm the name and number.") +
-    (person.identity_photo ? `<p><a href="/api/photos/${person.identity_photo}" target="_blank" rel="noopener">Open saved ID photo</a></p>` : "") +
+    (person.identity_photo ? `<p><a href="/api/photos/${person.identity_photo}" target="_blank" rel="noopener">${tx("Open saved ID photo")}</a></p>` : "") +
     row(input("ID number", "identity_number", person.identity_number, 'maxlength="60"'),
         input("Telegram", "telegram", person.telegram, 'maxlength="100"')) +
-    `<label class="inline"><input type="checkbox" name="keep_photo" ${id && !person.identity_photo ? "" : "checked"}> Keep the selected ID photo in the private record</label>` +
-    (person.identity_photo ? '<label class="inline"><input type="checkbox" name="remove_photo"> Remove the saved photo</label>' : "")) +
+    `<label class="inline"><input type="checkbox" name="keep_photo" ${id && !person.identity_photo ? "" : "checked"}> ${tx("Keep the selected ID photo in the private record")}</label>` +
+    (person.identity_photo ? `<label class="inline"><input type="checkbox" name="remove_photo"> ${tx("Remove the saved photo")}</label>` : "")) +
     fields("Bank details for refunds", row(select("Bank", "bank", banks.map(bank => [bank, bank || "Select a bank"]), person.bank),
         input("Account holder", "bank_holder", person.bank_holder, 'maxlength="120"')) +
     input("Account number", "bank_account", person.bank_account, 'maxlength="60"')) +
-    (person.agreements?.length ? '<hr class="divider"><h3>Rental agreements</h3>' + person.agreements.map(item =>
-      action(`Room ${item.room} · ${label(item.state)}`, "agreement", {id: item.id, classes: "small"})).join(" ") : ""),
+    (person.agreements?.length ? `<hr class="divider"><h3>${tx("Rental agreements")}</h3>` + person.agreements.map(item =>
+      action(`${tr("Room {room}", {room: item.room})} · ${label(item.state)}`, "agreement", {id: item.id, classes: "small"})).join(" ") : ""),
     bookingRoom !== undefined ? "Save and continue" : "Save tenant", async (form, values) => {
       const photo = image();
       values.photo = byName(form, "keep_photo").checked ? photo : null;
@@ -526,7 +534,7 @@ async function openBooking(roomId, tenantId) {
 function openReading(id, day = currentDay()) {
   const meters = state.overview.meters;
   const readingMeter = meters.find(meter => meter.id === id);
-  const roomOptions = [["", "Choose room"], ...state.overview.rooms.map(room => [room.id, `Room ${room.id}`])];
+  const roomOptions = [["", "Choose room"], ...state.overview.rooms.map(room => [room.id, tr("Room {room}", {room: room.id})])];
   const form = formDialog("Record meter reading",
     row(select("Room", "room", roomOptions, readingMeter?.room, "required"),
       select("Meter", "kind", utilityKeys.map(kind => [kind, label(kind)]), readingMeter?.kind || "electricity")) +
@@ -550,13 +558,14 @@ function openReading(id, day = currentDay()) {
       }
     });
   form.querySelector(".form-actions").insertAdjacentHTML("beforeend",
-    '<button class="btn" type="submit" value="next">Save &amp; add another</button>');
+    `<button class="btn" type="submit" value="next">${tx("Save & add another")}</button>`);
   const selected = () => meters.find(meter => meter.room === byName(form, "room").value &&
     meter.kind === byName(form, "kind").value);
   const summarize = () => {
     const meter = selected();
     form.querySelector("[data-last-reading]").textContent = meter && meter.last_value != null
-      ? `Last reading ${meter.last_value} ${unit(meter.kind)} on ${meter.last_date}` : "No previous reading saved.";
+      ? tr("Last reading {value} {unit} on {date}", {value: meter.last_value, unit: unit(meter.kind), date: meter.last_date})
+      : tr("No previous reading saved.");
   };
   byName(form, "room").addEventListener("change", summarize);
   byName(form, "kind").addEventListener("change", summarize);
@@ -567,7 +576,7 @@ function openReading(id, day = currentDay()) {
     byName(form, "room").value = hit.room;
     byName(form, "kind").value = hit.kind;
     summarize();
-    return `Room ${hit.room} · ${label(hit.kind)} selected.`;
+    return tr("Room {room} · {meter} selected.", {room: hit.room, meter: label(hit.kind)});
   });
   const meterImage = capture(form, "display", async (photo, current) => {
     qrImage();
@@ -586,22 +595,22 @@ async function openMeter(id) {
       action("Meter sticker", "sticker", {id}) +
       (owner() ? action("Edit location", "location", {id}) + action("Replace meter", "replace-meter", {id}) : "")
     : "";
-  dialog(`Room ${meter.room} · ${label(meter.kind)}`,
-    detail([["Physical location", esc(meter.location || "To confirm")], ["Unit", unit(meter.kind)],
+  dialog(`${tr("Room {room}", {room: meter.room})} · ${label(meter.kind)}`,
+    detail([["Physical location", meter.location ? esc(meter.location) : tx("To confirm")], ["Unit", unit(meter.kind)],
       ...(active ? [] : [["Retired", esc(meter.retired_on)]])]) +
-    `<div class="actions">${controls}</div><hr class="divider"><h3>Reading history</h3>` +
+    `<div class="actions">${controls}</div><hr class="divider"><h3>${tx("Reading history")}</h3>` +
     table(["Date", "Reading", "Type", "Photo", ""], record.readings.map(read => [
       esc(read.on_date), `${esc(read.value)} ${unit(meter.kind)}`, esc(label(read.purpose)),
-      read.photo ? `<a href="/api/photos/${read.photo}" target="_blank" rel="noopener">View</a>` : "—",
+      read.photo ? `<a href="/api/photos/${read.photo}" target="_blank" rel="noopener">${tx("View")}</a>` : "—",
       owner() && read.purpose === "daily" ? action("Correct", "correct-reading", {id: `${id}:${read.id}`, classes: "small"}) : "",
     ]), "No readings have been saved."), true);
 }
 function openSticker(id) {
   const meter = state.overview.meters.find(row => row.id === id);
   if (!meter) throw Error("Meter not found.");
-  dialog(`QR sticker · Room ${meter.room}`, `<p>${label(meter.kind)} · ${esc(meter.location || "Location to confirm")}</p>
-    <img class="qr-sticker" src="/api/meters/${id}/sticker" alt="Meter QR sticker">
-    <p><a class="btn primary" download="room-${esc(meter.room)}-${meter.kind}.png" href="/api/meters/${id}/sticker">Download sticker</a></p>`);
+  dialog(tr("QR sticker · Room {room}", {room: meter.room}), `<p>${esc(label(meter.kind))} · ${meter.location ? esc(meter.location) : tx("Location to confirm")}</p>
+    <img class="qr-sticker" src="/api/meters/${id}/sticker" alt="${tx("Meter QR sticker")}">
+    <p><a class="btn primary" download="room-${esc(meter.room)}-${meter.kind}.png" href="/api/meters/${id}/sticker">${tx("Download sticker")}</a></p>`);
 }
 function openLocation(id) {
   const meter = state.overview.meters.find(row => row.id === id);
@@ -638,6 +647,41 @@ async function openCorrectReading(key) {
     });
 }
 
+function agreementTenant(record) {
+  const person = record.tenant_profile;
+  const bank = person.bank || person.bank_holder || person.bank_account ? fields("Bank details for refunds", detail([
+    ["Bank", esc(person.bank || "—")], ["Account holder", esc(person.bank_holder || "—")],
+    ["Account number", esc(person.bank_account || "—")],
+  ])) : "";
+  return `<h3>${tx("Tenant details")}</h3>${detail([
+    ["Name", esc(person.name)], ["Gender", esc(person.gender || "—")],
+    ["ID number", esc(person.identity_number || "—")], ["Phone number", esc(person.phone || "—")],
+    ["Telegram", esc(person.telegram || "—")],
+  ])}<div class="actions">
+    ${action("Edit tenant", "tenant", {id: record.tenant, classes: "small"})}
+    ${person.identity_photo ? `<a class="btn small" href="/api/photos/${esc(person.identity_photo)}" target="_blank" rel="noopener">${tx("View ID photo")}</a>` : ""}
+  </div>${bank}`;
+}
+
+function agreementServices(services) {
+  const count = utilityKeys.length + Object.values(services.fixed).filter(item => item.enabled).length;
+  const meters = utilityKeys.map(kind => {
+    const item = services.metered[kind];
+    const usage = item.usage != null ? `${esc(item.usage)} ${unit(kind)}` : tx("Usage unavailable");
+    const last = item.as_of
+      ? tx("Last reading {value} {unit} on {date}", {value: item.last_reading, unit: unit(kind), date: item.as_of})
+      : tx("No reading in this period");
+    return `<div class="room-service"><h4>${esc(label(kind))}</h4><strong>${usage}</strong><small>${last}</small></div>`;
+  });
+  const fixed = Object.entries(services.fixed).map(([kind, item]) => {
+    const amount = item.price ? tx("{amount} / month", {amount: `${item.price.rate} ${item.price.currency}`}) : tx("Price to set");
+    return `<div class="room-service"><h4>${esc(label(kind))}</h4><strong>${item.enabled ? amount : tx("Excluded")}</strong></div>`;
+  });
+  return `<hr class="divider"><h3>${tx("Services ({count} of {total})", {count, total: charges.length})}</h3>
+    <p class="muted">${tx("Billing period started {date}", {date: services.period_start})}</p>
+    <div class="room-services">${meters.join("")}${fixed.join("")}</div>`;
+}
+
 async function openAgreement(id) {
   const record = await api(`/api/agreements/${id}`);
   const depositIn = money(record.deposit, record.deposit_currency);
@@ -665,8 +709,14 @@ async function openAgreement(id) {
     esc(item.reason || label(item.method)),
     item.kind === "refund" ? action("Print receipt", "print-refund", {id: item.id, classes: "small"}) + " " + link("Refund PDF", `/print/refund/${item.id}?pdf=true`, "small") : "—",
   ]);
-  dialog(`Room ${record.room} · ${record.tenant_name}`, detail([
-    ["Status", chip(record.state)], ["Move-in", esc(record.start_on || "—")], ["Move-out", esc(record.end_on || "—")],
+  const readingTools = ["active", "reserved"].includes(record.state) ? state.overview.meters
+    .filter(meter => meter.room === record.room)
+    .map(meter => action(meter.kind === "electricity" ? "Record electricity" : "Record water", "reading", {id: meter.id})) : [];
+  dialog(`${tr("Room {room}", {room: record.room})} · ${record.tenant_name}`, agreementTenant(record) +
+    (record.services ? agreementServices(record.services) : "") +
+    `<hr class="divider"><h3>${tx("Rental agreement")}</h3>` + detail([
+    ["Status", chip(record.state)], ["Floor", esc(label(record.floor || "unknown"))],
+    ["Move-in", esc(record.start_on || "—")], ["Move-out", esc(record.end_on || "—")],
     ...(record.billing_start_on && record.billing_start_on !== record.start_on
       ? [["Billing begins", esc(record.billing_start_on)]] : []),
     ["Monthly rent", record.rent == null ? "—" : money(record.rent, record.rent_currency)],
@@ -677,30 +727,33 @@ async function openAgreement(id) {
       ["Unused rent credit", money(record.move_in_bill.remaining, record.rent_currency)],
     ] : []),
     ...(record.move_in_bill?.refund ? [["Unused rent refunded", money(record.move_in_bill.refund, record.rent_currency)]] : []),
-  ]) + `<div class="actions">${tools.join("")}</div>` +
-    (record.vacancy ? `<p class="notice">Vacancy usage ${esc(record.vacancy.from)} → ${esc(record.vacancy.to)}:
+  ]) + `<div class="actions">${[...tools, ...readingTools].join("")}</div>` +
+    (record.vacancy ? `<p class="notice">${tx("Vacancy usage {from} → {to}", record.vacancy)} ·
        ${utilityKeys.map(key => `${esc(record.vacancy.usage[key] ?? "—")} ${unit(key)}`).join(" · ")}</p>` : "") +
-    '<hr class="divider"><h3>Invoices</h3>' +
+    `<hr class="divider"><h3>${tx("Invoices")}</h3>` +
     table(["Invoice", "Period", "Status", ""], invoiceRows, "No invoices yet.") +
-    '<hr class="divider"><h3>Deposit history</h3>' +
+    `<hr class="divider"><h3>${tx("Deposit history")}</h3>` +
     table(["Action", "Amount", "Date", "Details", ""], settlements, "No deposit settlements yet."), true);
 }
 async function openHandover(id, movingIn) {
   const agreement = await api(`/api/agreements/${id}`);
   const rent = movingIn ? row(input("Monthly rent", "rent", agreement.floor === "ground" ? "50" : "", decimalFormat),
     select("Rent currency", "rent_currency", currencies, "USD")) +
-    input("Billing day", "billing_day", "", 'type="number" min="1" max="31" placeholder="Use property setting or move-in day"') : "";
+    input("Billing day", "billing_day", "", `type="number" min="1" max="31" placeholder="${tx("Use property setting or move-in day")}"`) : "";
   const advance = fields("Rent paid at move-in",
     row(input("Rent received", "rent_received", "", 'inputmode="decimal"'),
       input("Date received", "rent_received_on", "", 'type="date"')) +
     row(select("Payment method", "rent_method", [["cash", "Cash"], ["bank", "Bank transfer"]], "cash"),
       input("Transfer reference", "rent_reference", "", 'maxlength="100"')) +
-    '<p class="muted">Use the rent currency above. The amount is credited to later rent bills.</p>');
-  const task = '<label class="inline"><input type="checkbox" name="staff_handover" checked> Add a staff task to hand over keys and check the room</label>';
-  const form = formDialog(`Move ${movingIn ? "in" : "out"} · Room ${agreement.room}`,
+    `<p class="muted">${tx("Use the rent currency above. The amount is credited to later rent bills.")}</p>`);
+  const task = `<label class="inline"><input type="checkbox" name="staff_handover" checked> ${tx("Add a staff task to hand over keys and check the room")}</label>`;
+  const form = formDialog(`${tr(movingIn ? "Move in" : "Move out")} · ${tr("Room {room}", {room: agreement.room})}`,
     input(movingIn ? "Move-in date" : "Move-out date", movingIn ? "start_on" : "end_on", currentDay(), dateFormat) + rent +
-    utilityKeys.map(kind => scanBox(`Photograph ${kind} display`, kind) +
-      input(`Confirmed ${kind} reading (${unit(kind)})`, kind, "", decimalFormat)).join("") +
+    utilityKeys.map(kind => {
+      const meter = tr(kind);
+      return scanBox(tr("Photograph {meter} display", {meter}), kind) +
+        input(tr("Confirmed {meter} reading ({unit})", {meter, unit: unit(kind)}), kind, "", decimalFormat);
+    }).join("") +
       (movingIn ? advance + task : ""),
     movingIn ? "Complete move-in" : "Close agreement", async (form, values) => {
       values.readings = Object.fromEntries(utilityKeys.map(kind => [kind, {value: values[kind], photo: captures[kind]()}]));
@@ -721,15 +774,15 @@ async function openServices(id) {
   const details = await api(path);
   const types = ["wifi", "trash"];
   const options = [["standard", "Use property price"], ["fixed", "Custom monthly amount"], ["off", "Exclude from bill"]];
-  const form = formDialog(`Services & fees · Room ${details.room}`,
+  const form = formDialog(`${tr("Services & fees")} · ${tr("Room {room}", {room: details.room})}`,
     input("Effective date", "effective_on", details.effective_on, `${dateFormat} min="${esc(details.earliest)}"`) +
-    '<p class="muted">Changes apply to billing periods starting on or after this date.</p>' +
+    `<p class="muted">${tx("Changes apply to billing periods starting on or after this date.")}</p>` +
     types.map(kind => `<div class="service-fee">
       ${select(label(kind), `${kind}_mode`, options, details.rules[kind].mode)}
       <small data-default-fee="${kind}"></small>
       <div data-custom-fee="${kind}">
-      ${row(input(`${label(kind)} monthly amount`, `${kind}_rate`, details.rules[kind].rate, decimalFormat),
-        select(`${label(kind)} currency`, `${kind}_currency`, currencies, details.rules[kind].currency || "KHR"))}
+      ${row(input(tr("{service} monthly amount", {service: label(kind)}), `${kind}_rate`, details.rules[kind].rate, decimalFormat),
+        select(tr("{service} currency", {service: label(kind)}), `${kind}_currency`, currencies, details.rules[kind].currency || "KHR"))}
       </div></div>`).join(""),
     "Save services & fees", async (_, values) => {
       const rules = Object.fromEntries(types.map(kind => [kind, {
@@ -756,7 +809,8 @@ async function openServices(id) {
       form.querySelector(`[data-custom-fee="${kind}"]`).hidden = !custom;
       rate.disabled = currency.disabled = !custom;
       form.querySelector(`[data-default-fee="${kind}"]`).textContent = standard
-        ? `Property price ${standard.rate} ${standard.currency} per month` : "Set the property price in Settings.";
+        ? tr("Property price {amount} per month", {amount: `${standard.rate} ${standard.currency}`})
+        : tr("Set the property price in Settings.");
     }
   };
   let data = details;
@@ -791,7 +845,7 @@ async function openAdvanceRefund(id) {
     });
 }
 function openCancel(id) {
-  formDialog("Cancel reservation", "<p>The room becomes vacant. Any deposit stays on this record for settlement.</p>",
+  formDialog("Cancel reservation", `<p>${tx("The room becomes vacant. Any deposit stays on this record for settlement.")}</p>`,
     "Cancel reservation", async () => {
       await api(`/api/agreements/${id}/cancel`, {});
       await done("Reservation cancelled.");
@@ -804,14 +858,14 @@ async function openSettlement(id) {
   const choices = lease.invoices.filter(invoice => invoice.status === "issued");
   const form = formDialog("Settle booking deposit", detail([
     ["Deposit remaining", money(lease.held, lease.deposit_currency)],
-    ["Bank details", bank.length ? esc(bank.join(" · ")) : "No bank details recorded"],
+    ["Bank details", bank.length ? esc(bank.join(" · ")) : tx("No bank details recorded")],
   ]) + row(select("Settlement type", "kind", [["refund", "Refund"], ["deduction", "Agreed deduction"]], "refund"),
-    input(`Amount in ${lease.deposit_currency}`, "amount", amount(lease.held, lease.deposit_currency), decimalFormat)) +
+    input(tr("Amount in {currency}", {currency: lease.deposit_currency}), "amount", amount(lease.held, lease.deposit_currency), decimalFormat)) +
     input("Date", "on_date", currentDay(), dateFormat) +
     '<div data-settlement="refund">' +
       row(select("Refund method", "method", [["cash", "Cash"], ["bank", "Bank transfer"]], "cash"),
         input("Transfer reference", "reference", "", 'maxlength="100"')) +
-      '<p class="muted">Confirm the bank details with the tenant and save the refund after returning the money.</p></div>' +
+      `<p class="muted">${tx("Confirm the bank details with the tenant and save the refund after returning the money.")}</p></div>` +
     '<div data-settlement="deduction" hidden>' +
       input("Reason for deduction", "reason", "", 'maxlength="300"') +
       select("Apply to an unpaid invoice", "invoice", [["", "Record a separate deduction"],
@@ -837,12 +891,12 @@ async function openInvoice(id) {
   const status = invoiceStatus(item);
   const lineRows = (item.lines || []).map(line => [
     esc(label(line.kind)), esc(line.opening ?? "—"), esc(line.closing ?? "—"),
-    line.usage != null ? `${esc(line.usage)} ${unit(line.kind)}` : line.prorated ? `${line.days}/${line.nominal_days} days` : "—",
+    line.usage != null ? `${esc(line.usage)} ${unit(line.kind)}` : line.prorated ? tx("{days} days", {days: `${line.days}/${line.nominal_days}`}) : "—",
     `${esc(line.rate)} ${esc(line.currency)}`,
     money(line.amount, line.currency),
   ]);
   if (item.advance_credit) {
-    lineRows.push(["Rent paid at move-in", "—", "—", "—", "—",
+    lineRows.push([tx("Rent paid at move-in"), "—", "—", "—", "—",
       `−${money(item.advance_credit.amount, item.advance_credit.currency)}`]);
   }
   const actions = [];
@@ -860,16 +914,16 @@ async function openInvoice(id) {
     !item.reversed_reason && item.method !== "deposit"
       ? action("Reverse", "reverse-payment", {id: `${id}:${item.id}`, classes: "small"}) : "",
   ]);
-  dialog(`${invoiceNo(id)} · Room ${item.room}`, detail([
+  dialog(`${invoiceNo(id)} · ${tr("Room {room}", {room: item.room})}`, detail([
     ["Tenant", esc(item.tenant_name)], ["Status", chip(status)],
     ["Period", `${esc(item.period_start)} → ${esc(item.period_end)}`],
     ...(item.issued_on ? [["Issued", esc(item.issued_on)], ["Due date", esc(item.due_on)]] : []),
     ...(item.void_reason ? [["Correction reason", esc(item.void_reason)]] : []),
-  ]) + (item.issues?.length ? `<ul class="notice">${item.issues.map(issue => `<li>${esc(issue)}</li>`).join("")}</ul>` : "") +
+  ]) + (item.issues?.length ? `<ul class="notice">${item.issues.map(issue => `<li>${esc(localizeIssue(issue))}</li>`).join("")}</ul>` : "") +
   table(["Charge", "Opening", "Closing", "Usage", "Unit rate", "Amount"], lineRows, "No charge lines are available.") +
   (item.totals ? `<hr class="divider">${detail([["Invoice total", twoMoney(item.totals)], ["Remaining balance", twoMoney(item.balance)]])}` : "") +
   `<div class="actions">${actions.join("")}</div>` +
-  (item.status === "issued" ? '<hr class="divider"><h3>Payment history</h3>' +
+  (item.status === "issued" ? `<hr class="divider"><h3>${tx("Payment history")}</h3>` +
     table(["Date", "Amount", "Method", "Reference or reason", ""], payments, "No payments recorded.") +
     fields("Correct this bill", action("Void for correction", "void-invoice", {id, classes: "negative"})) : ""), true);
 }
@@ -920,20 +974,20 @@ function excelView() {
   const imported = state.excel;
   const issues = imported?.result.issues || [];
   const upload = `<form id="excel-import">
-  <label>Tenant workbook<input type="file" name="file" accept=".xlsx" required></label>
-  <p class="muted">Use the Rooms and Tenants tabs in the template. Paste values from your existing register into the matching columns.</p>
-  <button type="submit" class="btn primary">Preview workbook</button> ${link("Download template", "/api/excel?template=true")}
+  <label>${tx("Tenant workbook")}<input type="file" name="file" accept=".xlsx" required></label>
+  <p class="muted">${tx("Use the Rooms and Tenants tabs in the template. Paste values from your existing register into the matching columns.")}</p>
+  <button type="submit" class="btn primary">${tx("Preview workbook")}</button> ${link("Download template", "/api/excel?template=true")}
   <p class="form-error" role="alert"></p></form>`;
-  const preview = imported ? `<hr class="divider"><h3>Import preview</h3>
-    ${issues.length ? `<ul class="notice">${issues.map(issue => `<li>${esc(issue)}</li>`).join("")}</ul>` : ""}
+  const preview = imported ? `<hr class="divider"><h3>${tx("Import preview")}</h3>
+    ${issues.length ? `<ul class="notice">${issues.map(issue => `<li>${esc(localizeIssue(issue))}</li>`).join("")}</ul>` : ""}
     ${table(["Room", "Tenant", "Status"], imported.result.preview.map(row => [esc(row.room), esc(row.name), chip(row.status)]), "No tenant rows. The workbook may contain floor assignments only.")}
     ${issues.length ? "" : `<div class="actions">${action("Apply import", "apply-excel", {classes: "primary"})}</div>`}` : "";
   const exportForm = `<form id="excel-export">
   ${select("Floor", "floor", [["", "All floors"], ["ground", "Ground floor"], ["upper", "Upper floor"]], "")}
   ${select("Status", "status", status, "")}
   ${input("Moved out on or after", "moved_after", "", 'type="date"')}
-  <label class="inline"><input name="full" type="checkbox"> Include full ID and bank details</label>
-  <div><button class="btn primary" type="submit">Download Excel register</button></div>
+  <label class="inline"><input name="full" type="checkbox"> ${tx("Include full ID and bank details")}</label>
+  <div><button class="btn primary" type="submit">${tx("Download Excel register")}</button></div>
   </form>`;
   return head("Excel records", "Import meter history and manage tenant spreadsheets.") +
     panel("Import meter history", meterImportView()) +
@@ -941,49 +995,50 @@ function excelView() {
 }
 function meterImportView() {
   const result = state.meterImport?.result;
-  const upload = `<form id="meter-import"><label>Meter history workbook
+  const upload = `<form id="meter-import"><label>${tx("Meter history workbook")}
     <input type="file" name="file" accept=".xlsx" required></label>
-    <p class="muted">In Meter Readings, enter the room, reading date, and the numbers shown on both meters. Leave a reading blank if you only have one.</p>
-    <div class="actions"><button type="submit" class="btn primary">Preview meter readings</button>
+    <p class="muted">${tx("In Meter Readings, enter the room, reading date, and the numbers shown on both meters. Leave a reading blank if you only have one.")}</p>
+    <div class="actions"><button type="submit" class="btn primary">${tx("Preview meter readings")}</button>
     ${link("Download meter history template", "/api/excel/meter-history")}</div>
     <p class="form-error" role="alert"></p></form>`;
   if (!result) return upload;
-  const summary = `<p>${result.counts.new} new readings · ${result.counts.existing} already recorded
-    ${result.counts.new + result.counts.existing > result.preview.length ? " · Preview shows the first 30" : ""}</p>`;
+  const summary = `<p>${tx("{added} new readings · {existing} already recorded", {added: result.counts.new, existing: result.counts.existing})}
+    ${result.counts.new + result.counts.existing > result.preview.length ? ` · ${tx("Preview shows the first 30")}` : ""}</p>`;
   const errors = result.issue_count
-    ? `<p>${result.issue_count} issues to resolve</p><ul class="notice">${result.issues.map(issue => `<li>${esc(issue)}</li>`).join("")}</ul>` : "";
+    ? `<p>${tx("{count} issues to resolve", {count: result.issue_count})}</p><ul class="notice">${result.issues.map(issue => `<li>${esc(localizeIssue(issue))}</li>`).join("")}</ul>` : "";
   const rows = result.preview.map(item => [
     esc(item.room), esc(item.reading_date), esc(label(item.meter)), esc(item.value),
-    item.status === "new" ? "New" : "Already recorded",
+    tx(item.status === "new" ? "New" : "Already recorded"),
   ]);
   const save = !result.issue_count && result.counts.new
     ? `<div class="actions">${action("Import meter readings", "apply-meter-import", {classes: "primary"})}</div>` : "";
-  return upload + '<hr class="divider"><h3>Meter history preview</h3>' + summary + errors +
+  return upload + `<hr class="divider"><h3>${tx("Meter history preview")}</h3>` + summary + errors +
     table(["Room", "Date", "Meter", "Reading", "Status"], rows, "No readings to preview.") + save;
 }
 function settingsView(settings) {
-  const qr = settings.payment_qr ? `<p><a href="/api/photos/${settings.payment_qr}" target="_blank" rel="noopener">View saved QR</a></p>` : "";
+  const qr = settings.payment_qr ? `<p><a href="/api/photos/${settings.payment_qr}" target="_blank" rel="noopener">${tx("View saved QR")}</a></p>` : "";
   const property = `<form id="property-settings">
     ${input("Property name", "business_name", settings.business_name, 'required maxlength="100"')}
     ${input("Address", "address", settings.address, 'maxlength="280"')}
     ${input("Property phone", "phone", settings.phone, phoneFormat)}
     ${row(input("Days to pay after issue", "due_days", settings.due_days, 'type="number" min="0" max="60"'),
-    input("Shared billing day", "billing_day", settings.billing_day, 'type="number" min="1" max="31" placeholder="Individual billing days"'))}
+    input("Shared billing day", "billing_day", settings.billing_day, `type="number" min="1" max="31" placeholder="${tx("Individual billing days")}"`))}
     ${select("Partial month", "proration", [["", "Choose a billing rule"], ["daily", "Prorate by days"], ["full", "Charge full monthly fees"]], settings.proration)}
-    <label>Owner payment QR<input type="file" name="photo" accept="image/jpeg,image/png,image/webp"></label>
+    <label>${tx("Owner payment QR")}<input type="file" name="photo" accept="image/jpeg,image/png,image/webp"></label>
     ${qr}
-    ${qr ? '<label class="inline"><input name="remove_qr" type="checkbox"> Remove QR from future invoices</label>' : ""}
+    ${qr ? `<label class="inline"><input name="remove_qr" type="checkbox"> ${tx("Remove QR from future invoices")}</label>` : ""}
     <p class="form-error" role="alert"></p>
-    <div><button type="submit" class="btn primary">Save property settings</button></div></form>`;
+    <div><button type="submit" class="btn primary">${tx("Save property settings")}</button></div></form>`;
   const last = settings.rates.find(rate => rate.effective_on <= currentDay())?.rates || {};
   const prices = `<form id="rates-settings">
     ${input("Effective date", "effective_on", currentDay(), dateFormat)}
-    ${charges.map(key => row(input(`${label(key)} ${utilityKeys.includes(key) ? "per " + unit(key) : "per month"}`, key, last[key]?.rate || "", decimalFormat),
+    ${charges.map(key => row(input(utilityKeys.includes(key) ? tr("{service} per {unit}", {service: label(key), unit: unit(key)}) :
+      tr("{service} per month", {service: label(key)}), key, last[key]?.rate || "", decimalFormat),
       select("Currency", `${key}_currency`, currencies, last[key]?.currency || "KHR"))).join("")}
-    <p class="muted">The prices in effect at the opening of a billing period apply to that period.</p>
+    <p class="muted">${tx("The prices in effect at the opening of a billing period apply to that period.")}</p>
     <p class="form-error" role="alert"></p>
-    <div><button type="submit" class="btn primary">Save price schedule</button></div></form>
-    <hr class="divider"><h3>Price history</h3>
+    <div><button type="submit" class="btn primary">${tx("Save price schedule")}</button></div></form>
+    <hr class="divider"><h3>${tx("Price history")}</h3>
     ${table(["From", ...charges.map(label)], settings.rates.map(sheet => [
       esc(sheet.effective_on), ...charges.map(key => `${esc(sheet.rates[key].rate)} ${esc(sheet.rates[key].currency)}`),
     ]), "No prices have been confirmed.")}`;
@@ -1029,10 +1084,10 @@ const handlers = {
   "reverse-payment": (_, key) => openCorrection(key, true),
   generate: async () => {
     const result = await api("/api/invoices/generate", {});
-    await done(result.created ? `${result.created} draft invoices created.` : "All due drafts are up to date.");
+    await done(result.created ? tr("{count} draft invoices created.", {count: result.created}) : "All due drafts are up to date.");
   },
   issue: id => formDialog("Issue Khmer invoice",
-    "<p>Check the billing period and charges before issuing this invoice.</p>", "Issue invoice", async () => {
+    `<p>${tx("Check the billing period and charges before issuing this invoice.")}</p>`, "Issue invoice", async () => {
       await api(`/api/invoices/${id}/issue`, {});
       await done("Invoice issued.");
       await openInvoice(id);
@@ -1049,7 +1104,7 @@ const handlers = {
     if (!current) return;
     const result = await api("/api/excel/meter-history", {file: current.file, apply: true});
     state.meterImport = result.applied ? null : {file: current.file, result};
-    await done(result.applied ? `${result.counts.new} meter readings imported.` : "Review the meter history conflicts.");
+    await done(result.applied ? tr("{count} meter readings imported.", {count: result.counts.new}) : "Review the meter history conflicts.");
   },
 };
 
@@ -1064,6 +1119,20 @@ document.addEventListener("click", async event => {
 });
 root.addEventListener("change", event => {
   const field = event.target;
+  if (field.id === "language-select") {
+    setLanguage(field.value);
+    if (state.session) {
+      render().then(() => root.querySelector("#language-select")?.focus()).catch(error => message(error.message));
+    } else {
+      const previous = formValues(root.querySelector("#login-form"));
+      showLogin();
+      const form = root.querySelector("#login-form");
+      byName(form, "role").value = previous.role;
+      byName(form, "password").value = previous.password;
+      root.querySelector("#language-select")?.focus();
+    }
+    return;
+  }
   if (field.id === "bill-filter") {
     state.billFilter = field.value;
     filterBills();
@@ -1113,9 +1182,10 @@ root.addEventListener("submit", async event => {
       window.location.assign(`/api/excel?${new URLSearchParams(values)}`);
     }
   } catch (error) {
-    if (errorLine) errorLine.textContent = error.message;
+    if (errorLine) errorLine.textContent = localizeIssue(error.message);
     else message(error.message);
   } finally { submit.disabled = false; }
 });
 
+document.querySelector(".loading").textContent = tr("Opening RoomRent…");
 openSession().catch(() => showLogin());

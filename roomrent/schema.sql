@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS tenants (
     bank TEXT NOT NULL DEFAULT '',
     bank_holder TEXT NOT NULL DEFAULT '',
     bank_account TEXT NOT NULL DEFAULT '',
+    gender TEXT NOT NULL DEFAULT '',
     CHECK (length(name) > 0)
 );
 CREATE TABLE IF NOT EXISTS leases (

@@ -270,10 +270,18 @@ def agreements(user=Depends(owner)):
 @app.get("/api/agreements/{lease_id}")
 def agreement(lease_id: int, user=Depends(owner)):
     with database() as db:
+        db.execute("BEGIN")
         item = ledger.lease_by_id(db, lease_id)
         settlements, held = ledger.deposit_balance(db, item)
         item.update(settlements=settlements, held=held, vacancy=ledger.vacancy_usage(db, item))
-        item["bank"] = one(db, "SELECT bank,bank_holder,bank_account FROM tenants WHERE id=?", (item["tenant"],))
+        profile = one(db, """
+            SELECT name,gender,phone,telegram,identity_number,identity_photo,bank,bank_holder,bank_account
+            FROM tenants WHERE id=?
+        """, (item["tenant"],))
+        item["tenant_profile"] = profile
+        item["bank"] = {key: profile[key] for key in ("bank", "bank_holder", "bank_account")}
+        if item["state"] == "active":
+            item["services"] = ledger.current_services(db, item)
         item["invoices"] = many(db, "SELECT id,status,period_start,period_end FROM invoices WHERE lease=? ORDER BY period_start,id",
                                 (lease_id,))
         if item["start_on"]:

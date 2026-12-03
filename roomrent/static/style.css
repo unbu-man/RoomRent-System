@@ -2,7 +2,7 @@
   color-scheme: light;
   --ink: #192b25; --muted: #55665d; --line: #dbe4db; --surface: #fff; --page: #f6f8f4;
   --green: #215640; --dark: #16382c; --pale: #e9f3e9; --red: #9f2d33;
-  --font: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans Khmer', sans-serif;
+  --font: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans Khmer', 'Khmer Sangam MN', sans-serif;
 }
 * { box-sizing: border-box }
 body { margin: 0; min-height: 100vh; background: var(--page); color: var(--ink); font: 14px/1.55 var(--font) }
@@ -32,6 +32,9 @@ small,.muted { color: var(--muted) }
 .sidebar footer { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 14px 7px 0; border-top: 1px solid #355145 }
 .sidebar footer small { color: #c2d4c7 }
 .sidebar footer button { color: #eff8f1; border: 0; background: none; padding: 10px }
+.language-select { width: auto; max-width: 100%; font-size: 13px }
+.sidebar .language-select { display: block; margin-top: 4px; color: #eff8f1; background: #294a3d; border-color: #567665 }
+.login-heading { display: flex; align-items: start; justify-content: space-between; gap: 8px }
 .workspace { padding: 30px clamp(22px,4.5vw,52px) 48px; min-width: 0; max-width: 1320px; width: 100% }
 .mobile-nav { display: none }
 .pagehead { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; margin-bottom: 23px }
@@ -64,6 +67,12 @@ small,.muted { color: var(--muted) }
 .room-grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(105px,1fr)); gap: 9px }
 .room-card { display: grid; gap: 4px; text-align: left; background: #f7f9f6; color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; min-width: 0 }
 .room-card:hover { border-color: #8eae95; background: #f0f5ef }
+.room-card.active { background: #ddefe1; border-color: #a5cbb2 }
+.room-card.active:hover { background: #cae6d2; border-color: #73a987 }
+.room-card.vacant { background: #fbeae8; border-color: #e9b9b4 }
+.room-card.vacant:hover { background: #f5d8d4; border-color: #cc8b85 }
+.room-card.reserved { background: #fbf1dc; border-color: #e7cd93 }
+.room-card.reserved:hover { background: #f4e5bd; border-color: #c5a35c }
 .room-card strong { font-size: 18px; letter-spacing: -.035em }
 .room-card small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .room-card .status { justify-self: start }
@@ -71,7 +80,7 @@ small,.muted { color: var(--muted) }
 .status { border-radius: 5px; display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; font-weight: 650; font-size: 11px; background: #edf0ed; color: #465a50; white-space: nowrap }
 .status.active,.status.paid { background: #ddefe1; color: #24573d }
 .status.reserved,.status.draft,.status.partial { background: #faf0d9; color: #765314 }
-.status.void,.status.overdue { background: #f7dedc; color: #8e3031 }
+.status.vacant,.status.void,.status.overdue { background: #f7dedc; color: #8e3031 }
 .status.issued { background: #e6eef5; color: #345371 }
 .notice { border: 1px solid #e9dab9; background: #fcf7e8; color: #644a22; padding: 10px 11px; border-radius: 8px; margin: 8px 0 12px }
 .empty { padding: 20px 10px; border-radius: 8px; color: var(--muted); text-align: center; border: 1px dashed var(--line); background: #f8faf7 }
@@ -90,6 +99,9 @@ small,.muted { color: var(--muted) }
 .task-overdue { color: var(--red); }
 .service-fee { padding: 10px 0 4px; border-top: 1px solid var(--line); }
 .service-fee small { display: block; margin: -4px 0 8px; }
+.room-services { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px }
+.room-service { display: grid; align-content: start; gap: 5px; min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: #f7faf6; overflow-wrap: anywhere }
+.room-service h4 { font-size: 13px; margin: 0 }
 table { background: white; width: 100%; border-collapse: collapse }
 th,td { border-bottom: 1px solid #e8ede8; padding: 9px 10px; text-align: left; vertical-align: middle }
 th { color: var(--muted); background: #f7faf6; font-size: 12px; white-space: nowrap }
@@ -133,6 +145,9 @@ dt { color: var(--muted) } dd { margin: 0; overflow-wrap: anywhere }
 .login-card { width: min(430px,100%); background: white; padding: 30px; border: 1px solid var(--line); border-radius: 17px }
 .login-card .mark { margin-bottom: 20px; width: 49px; height: 49px }
 .login-card .btn { width: 100% }
+:lang(km) h1,:lang(km) h2,:lang(km) h3 { letter-spacing: normal; line-height: 1.6 }
+:lang(km) .sidebar nav a,:lang(km) .btn { white-space: normal }
+:lang(km) .btn { max-width: 100% }
 .divider { border: 0; border-top: 1px solid var(--line); margin: 16px 0 }
 .floor-checks { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 3px 6px }
 .qr-sticker { width: 185px; height: 185px }
@@ -149,10 +164,12 @@ dt { color: var(--muted) } dd { margin: 0; overflow-wrap: anywhere }
   .sidebar nav { display: none }
   .sidebar footer { padding: 0; border: 0; margin: 0 }
   .sidebar footer small { display: none }
+  .sidebar .language-select { margin-top: 0 }
   .workspace { padding: 15px 12px calc(92px + env(safe-area-inset-bottom)) }
   .mobile-nav { display: flex; position: fixed; inset: auto 0 0; z-index: 2; padding: 4px 5px calc(4px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--surface) }
   .mobile-nav a,.mobile-nav button { flex: 1; display: grid; justify-items: center; align-content: center; gap: 2px; color: var(--muted); text-decoration: none; font-size: 11px; font-weight: 650; min-height: 50px; border: 0; border-radius: 8px; background: transparent }
   .mobile-nav a[aria-current=page] { color: var(--green); background: var(--pale) }
+  :lang(km) .mobile-nav a,:lang(km) .mobile-nav button { min-width: 0; overflow-wrap: anywhere }
   #toast { bottom: calc(65px + env(safe-area-inset-bottom)); }
   .home-banner .btn { flex: 1; min-height: 44px }
   .pagehead { align-items: flex-start; flex-direction: column; margin-bottom: 12px }
