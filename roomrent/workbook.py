@@ -5,11 +5,11 @@ import zipfile
 from datetime import date, datetime
 
 from openpyxl import Workbook, load_workbook
-from openpyxl.styles import Font, PatternFill
+from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-from .business import create_booking, move_in, room_list, save_tenant, set_floors
-from .store import FormError, many, one
+from .business import create_booking, lease_meter, move_in, record_reading, room_list, save_tenant, set_floors
+from .store import FormError, calendar_date, decimal_value, many, one
 
 ROOM_HEADERS = ("room_number", "floor")
 TENANT_HEADERS = (
@@ -18,6 +18,8 @@ TENANT_HEADERS = (
     "rent_currency", "billing_day", "deposit", "deposit_currency", "deposit_date",
     "opening_electricity", "opening_water",
 )
+METER_COLUMNS = {"water_m3": "water", "electricity_kwh": "electricity"}
+METER_HEADERS = ("room_number", "reading_date", *METER_COLUMNS)
 
 
 def style(sheet):
@@ -42,6 +44,42 @@ def bytes_of(book):
     output = io.BytesIO()
     book.save(output)
     return output.getvalue()
+
+
+def meter_history_template():
+    book = Workbook()
+    readings = book.active
+    readings.title = "Meter Readings"
+    append(readings, METER_HEADERS)
+    example = book.create_sheet("Example")
+    append(example, METER_HEADERS)
+    append(example, (1, date(2026, 11, 3), 20, 100))
+    append(example, (1, date(2026, 12, 3), 26, 200))
+    readings.column_dimensions["A"].number_format = "000"
+    for cell in example["A"][1:]:
+        cell.number_format = "000"
+    for cell in example["B"][1:]:
+        cell.number_format = "yyyy-mm-dd"
+    guide = book.create_sheet("Instructions")
+    for row in (
+        ("Field or step", "What to enter"),
+        ("Meter Readings", "Fill this worksheet with actual readings. The Example worksheet is for reference."),
+        ("room_number", "Use the room code, for example 001."),
+        ("reading_date", "Use the day the reading was taken. Enter an Excel date or YYYY-MM-DD."),
+        ("water_m3", "Enter the full number shown on the water meter in m³."),
+        ("electricity_kwh", "Enter the full number shown on the electricity meter in kWh."),
+        ("Only one reading", "Leave the other meter cell blank if you have no reading for that meter."),
+        ("Billing dates", "Enter readings for the billing cutoff dates. RoomRent subtracts opening from closing readings."),
+        ("Import", "In RoomRent, open Excel records → Import meter history. Preview the file and resolve any conflicts before saving."),
+    ):
+        append(guide, row)
+    for sheet in book:
+        style(sheet)
+    guide.column_dimensions["B"].width = 82
+    for cell in guide["B"][1:]:
+        cell.alignment = Alignment(wrap_text=True, vertical="center")
+        guide.row_dimensions[cell.row].height = 29
+    return bytes_of(book)
 
 
 def export_register(db, filters, full=False, template=False):
@@ -126,7 +164,7 @@ def open_upload(value):
     except FormError:
         raise
     except (IndexError, OSError, binascii.Error, zipfile.BadZipFile, KeyError, ValueError) as error:
-        raise FormError("Open the tenant import template in Excel and save it as .xlsx.") from error
+        raise FormError("Open the import template in Excel and save it as .xlsx.") from error
 
 
 def clean_cell(cell):
@@ -140,10 +178,10 @@ def clean_cell(cell):
     return "" if value is None else str(value).strip()
 
 
-def sheet_rows(sheet, allowed, required):
-    if sheet.max_row and sheet.max_row > 350 or sheet.max_column and sheet.max_column > 40:
+def sheet_rows(sheet, allowed, required, row_limit=350):
+    if (sheet.max_row and sheet.max_row > row_limit) or (sheet.max_column and sheet.max_column > 40):
         raise FormError("The worksheet is too large. Copy the records into the import template.")
-    cells = sheet.iter_rows(max_row=min(sheet.max_row or 350, 350), max_col=min(sheet.max_column or 40, 40))
+    cells = sheet.iter_rows(max_row=min(sheet.max_row or row_limit, row_limit), max_col=min(sheet.max_column or 40, 40))
     headings = [clean_cell(cell).lower() for cell in next(cells, ())]
     if not set(required) <= set(headings) or any(headings.count(key) > 1 for key in required):
         raise FormError(f"The {sheet.title} worksheet needs the template column names.")
@@ -156,6 +194,62 @@ def sheet_rows(sheet, allowed, required):
 
 def room_code(value):
     return value.zfill(3) if value.isascii() and value.isdecimal() and len(value) <= 3 else value
+
+
+def import_meter_history(db, value, user, apply=False):
+    workbook = open_upload(value)
+    readings = []
+    issues = []
+    try:
+        if "Meter Readings" not in workbook.sheetnames:
+            raise FormError("Use the Meter Readings worksheet from the meter history template.")
+        for number, row in sheet_rows(workbook["Meter Readings"], METER_HEADERS, METER_HEADERS, row_limit=5001):
+            try:
+                if not any(row.get(column) for column in METER_COLUMNS):
+                    raise FormError("Enter at least one water or electricity reading.")
+                room = room_code(row["room_number"])
+                day = calendar_date(row["reading_date"], "Reading date")
+                readings.append((day, number, room, row))
+            except FormError as error:
+                issues.append(f"Row {number}: {error}")
+    finally:
+        workbook.close()
+    if not readings and not issues:
+        raise FormError("Add at least one reading to the Meter Readings worksheet.")
+
+    preview = []
+    counts = {"new": 0, "existing": 0}
+    db.execute("SAVEPOINT meter_history")
+    try:
+        for day, number, room, row in sorted(readings):
+            for column, kind in METER_COLUMNS.items():
+                if not row.get(column):
+                    continue
+                try:
+                    meter = lease_meter(db, room, kind, day)
+                    numeric = decimal_value(row[column], f"{kind} reading")
+                    prior = one(db, """
+                        SELECT value FROM readings WHERE meter=? AND on_date=? AND purpose='daily'
+                    """, (meter["id"], day.isoformat()))
+                    if prior:
+                        if decimal_value(prior["value"], f"{kind} reading") != numeric:
+                            raise FormError("A different reading is already saved for this date.")
+                        status = "existing"
+                    else:
+                        record_reading(db, meter["id"], day, numeric, user)
+                        status = "new"
+                    counts[status] += 1
+                    if len(preview) < 30:
+                        preview.append({"room": room, "reading_date": day.isoformat(), "meter": kind,
+                                        "value": format(numeric, "f"), "status": status})
+                except FormError as error:
+                    issues.append(f"Row {number} · Room {room or '?'} · {kind}: {error}")
+    finally:
+        if issues or not apply:
+            db.execute("ROLLBACK TO meter_history")
+        db.execute("RELEASE meter_history")
+    return {"preview": preview, "counts": counts, "issues": issues[:50], "issue_count": len(issues),
+            "applied": apply and not issues}
 
 
 def import_tenant(db, fields, user):

@@ -3,7 +3,7 @@
 const root = document.querySelector("#root");
 const modal = document.querySelector("#dialog");
 const toast = document.querySelector("#toast");
-const state = {session: null, overview: null, page: "", floor: "", meterFloor: "", excel: null, billSearch: "", billFilter: ""};
+const state = {session: null, overview: null, page: "", floor: "", meterFloor: "", excel: null, meterImport: null, billSearch: "", billFilter: ""};
 const icons = {
   house: '<path d="M3 10 12 3l9 7v10H3z"/><path d="M9 20v-7h6v7"/>',
   grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
@@ -105,6 +105,7 @@ const byName = (form, name) => form.elements.namedItem(name);
 
 function showLogin() {
   if (modal.open) modal.close();
+  state.meterImport = null;
   root.innerHTML = `<main class="login"><section class="login-card"><span class="mark">${icon("house")}</span>
   <h1>RoomRent</h1><p class="muted">Sign in to manage rooms and readings.</p>
   <form id="login-form">
@@ -650,6 +651,7 @@ async function openAgreement(id) {
       link("Move-in PDF", `/print/move-in/${id}?pdf=true`));
   }
   if (record.state === "active") tools.push(action("Move out", "move-out", {id}));
+  if (record.state !== "cancelled") tools.push(action("Services & fees", "services", {id}));
   if (record.state === "closed" && record.move_in_bill?.remaining > 0 && !record.invoices.some(item => item.status === "draft")) {
     tools.push(action("Record unused rent refund", "refund-advance", {id}));
   }
@@ -713,6 +715,68 @@ async function openHandover(id, movingIn) {
       return current() ? fillSuggestions(form, kind, result, ` ${unit(kind)}`) : "";
     })
   ]));
+}
+async function openServices(id) {
+  const path = `/api/agreements/${id}/services`;
+  const details = await api(path);
+  const types = ["wifi", "trash"];
+  const options = [["standard", "Use property price"], ["fixed", "Custom monthly amount"], ["off", "Exclude from bill"]];
+  const form = formDialog(`Services & fees · Room ${details.room}`,
+    input("Effective date", "effective_on", details.effective_on, `${dateFormat} min="${esc(details.earliest)}"`) +
+    '<p class="muted">Changes apply to billing periods starting on or after this date.</p>' +
+    types.map(kind => `<div class="service-fee">
+      ${select(label(kind), `${kind}_mode`, options, details.rules[kind].mode)}
+      <small data-default-fee="${kind}"></small>
+      <div data-custom-fee="${kind}">
+      ${row(input(`${label(kind)} monthly amount`, `${kind}_rate`, details.rules[kind].rate, decimalFormat),
+        select(`${label(kind)} currency`, `${kind}_currency`, currencies, details.rules[kind].currency || "KHR"))}
+      </div></div>`).join(""),
+    "Save services & fees", async (_, values) => {
+      const rules = Object.fromEntries(types.map(kind => [kind, {
+        mode: values[`${kind}_mode`], rate: values[`${kind}_rate`], currency: values[`${kind}_currency`],
+      }]));
+      await put(path, {effective_on: values.effective_on, ...rules});
+      await done("Services & fees saved.");
+      await openAgreement(id);
+    });
+  const date = byName(form, "effective_on");
+  let edited = false;
+  const refresh = (values, reset) => {
+    for (const kind of types) {
+      const mode = byName(form, `${kind}_mode`);
+      const rate = byName(form, `${kind}_rate`);
+      const currency = byName(form, `${kind}_currency`);
+      const standard = values.standard[kind];
+      if (reset) {
+        mode.value = values.rules[kind].mode;
+        rate.value = values.rules[kind].rate || "";
+        currency.value = values.rules[kind].currency || standard?.currency || "KHR";
+      }
+      const custom = mode.value === "fixed";
+      form.querySelector(`[data-custom-fee="${kind}"]`).hidden = !custom;
+      rate.disabled = currency.disabled = !custom;
+      form.querySelector(`[data-default-fee="${kind}"]`).textContent = standard
+        ? `Property price ${standard.rate} ${standard.currency} per month` : "Set the property price in Settings.";
+    }
+  };
+  let data = details;
+  form.addEventListener("input", event => { if (event.target !== date) edited = true; });
+  form.addEventListener("change", async event => {
+    if (event.target !== date) {
+      edited = true;
+      refresh(data, false);
+      return;
+    }
+    const on = date.value;
+    if (!date.checkValidity()) return;
+    try {
+      const current = await api(`${path}?effective_on=${on}`);
+      if (date.value !== on) return;
+      data = current;
+      refresh(data, !edited);
+    } catch (error) { message(error.message); }
+  });
+  refresh(data, true);
 }
 async function openAdvanceRefund(id) {
   const agreement = await api(`/api/agreements/${id}`);
@@ -869,8 +933,31 @@ function excelView() {
   <label class="inline"><input name="full" type="checkbox"> Include full ID and bank details</label>
   <div><button class="btn primary" type="submit">Download Excel register</button></div>
   </form>`;
-  return head("Excel records", "Import and export the tenant register.") +
+  return head("Excel records", "Import meter history and manage tenant spreadsheets.") +
+    panel("Import meter history", meterImportView()) +
     `<div class="split even">${panel("Import tenant records", upload + preview)}${panel("Export tenant records", exportForm)}</div>`;
+}
+function meterImportView() {
+  const result = state.meterImport?.result;
+  const upload = `<form id="meter-import"><label>Meter history workbook
+    <input type="file" name="file" accept=".xlsx" required></label>
+    <p class="muted">In Meter Readings, enter the room, reading date, and the numbers shown on both meters. Leave a reading blank if you only have one.</p>
+    <div class="actions"><button type="submit" class="btn primary">Preview meter readings</button>
+    ${link("Download meter history template", "/api/excel/meter-history")}</div>
+    <p class="form-error" role="alert"></p></form>`;
+  if (!result) return upload;
+  const summary = `<p>${result.counts.new} new readings · ${result.counts.existing} already recorded
+    ${result.counts.new + result.counts.existing > result.preview.length ? " · Preview shows the first 30" : ""}</p>`;
+  const errors = result.issue_count
+    ? `<p>${result.issue_count} issues to resolve</p><ul class="notice">${result.issues.map(issue => `<li>${esc(issue)}</li>`).join("")}</ul>` : "";
+  const rows = result.preview.map(item => [
+    esc(item.room), esc(item.reading_date), esc(label(item.meter)), esc(item.value),
+    item.status === "new" ? "New" : "Already recorded",
+  ]);
+  const save = !result.issue_count && result.counts.new
+    ? `<div class="actions">${action("Import meter readings", "apply-meter-import", {classes: "primary"})}</div>` : "";
+  return upload + '<hr class="divider"><h3>Meter history preview</h3>' + summary + errors +
+    table(["Room", "Date", "Meter", "Reading", "Status"], rows, "No readings to preview.") + save;
 }
 function settingsView(settings) {
   const qr = settings.payment_qr ? `<p><a href="/api/photos/${settings.payment_qr}" target="_blank" rel="noopener">View saved QR</a></p>` : "";
@@ -905,7 +992,7 @@ function settingsView(settings) {
 const handlers = {
   logout: async () => {
     await api("/api/logout", {});
-    Object.assign(state, {session: null, excel: null, billSearch: "", billFilter: ""});
+    Object.assign(state, {session: null, excel: null, meterImport: null, billSearch: "", billFilter: ""});
     showLogin();
   },
   close: () => modal.close(),
@@ -916,6 +1003,7 @@ const handlers = {
   book: (id, key) => openBooking(key),
   "book-new-tenant": (_, room) => openTenant(null, room ?? ""),
   agreement: openAgreement,
+  services: openServices,
   "move-in": id => openHandover(id, true),
   "move-out": id => openHandover(id, false),
   "cancel-booking": openCancel,
@@ -954,6 +1042,13 @@ const handlers = {
     state.excel = result.applied ? null : {file: current.file, result};
     await done(result.applied ? "Workbook imported." : "Review the workbook issues before importing.");
   },
+  "apply-meter-import": async () => {
+    const current = state.meterImport;
+    if (!current) return;
+    const result = await api("/api/excel/meter-history", {file: current.file, apply: true});
+    state.meterImport = result.applied ? null : {file: current.file, result};
+    await done(result.applied ? `${result.counts.new} meter readings imported.` : "Review the meter history conflicts.");
+  },
 };
 
 document.addEventListener("click", async event => {
@@ -984,7 +1079,7 @@ root.addEventListener("input", event => {
 });
 root.addEventListener("submit", async event => {
   const form = event.target;
-  if (!["property-settings", "rates-settings", "excel-import", "excel-export"].includes(form.id)) return;
+  if (!["property-settings", "rates-settings", "excel-import", "excel-export", "meter-import"].includes(form.id)) return;
   event.preventDefault();
   const values = formValues(form);
   const errorLine = form.querySelector(".form-error");
@@ -1005,6 +1100,11 @@ root.addEventListener("submit", async event => {
       const file = await dataUrl(values.file);
       const result = await api("/api/excel", {file});
       state.excel = {file, result};
+      await render();
+    } else if (form.id === "meter-import") {
+      const file = await dataUrl(values.file);
+      const result = await api("/api/excel/meter-history", {file});
+      state.meterImport = {file, result};
       await render();
     } else {
       values.full = values.full ? "true" : "false";

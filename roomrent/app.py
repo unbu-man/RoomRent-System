@@ -288,6 +288,19 @@ def booking(body: dict, user=Depends(owner)):
         return {"id": ledger.create_booking(db, body)}
 
 
+@app.get("/api/agreements/{lease_id}/services")
+def agreement_services(lease_id: int, effective_on: str | None = None, user=Depends(owner)):
+    with database() as db:
+        return ledger.fixed_fees_view(db, lease_id, effective_on)
+
+
+@app.put("/api/agreements/{lease_id}/services")
+def save_agreement_services(lease_id: int, body: dict, user=Depends(owner)):
+    with database(write=True) as db:
+        ledger.save_fixed_fees(db, lease_id, body)
+    return {"ok": True}
+
+
 @app.post("/api/agreements/{lease_id}/{action}")
 def agreement_action(lease_id: int, action: str, body: dict, user=Depends(owner)):
     with database(write=True) as db:
@@ -518,6 +531,18 @@ def excel(floor: str = "", status: str = "", moved_after: str = "", full: bool =
 def import_excel(body: dict, user=Depends(owner)):
     with database(write=True) as db:
         return workbook.import_register(db, body.get("file"), user["role"], body.get("apply") is True)
+
+
+@app.get("/api/excel/meter-history")
+def meter_history_template(user=Depends(owner)):
+    return Response(workbook.meter_history_template(), media_type=EXCEL_TYPE,
+                    headers={"Content-Disposition": 'attachment; filename="Meter-History-Template.xlsx"'})
+
+
+@app.post("/api/excel/meter-history")
+def import_meter_history(body: dict, user=Depends(owner)):
+    with database(write=True) as db:
+        return workbook.import_meter_history(db, body.get("file"), user["role"], body.get("apply") is True)
 
 
 @app.get("/health")

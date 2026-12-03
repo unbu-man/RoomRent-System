@@ -278,6 +278,59 @@ class RentWorkflow(unittest.TestCase):
             self.assertEqual(self.read("/api/tasks")["tasks"][0]["state"], "done")
             self.assertEqual(self.client.get("/print/move-in/1").status_code, 403)
 
+    def test_meter_history_import_and_fixed_service_selection(self):
+        self.setup_property()
+        lease = self.book("Meter history example", "001", "2025-01-01")
+        self.move(lease, "move-in", "2025-01-01", "100", "20")
+        url = f"/api/agreements/{lease}/services"
+        self.assertEqual(self.read(url)["rules"]["wifi"]["mode"], "standard")
+        self.write(url, {"effective_on": "2025-01-01", "wifi": {"mode": "off"}, "trash": {"mode": "off"}}, "PUT")
+
+        response = self.client.get("/api/excel/meter-history")
+        self.assertEqual(response.status_code, 200)
+        book = load_workbook(io.BytesIO(response.content))
+        sheet = book["Meter Readings"]
+        self.assertEqual(sheet.max_row, 1)
+        sheet.append(["001", "2025-03-01", 30.5, 250])
+        sheet.append([1, date(2025, 2, 1), 26, 200])
+
+        def import_history(apply=False):
+            buffer = io.BytesIO()
+            book.save(buffer)
+            return self.write("/api/excel/meter-history", {
+                "apply": apply, "file": data_url(buffer.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+            })
+
+        self.assertEqual(import_history()["counts"], {"new": 4, "existing": 0})
+        self.assertEqual(import_history(True)["counts"], {"new": 4, "existing": 0})
+        self.assertEqual(import_history(True)["counts"], {"new": 0, "existing": 4})
+        sheet.append(["001", "2025-02-01", 27, None])
+        self.assertFalse(import_history(True)["applied"])
+        self.assertIn("different reading", import_history()["issues"][0])
+
+        self.write("/api/invoices/generate", {})
+        bills = self.read(f"/api/agreements/{lease}")["invoices"]
+        first = next(x["id"] for x in bills if x["period_end"] == "2025-02-01")
+        next_bill = next(x["id"] for x in bills if x["period_end"] == "2025-03-01")
+        self.write(f"/api/invoices/{first}/issue", {})
+        first_detail = self.read(f"/api/invoices/{first}")
+        self.assertEqual([line["kind"] for line in first_detail["lines"]], ["rent", "electricity", "water"])
+        self.assertEqual(first_detail["totals"], {"USD": 5000, "KHR": 112000})
+        html = self.client.get(f"/print/invoice/{first}").text
+        self.assertNotIn(media.LABELS["wifi"], html)
+        self.assertNotIn(media.LABELS["trash"], html)
+
+        settings = {"effective_on": "2025-02-01", "wifi": {"mode": "fixed", "rate": "3.50", "currency": "USD"},
+                    "trash": {"mode": "standard"}}
+        self.write(url, {**settings, "effective_on": "2025-01-01"}, "PUT", 422)
+        self.write(url, settings, "PUT")
+        self.write(f"/api/invoices/{next_bill}/issue", {})
+        detail = self.read(f"/api/invoices/{next_bill}")
+        self.assertEqual(detail["totals"], {"USD": 5350, "KHR": 64000})
+        for kind in ("wifi", "trash"):
+            self.assertIn(media.LABELS[kind], self.client.get(f"/print/invoice/{next_bill}").text)
+        self.assertEqual(self.read(f"/api/invoices/{first}")["totals"], first_detail["totals"])
+
 
 if __name__ == "__main__":
     unittest.main()

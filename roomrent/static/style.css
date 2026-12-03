@@ -88,6 +88,8 @@ small,.muted { color: var(--muted) }
 .staff-task strong,.staff-task small { display: block; }
 .staff-task p { margin: 4px 0; white-space: pre-wrap; }
 .task-overdue { color: var(--red); }
+.service-fee { padding: 10px 0 4px; border-top: 1px solid var(--line); }
+.service-fee small { display: block; margin: -4px 0 8px; }
 table { background: white; width: 100%; border-collapse: collapse }
 th,td { border-bottom: 1px solid #e8ede8; padding: 9px 10px; text-align: left; vertical-align: middle }
 th { color: var(--muted); background: #f7faf6; font-size: 12px; white-space: nowrap }

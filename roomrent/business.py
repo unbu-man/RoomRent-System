@@ -385,6 +385,51 @@ def save_rates(db, data):
     """, (when.isoformat(), encode(sheet)))
 
 
+def fixed_fee_rules(db, lease_id, effective_on):
+    entry = one(db, """
+        SELECT fees FROM agreement_fixed_fees WHERE lease=? AND effective_on<=?
+        ORDER BY effective_on DESC LIMIT 1
+    """, (lease_id, effective_on))
+    return json.loads(entry["fees"]) if entry else {kind: {"mode": "standard"} for kind in ("wifi", "trash")}
+
+
+def fixed_fees_view(db, lease_id, effective_on=None):
+    lease = lease_by_id(db, lease_id)
+    last_issued = one(db, """
+        SELECT MAX(period_end) AS cutoff FROM invoices WHERE lease=? AND status='issued'
+    """, (lease_id,))["cutoff"]
+    earliest = last_issued or lease["billing_start_on"] or lease["booked_on"]
+    on = calendar_date(effective_on, "Effective date", future=True).isoformat() if effective_on else earliest
+    standard = one(db, "SELECT rates FROM rate_sheets WHERE effective_on<=? ORDER BY effective_on DESC LIMIT 1", (on,))
+    rates = json.loads(standard["rates"]) if standard else {}
+    return {
+        "effective_on": on, "earliest": earliest, "room": lease["room"],
+        "rules": fixed_fee_rules(db, lease_id, on),
+        "standard": {kind: rates.get(kind) for kind in ("wifi", "trash")},
+    }
+
+
+def save_fixed_fees(db, lease_id, data):
+    on = calendar_date(data.get("effective_on"), "Effective date", future=True).isoformat()
+    view = fixed_fees_view(db, lease_id, on)
+    if on < view["earliest"]:
+        raise FormError(f"Choose {view['earliest']} or later so the change starts after issued bills.")
+    rules = {}
+    for kind in ("wifi", "trash"):
+        entry = payload(data.get(kind))
+        mode = choice(entry.get("mode"), ("standard", "fixed", "off"), f"{kind} billing option")
+        rule = {"mode": mode}
+        if mode == "fixed":
+            currency = choice(entry.get("currency"), CURRENCIES, f"{kind} currency")
+            fee = Decimal(minor_units(entry.get("rate"), currency, f"{kind} monthly fee")) / CURRENCIES[currency]
+            rule.update(rate=as_text(fee), currency=currency)
+        rules[kind] = rule
+    db.execute("""
+        INSERT INTO agreement_fixed_fees(lease,effective_on,fees) VALUES (?,?,?)
+        ON CONFLICT(lease,effective_on) DO UPDATE SET fees=excluded.fees
+    """, (lease_id, on, encode(rules)))
+
+
 def handover(db, lease_id, kind, purpose):
     return one(db, """
         SELECT r.* FROM readings r JOIN meters m ON r.meter=m.id
@@ -419,6 +464,11 @@ def draft_breakdown(db, invoice):
     if not rate_sheet:
         issues.append(f"No utility prices take effect on or before {start}.")
     rates = json.loads(rate_sheet["rates"]) if rate_sheet else {}
+    for kind, rule in fixed_fee_rules(db, invoice["lease"], start.isoformat()).items():
+        if rule["mode"] == "off":
+            rates.pop(kind, None)
+        elif rule["mode"] == "fixed":
+            rates[kind] = rule
     if front["due_days"] is None:
         issues.append("Set the payment due days in Settings.")
     prev = one(db, """

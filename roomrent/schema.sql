@@ -73,6 +73,12 @@ CREATE TABLE IF NOT EXISTS rate_sheets (
     effective_on TEXT PRIMARY KEY,
     rates TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS agreement_fixed_fees (
+    lease INTEGER NOT NULL REFERENCES leases,
+    effective_on TEXT NOT NULL,
+    fees TEXT NOT NULL,
+    PRIMARY KEY (lease, effective_on)
+);
 CREATE TABLE IF NOT EXISTS configuration (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     business_name TEXT NOT NULL DEFAULT 'ផ្ទះជួល',

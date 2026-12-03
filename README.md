@@ -47,7 +47,13 @@ Fill in **Rent paid at move-in** only when money has been received. The app appl
 
 Owners can add tasks for cleaning, repairs, meter readings, inspections, or key handover. Assign a staff name and due date as needed. Turn on the handover task during move-in to add it automatically. Staff sign in with the existing **Meter staff** account and mark tasks done in **Tasks**.
 
-### Telegram notifications
+## Old meter readings and tenant service fees
+
+- In **Excel records → Import meter history**, download the meter history template. Enter one row per room and reading date in **Meter Readings**. Enter the full water meter number in m³ and the full electricity meter number in kWh. For example, two water readings of 20 and 26 give a usage of 6 m³. Use the dates when the readings were taken, especially the dates on which billing periods start and end. Preview the readings, fix conflicting entries, then select **Import meter readings**.
+- Open a room’s rental agreement, then **Services & fees**. Set each of Wi-Fi and trash to **Use property price**, **Custom monthly amount**, or **Exclude from bill**. The chosen rates apply to periods starting on or after the effective date. Use **Settings → Utility and fixed fees** to change the property prices for agreements that use them.
+- To print Room 001, open **Bills**, search for `001`, and choose the period. Review and issue a draft to make **Print Khmer bill** available. The two-copy A4 bill lists rent, water, electricity, and the fixed services selected for that agreement.
+
+## Telegram notifications
 
 1. Create a bot with [BotFather](https://t.me/BotFather), add it to your staff Telegram group, and send a command such as `/start@YourBotName` in that group. Set its private token as `ROOMRENT_TELEGRAM_TOKEN` in `.env`.
 2. Recreate the container with `docker compose --env-file .env up -d --build`. Run `docker compose exec app python -m roomrent.tasks` to list group IDs seen by the bot.
