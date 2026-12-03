@@ -14,7 +14,7 @@ The Docker volume named `records` keeps the SQLite database and photos across re
 
 ### With Python
 
-Use Python 3.12, Tesseract with `eng` and `khm` language data, and the Noto Sans Khmer font. On macOS, Homebrew provides Tesseract and its language data through `tesseract` and `tesseract-lang`. Set `ROOMRENT_CHROMIUM` to the path of an installed Chromium-compatible browser if you use a system browser for PDF downloads.
+Use Python 3.12 and Tesseract with `eng` and `khm` language data. On macOS, Homebrew provides Tesseract and its language data through `tesseract` and `tesseract-lang`. For invoices, install Khmer OS Siemreap and set `ROOMRENT_SIEMREAP_FONT` to the path of its TTF file to embed the font in the print view. Docker provides the font automatically. Set `ROOMRENT_CHROMIUM` to the path of an installed Chromium-compatible browser if you use a system browser for PDF downloads.
 
 ```sh
 python -m venv .venv
@@ -111,7 +111,7 @@ The room's floor and the meter's physical location are separate fields. For exam
 
 Daily photos give staff a reading history. Billing uses the confirmed readings for the start and end of the billing period. Create at most one active monthly invoice per agreement and billing period, including when the billing job is retried. Save the readings, rates, dates, and amounts used at issuance so the same invoice can be reprinted later. Record the reason for corrections to an issued invoice.
 
-The Khmer A4 invoice (វិក្កយបត្រ) shows the invoice number, room, tenant name and phone, billing period, issue and due dates, five itemized charges, old and new meter readings, usage, signature space, and separate KHR and USD columns. Add the owner's payment QR to the tenant copy in **Settings**. Unit prices are visible in the bill details. Keep deposit movements in the deposit record, with a separate refund receipt.
+The Khmer A4 invoice (វិក្កយបត្រ) uses Khmer OS Siemreap and shows the invoice number, room, tenant name and phone, billing period, issue and due dates, itemized charges, old and new meter readings, usage, signature space, and separate KHR and USD columns. Upload the owner's payment QR under **Settings → Owner payment QR**, then save property settings before issuing the invoice. The QR appears on the tenant copy. Unit prices are visible in the bill details. Keep deposit movements in the deposit record, with a separate refund receipt.
 
 **Fictional billing example.** A ground-floor room uses 100 kWh at 1,000 KHR per kWh and 6 m³ at 2,000 KHR per m³. With fictional Wi-Fi and trash fees of 10,000 KHR and 5,000 KHR, the invoice shows **50 USD + 127,000 KHR**. The property owner still needs to confirm the actual utility rates and fixed fees.
 

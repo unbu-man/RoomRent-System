@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import business as ledger
 from . import media, tasks, workbook
-from .store import FormError, choice, clean, database, initialize, many, one, require, today
+from .store import FormError, choice, clean, database, initialize, many, one, photo_mime_type, require, today
 
 LOGGER = logging.getLogger(__name__)
 STATIC = Path(__file__).parent / "static"
@@ -120,7 +120,7 @@ async def privacy_headers(request, call_next):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Content-Security-Policy"] = (
-        "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; "
+        "default-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; "
         "base-uri 'none'; frame-ancestors 'none'; form-action 'self'; object-src 'none'"
     )
     return response
@@ -410,7 +410,7 @@ def photo(photo_id: int, user=Depends(session)):
         picture = require(one(db, "SELECT kind,jpg FROM photos WHERE id=?", (photo_id,)), "Photo not found.")
     if picture["kind"] != "meter" and user["role"] != "owner":
         raise AccessError("Owner access is required.", 403)
-    return Response(picture["jpg"], media_type="image/jpeg")
+    return Response(picture["jpg"], media_type=photo_mime_type(picture["jpg"]))
 
 
 @app.get("/api/invoices")

@@ -107,7 +107,9 @@ class RentWorkflow(unittest.TestCase):
         html = self.client.get(f"/print/invoice/{invoice}")
         self.assertEqual(html.status_code, 200)
         self.assertEqual(html.text.count('class="bill-copy"'), 2)
-        self.assertEqual(html.text.count("data:image/jpeg;base64,"), 1)
+        self.assertEqual(html.text.count("data:image/png;base64,"), 1)
+        qr = self.read("/api/settings")["payment_qr"]
+        self.assertEqual(self.client.get(f"/api/photos/{qr}").headers["Content-Type"], "image/png")
         for copy in ("ច្បាប់អ្នកជួល", "ច្បាប់ម្ចាស់ផ្ទះ"):
             self.assertEqual(html.text.count(copy), 1, copy)
         for snippet in ("តម្លៃបង់ជារៀល", "តម្លៃបង់ជាដុល្លារ", "01/02/2025", "127,000 រៀល", "012345678"):

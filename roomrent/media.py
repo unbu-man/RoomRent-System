@@ -7,12 +7,13 @@ import subprocess
 import unicodedata
 from datetime import date
 from html import escape
+from pathlib import Path
 
 import zxingcpp
 from PIL import Image, ImageOps
 from playwright.sync_api import Error as BrowserError, sync_playwright
 
-from .store import FormError, money_text, one, photo_bytes, require
+from .store import FormError, money_text, one, photo_bytes, photo_mime_type, require
 
 KHMER_DIGITS = str.maketrans("០១២៣៤៥៦៧៨៩", "0123456789")
 LABELS = {
@@ -74,6 +75,22 @@ def ocr(value, kind):
     return {"suggestions": suggestions[:12], "text": raw[:1500]}
 
 
+def invoice_font():
+    system_font = Path("/usr/share/fonts/truetype/khmeros/KhmerOSsiemreap.ttf")
+    path = Path(os.environ.get("ROOMRENT_SIEMREAP_FONT") or system_font).expanduser()
+    try:
+        font = path.read_bytes()
+    except OSError:
+        return ""
+    if not font.startswith(b"\x00\x01\x00\x00"):
+        return ""
+    encoded = base64.b64encode(font).decode("ascii")
+    return (
+        "@font-face {font-family: 'RoomRent Siemreap'; "
+        f"src: url(data:font/ttf;base64,{encoded}) format('truetype'); font-display: block;}}"
+    )
+
+
 def document(title, body, *, printing_tools=False):
     toolbar = """
 <div class="print-tools">
@@ -84,9 +101,10 @@ def document(title, body, *, printing_tools=False):
     return f"""<!doctype html><html lang="km"><head><meta charset="utf-8"><title>{escape(title)}</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
-@page {{ size: A4; margin: 12mm; }}
+{invoice_font()}
+@page {{ size: A4; margin: 10mm 12mm 12mm; }}
 * {{ box-sizing: border-box }}
-body {{ margin: 0 auto; color: #18202c; font: 11px 'Noto Sans Khmer', 'Khmer Sangam MN', sans-serif; }}
+body {{ margin: 0 auto; color: #171717; font: 12px/1.45 'RoomRent Siemreap', 'Khmer OS Siemreap', 'Noto Serif Khmer', serif; }}
 h1 {{ margin: 0; font-size: 19px }} h2 {{ margin: 2px 0; font-size: 15px }}
 p {{ margin: 4px 0; overflow-wrap: anywhere }}
 .receipt {{ border: 1px solid #303030; padding: 9mm; min-height: 87mm; }}
@@ -94,9 +112,9 @@ p {{ margin: 4px 0; overflow-wrap: anywhere }}
 .bill-copy {{ color: #171717; display: flex; flex-direction: column; min-height: 123mm; margin-inline: .4mm; break-inside: avoid; }}
 .bill-copy + .bill-copy {{ margin-top: 17mm; }}
 .copy-label {{ margin: 0 0 1mm; font-size: 9.5px; }}
-.bill-head {{ display: grid; grid-template-columns: 22mm minmax(0,1fr) 31mm; gap: 2mm; align-items: center;
-             min-height: 25mm; border: 1px solid #222; padding: 2mm; }}
-.bill-head img {{ width: 21mm; height: 21mm; object-fit: contain; justify-self: center; }}
+.bill-head {{ display: grid; grid-template-columns: 26mm minmax(0,1fr) 31mm; gap: 2mm; align-items: center;
+             min-height: 25.5mm; border: 1px solid #222; padding: 1mm 2mm; }}
+.bill-head img {{ width: 25mm; height: 25mm; object-fit: contain; justify-self: start; }}
 .bill-property {{ text-align: center; overflow-wrap: anywhere; }}
 .bill-property h1 {{ font-size: 16px; }}
 .bill-property h2 {{ font-size: 12px; }}
@@ -108,7 +126,7 @@ p {{ margin: 4px 0; overflow-wrap: anywhere }}
 .bill-tenant strong {{ margin-left: auto; white-space: nowrap; }}
 .bill-items {{ width: 100%; border-collapse: collapse; table-layout: fixed; }}
 .bill-items th,.bill-items td {{ border: 1px solid #333; padding: .7mm 1.4mm; text-align: center; overflow-wrap: anywhere; }}
-.bill-items th {{ font-size: 10px; }}
+.bill-items th {{ font-size: 11px; }}
 .bill-items th:first-child,.bill-items td:first-child {{ text-align: left; border-left: 0; }}
 .bill-items th:last-child,.bill-items td:last-child {{ border-right: 0; }}
 .bill-items .bill-amount {{ text-align: right; font-variant-numeric: tabular-nums; }}
@@ -116,14 +134,15 @@ p {{ margin: 4px 0; overflow-wrap: anywhere }}
 .bill-bottom {{ display: flex; flex: 1; flex-direction: column; padding: 1.5mm 2mm; }}
 .bill-date {{ text-align: right; margin: 0; }}
 .bill-bottom .sign {{ min-height: 18mm; margin: 1mm 0 2mm; text-align: center; }}
-.bill-due {{ color: #9a2828; margin: auto 0 0; padding-top: 2mm; }}
+.bill-due {{ color: #9a2828; font-style: italic; margin: auto 0 0; padding-top: 2mm; }}
 .notice {{ margin-top: 1mm; font-size: 9px; }}
 .print-tools {{ display: none; }}
 @media print {{
   .bill-stack.compact {{ zoom: .89; }}
   .bill-stack.compact .bill-copy {{ min-height: 118mm; line-height: 1.32; }}
   .bill-stack.compact .bill-copy + .bill-copy {{ margin-top: 7mm; }}
-  .bill-stack.compact .bill-head {{ grid-template-columns: 22mm minmax(0,1fr) 25mm; }}
+  .bill-stack.compact .bill-head {{ grid-template-columns: 23mm minmax(0,1fr) 25mm; }}
+  .bill-stack.compact .bill-head img {{ width: 22mm; height: 22mm; }}
   .bill-stack.compact .bill-property h1 {{ font-size: 14px; line-height: 1.35; }}
   .bill-stack.compact .bill-property p {{ font-size: 9px; line-height: 1.4; }}
   .bill-stack.compact .bill-items th,.bill-stack.compact .bill-items td {{ padding-block: .5mm; }}
@@ -199,11 +218,14 @@ def invoice_document(db, invoice):
     return two_copy_bill(db, title, invoice, rows, invoice["totals"], issued, due, note=note)
 
 
-def two_copy_bill(db, title, invoice, rows, totals, date_line, footer, *, note="", total_label="សរុប"):
+def two_copy_bill(db, title, invoice, rows, totals, date_line, footer, *, note="", total_label="សរុប", compact=False):
     business = invoice["business"]
     qr = one(db, "SELECT jpg FROM photos WHERE id=? AND kind='payment_qr'", (business["payment_qr"],))
-    qr_html = ('<img alt="QR សម្រាប់បង់ប្រាក់" src="data:image/jpeg;base64,'
-               + base64.b64encode(qr["jpg"]).decode() + '">') if qr else "<span></span>"
+    qr_html = "<span></span>"
+    if qr:
+        image = qr["jpg"]
+        encoded = base64.b64encode(image).decode("ascii")
+        qr_html = f'<img alt="QR សម្រាប់បង់ប្រាក់" src="data:{photo_mime_type(image)};base64,{encoded}">'
     total_cells = "".join(
         f'<td class="bill-amount">{bill_amount(totals[currency], currency)}</td>'
         for currency in ("KHR", "USD")
@@ -222,8 +244,8 @@ def two_copy_bill(db, title, invoice, rows, totals, date_line, footer, *, note="
 <div class="bill-content">
 <div class="bill-tenant"><span>ឈ្មោះអ្នកជួល៖ {escape(invoice['tenant_name'])}</span>
 {tenant_phone}<strong>បន្ទប់លេខ {escape(invoice['room'])}</strong></div>
-<table class="bill-items"><colgroup><col style="width:16%"><col style="width:15%"><col style="width:15%">
-<col style="width:14%"><col style="width:20%"><col style="width:20%"></colgroup>
+<table class="bill-items"><colgroup><col style="width:13.5%"><col style="width:15.5%"><col style="width:15.5%">
+<col style="width:15.5%"><col style="width:20.5%"><col style="width:19.5%"></colgroup>
 <thead><tr><th scope="col">បរិយាយ</th><th scope="col">លេខចាស់</th><th scope="col">លេខថ្មី</th>
 <th scope="col">ចំនួនប្រើ</th><th scope="col">តម្លៃបង់ជារៀល</th><th scope="col">តម្លៃបង់ជាដុល្លារ</th></tr></thead>
 <tbody>{''.join(rows)}</tbody><tfoot><tr><th scope="row" colspan="4">{total_label}</th>{total_cells}</tr></tfoot></table>
@@ -231,7 +253,7 @@ def two_copy_bill(db, title, invoice, rows, totals, date_line, footer, *, note="
 {note}<div class="sign"><span>អ្នកបង់ប្រាក់</span><span>អ្នកទទួលប្រាក់</span></div>
 <p class="bill-due">{footer}</p>
 </div></div></section>""")
-    compact = any(len(value) > limit for value, limit in (
+    compact = compact or any(len(value) > limit for value, limit in (
         (business["business_name"], 60), (business["address"], 150),
         (business["phone"], 26), (invoice["tenant_name"], 70),
         (invoice.get("tenant_phone", ""), 26),
@@ -269,7 +291,8 @@ def move_in_document(db, bill):
     footer = "ថ្លៃទឹក និងថ្លៃភ្លើង គិតនៅវិក្កយបត្រប្រចាំខែ។"
     note = ("<p class='notice'>ថ្លៃបន្ទប់ដែលបានបង់មុននឹងត្រូវកាត់ចេញពីវិក្កយបត្រប្រចាំខែ។</p>"
             if bill["advance"] else "")
-    return two_copy_bill(db, title, bill, rows, totals, start_line, footer, note=note, total_label="សរុបប្រាក់ដែលបានទទួល")
+    return two_copy_bill(db, title, bill, rows, totals, start_line, footer, note=note,
+                         total_label="សរុបប្រាក់ដែលបានទទួល", compact=True)
 
 
 def refund_document(db, refund_id):
@@ -296,6 +319,7 @@ def pdf_bytes(html):
             with playwright.chromium.launch(executable_path=executable) as browser:
                 page = browser.new_page()
                 page.set_content(html, timeout=10000)
+                page.evaluate("document.fonts.ready")
                 return page.pdf(prefer_css_page_size=True, print_background=True)
     except BrowserError as error:
         raise FormError("PDF generation is unavailable. Open the print view to print or save as PDF.") from error

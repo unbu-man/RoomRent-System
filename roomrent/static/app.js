@@ -909,8 +909,10 @@ function openCorrection(id, payment = false) {
 function printDocument(kind, id) {
   const preview = window.open(`/print/${kind}/${id}`, "_blank");
   if (!preview) { message("Allow a new tab for the print preview."); return; }
-  preview.addEventListener("load", () => {
-    if (preview.location.pathname.startsWith(`/print/${kind}/`)) preview.print();
+  preview.addEventListener("load", async () => {
+    if (!preview.location.pathname.startsWith(`/print/${kind}/`)) return;
+    await preview.document.fonts.ready;
+    if (!preview.closed) preview.print();
   }, {once: true});
 }
 function excelView() {
@@ -1088,7 +1090,7 @@ root.addEventListener("submit", async event => {
   if (errorLine) errorLine.textContent = "";
   try {
     if (form.id === "property-settings") {
-      values.photo = values.photo.size ? await pictureUrl(values.photo) : null;
+      values.photo = values.photo.size ? await dataUrl(values.photo) : null;
       values.remove_qr = byName(form, "remove_qr")?.checked === true;
       await put("/api/settings", values);
       await done("Property settings saved.");

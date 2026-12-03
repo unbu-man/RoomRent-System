@@ -180,7 +180,7 @@ def encode(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
-def photo_bytes(value):
+def photo_bytes(value, *, lossless=False):
     if not isinstance(value, str) or len(value) > MAX_PHOTO_BYTES * 4 // 3 + 100:
         raise FormError("Choose a JPEG, PNG, or WebP photo up to 6 MB.")
     header, separator, body = value.partition(",")
@@ -198,7 +198,10 @@ def photo_bytes(value):
             image = ImageOps.exif_transpose(image).convert("RGB")
             image.thumbnail((2200, 2200))
             output = io.BytesIO()
-            image.save(output, format="JPEG", quality=90)
+            if lossless:
+                image.save(output, format="PNG")
+            else:
+                image.save(output, format="JPEG", quality=90)
             return output.getvalue()
     except (UnidentifiedImageError, Image.DecompressionBombError, OSError, binascii.Error) as error:
         raise FormError("This photo could not be read.") from error
@@ -207,4 +210,9 @@ def photo_bytes(value):
 def save_photo(db, value, kind):
     if not value:
         return None
-    return add(db, "INSERT INTO photos(kind, jpg) VALUES (?, ?)", (kind, photo_bytes(value)))
+    return add(db, "INSERT INTO photos(kind, jpg) VALUES (?, ?)",
+               (kind, photo_bytes(value, lossless=kind == "payment_qr")))
+
+
+def photo_mime_type(data):
+    return "image/png" if data.startswith(b"\x89PNG\r\n\x1a\n") else "image/jpeg"

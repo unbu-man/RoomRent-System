@@ -7,7 +7,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends \
-        chromium fonts-noto-core tesseract-ocr tesseract-ocr-eng tesseract-ocr-khm tzdata \
+        chromium fonts-khmeros fonts-noto-core tesseract-ocr tesseract-ocr-eng tesseract-ocr-khm tzdata \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --create-home roomrent \
     && install -m 0700 -o roomrent -g roomrent -d /var/lib/roomrent
