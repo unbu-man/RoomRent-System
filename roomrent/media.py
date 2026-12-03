@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import unicodedata
+from datetime import date
 from html import escape
 
 import zxingcpp
@@ -73,74 +74,157 @@ def ocr(value, kind):
     return {"suggestions": suggestions[:12], "text": raw[:1500]}
 
 
-def document(title, body):
+def document(title, body, *, printing_tools=False):
+    toolbar = """
+<div class="print-tools">
+  <button type="button" id="print-page">បោះពុម្ព</button>
+  <a href="?pdf=true">ទាញយក PDF</a>
+</div>
+<script src="/print.js" defer></script>""" if printing_tools else ""
     return f"""<!doctype html><html lang="km"><head><meta charset="utf-8"><title>{escape(title)}</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
 @page {{ size: A4; margin: 12mm; }}
 * {{ box-sizing: border-box }}
 body {{ margin: 0 auto; color: #18202c; font: 11px 'Noto Sans Khmer', 'Khmer Sangam MN', sans-serif; }}
-.copy {{ border: 1px solid #48515f; padding: 9mm; height: 132mm; margin-inline: 1px; overflow: hidden; }}
-.copy + .copy {{ margin-top: 6mm; }}
-.header {{ display: flex; align-items: center; border-bottom: 1px solid #526071; gap: 12px; padding-bottom: 8px; margin-bottom: 9px; }}
-.header > div {{ flex: 1; }}
-.header img {{ width: 74px; height: 74px; object-fit: contain }}
 h1 {{ margin: 0; font-size: 19px }} h2 {{ margin: 2px 0; font-size: 15px }}
 p {{ margin: 4px 0; overflow-wrap: anywhere }}
-.meta {{ display: grid; grid-template-columns: 1fr 1fr; gap: 2px 16px; padding-bottom: 7px; }}
-table {{ width: 100%; border-collapse: collapse; table-layout: fixed }}
-th, td {{ border: 1px solid #83909e; padding: 5px 4px; text-align: center; overflow-wrap: anywhere }}
-th {{ font-weight: bold; background: #edf2f6 }} td:first-child, th:first-child {{ text-align: left; width: 22% }}
-.totals {{ font-weight: 700 }} .sign {{ display: flex; justify-content: space-around; margin-top: 17px }}
-.receipt {{ height: auto; min-height: 87mm }} .notice {{ margin-top: 6px; font-size: 9px }}
-@media screen {{ body {{ max-width: 190mm; padding: 6mm; background: white }} }}
-</style></head><body>{body}</body></html>"""
+.receipt {{ border: 1px solid #303030; padding: 9mm; min-height: 87mm; }}
+.sign {{ display: flex; justify-content: space-around; margin-top: 17px }}
+.bill-copy {{ color: #171717; display: flex; flex-direction: column; min-height: 123mm; margin-inline: .4mm; break-inside: avoid; }}
+.bill-copy + .bill-copy {{ margin-top: 17mm; }}
+.copy-label {{ margin: 0 0 1mm; font-size: 9.5px; }}
+.bill-head {{ display: grid; grid-template-columns: 22mm minmax(0,1fr) 31mm; gap: 2mm; align-items: center;
+             min-height: 25mm; border: 1px solid #222; padding: 2mm; }}
+.bill-head img {{ width: 21mm; height: 21mm; object-fit: contain; justify-self: center; }}
+.bill-property {{ text-align: center; overflow-wrap: anywhere; }}
+.bill-property h1 {{ font-size: 16px; }}
+.bill-property h2 {{ font-size: 12px; }}
+.bill-property p {{ font-size: 10px; line-height: 1.5; }}
+.bill-contact {{ align-self: start; text-align: right; overflow-wrap: anywhere; }}
+.bill-content {{ display: flex; flex: 1; flex-direction: column; margin-top: 3mm; border: 1px solid #222; }}
+.bill-tenant {{ display: flex; gap: 2mm 5mm; flex-wrap: wrap; align-items: baseline; padding: 1mm 2mm; }}
+.bill-tenant span {{ overflow-wrap: anywhere; }}
+.bill-tenant strong {{ margin-left: auto; white-space: nowrap; }}
+.bill-items {{ width: 100%; border-collapse: collapse; table-layout: fixed; }}
+.bill-items th,.bill-items td {{ border: 1px solid #333; padding: .7mm 1.4mm; text-align: center; overflow-wrap: anywhere; }}
+.bill-items th {{ font-size: 10px; }}
+.bill-items th:first-child,.bill-items td:first-child {{ text-align: left; border-left: 0; }}
+.bill-items th:last-child,.bill-items td:last-child {{ border-right: 0; }}
+.bill-items .bill-amount {{ text-align: right; font-variant-numeric: tabular-nums; }}
+.bill-items tfoot {{ font-weight: 700; }}
+.bill-bottom {{ display: flex; flex: 1; flex-direction: column; padding: 1.5mm 2mm; }}
+.bill-date {{ text-align: right; margin: 0; }}
+.bill-bottom .sign {{ min-height: 18mm; margin: 1mm 0 2mm; text-align: center; }}
+.bill-due {{ color: #9a2828; margin: auto 0 0; padding-top: 2mm; }}
+.notice {{ margin-top: 1mm; font-size: 9px; }}
+.print-tools {{ display: none; }}
+@media print {{
+  .bill-stack.compact {{ zoom: .92; }}
+  .bill-stack.compact .bill-copy {{ min-height: 118mm; line-height: 1.32; }}
+  .bill-stack.compact .bill-copy + .bill-copy {{ margin-top: 7mm; }}
+  .bill-stack.compact .bill-head {{ grid-template-columns: 22mm minmax(0,1fr) 25mm; }}
+  .bill-stack.compact .bill-property h1 {{ font-size: 14px; line-height: 1.35; }}
+  .bill-stack.compact .bill-property p {{ font-size: 9px; line-height: 1.4; }}
+  .bill-stack.compact .bill-items th,.bill-stack.compact .bill-items td {{ padding-block: .5mm; }}
+  .bill-stack.compact .bill-bottom .sign {{ min-height: 10mm; }}
+}}
+@media screen {{
+  body {{ max-width: 198mm; padding: 5mm; background: white }}
+  .print-tools {{ display: flex; gap: 8px; margin-bottom: 16px; justify-content: flex-end; }}
+  .print-tools a,.print-tools button {{ padding: 7px 12px; background: #19493a; color: white; border: 0;
+                                        border-radius: 6px; font: inherit; text-decoration: none; cursor: pointer; }}
+}}
+@media screen and (max-width: 540px) {{
+  body {{ padding: 8px; }}
+  .bill-head {{ grid-template-columns: 15mm minmax(0,1fr) 20mm; }}
+  .bill-head img {{ width: 15mm; height: 15mm; }}
+  .bill-items th,.bill-items td {{ padding-inline: .5mm; font-size: 9px; }}
+}}
+</style></head><body>{toolbar}{body}</body></html>"""
+
+
+def bill_date(value):
+    return date.fromisoformat(value).strftime("%d/%m/%Y")
+
+
+def bill_amount(value, currency):
+    if currency == "KHR":
+        return f"{value:,} រៀល"
+    return f"{money_text(value, currency).removeprefix('$')} USD"
 
 
 def invoice_document(db, invoice):
-    title = f"វិក្កយបត្រ RR-{invoice['id']:05}"
+    title = f"វិក្កយបត្រលេខ៖ RR-{invoice['id']:05}"
     business = invoice["business"]
     qr = one(db, "SELECT jpg FROM photos WHERE id=? AND kind='payment_qr'", (business["payment_qr"],))
-    qr_html = '<img alt="QR" src="data:image/jpeg;base64,' + base64.b64encode(qr["jpg"]).decode() + '">' if qr else ""
-    rows = ""
+    qr_html = ('<img alt="QR សម្រាប់បង់ប្រាក់" src="data:image/jpeg;base64,'
+               + base64.b64encode(qr["jpg"]).decode() + '">') if qr else "<span></span>"
+    rows = []
     replacement = False
     prorated = False
-    for line in invoice["lines"]:
-        rate = f"{line['rate']} {line['currency']}"
-        old, new = line.get("opening", ""), line.get("closing", "")
-        unit = " kWh" if line["kind"] == "electricity" else " m³"
-        usage = f"{line['usage']}{unit}" if "usage" in line else ""
+    lines = {line["kind"]: line for line in invoice["lines"]}
+    for kind in ("rent", "water", "electricity", "wifi", "trash"):
+        line = lines.get(kind)
+        if not line:
+            continue
+        opening, closing = line.get("opening", ""), line.get("closing", "")
+        usage = ""
+        if kind == "rent":
+            opening, closing = bill_date(invoice["period_start"]), bill_date(invoice["period_end"])
+            usage = "១ ខែ"
+        elif kind in ("water", "electricity"):
+            unit = "kWh" if kind == "electricity" else "m³"
+            usage = f"{line['usage']} {unit}"
+            replacement |= line.get("opening_meter") != line.get("closing_meter")
         if line.get("prorated"):
             prorated = True
             usage = f"{line['days']}/{line['nominal_days']} ថ្ងៃ"
-        if line.get("opening_meter") != line.get("closing_meter"):
-            replacement = True
-        shown = [money_text(line["amount"], currency) if currency == line["currency"] else ""
-                 for currency in ("USD", "KHR")]
-        values = (LABELS[line["kind"]], old, new, usage, rate, *shown)
-        rows += "<tr>" + "".join(f"<td>{escape(value)}</td>" for value in values) + "</tr>"
-    totals = invoice["totals"]
-    rows += f"""<tr class="totals"><td colspan="5">សរុប</td><td>{money_text(totals['USD'], 'USD')}</td>
-<td>{money_text(totals['KHR'], 'KHR')}</td></tr>"""
+        cells = "".join(f"<td>{escape(value)}</td>" for value in (LABELS[kind], opening, closing, usage))
+        amounts = "".join(
+            f'<td class="bill-amount">{bill_amount(line["amount"], currency) if currency == line["currency"] else ""}</td>'
+            for currency in ("KHR", "USD")
+        )
+        rows.append(f"<tr>{cells}{amounts}</tr>")
+    totals = "".join(
+        f'<td class="bill-amount">{bill_amount(invoice["totals"][currency], currency)}</td>'
+        for currency in ("KHR", "USD")
+    )
     note = ""
     if replacement:
         note += "<p class='notice'>បានប្ដូរកុងទ័រក្នុងអំឡុងពេលនេះ។ ការប្រើប្រាស់សរុបគិតពីកុងទ័រទាំងពីរ។</p>"
     if prorated:
         note += "<p class='notice'>ថ្លៃសេវាប្រចាំខែត្រូវបានគិតតាមចំនួនថ្ងៃ។</p>"
-    body = ""
-    contact = [escape(business[key]) for key in ("address", "phone") if business[key]]
-    for copy, image in (("ច្បាប់អ្នកជួល", qr_html), ("ច្បាប់ម្ចាស់ផ្ទះ", "")):
-        subtitle = " · ".join([*contact, copy])
-        body += f"""<section class="copy"><header class="header"><div>
-<h1>{escape(business['business_name'])}</h1><h2>{title}</h2>
-<p>{subtitle}</p>
-</div>{image}</header>
-<div class="meta">
-<div>អ្នកជួល {escape(invoice['tenant_name'])}</div><div>បន្ទប់ {escape(invoice['room'])}</div>
-<div>រយៈពេល {invoice['period_start']} → {invoice['period_end']}</div>
-<div>ថ្ងៃចេញ {invoice['issued_on']} · ថ្ងៃកំណត់បង់ {invoice['due_on']}</div></div>
-<table><thead><tr><th>បរិយាយ</th><th>លេខចាស់</th><th>លេខថ្មី</th><th>ចំនួនប្រើ</th><th>តម្លៃឯកតា</th><th>ដុល្លារ</th><th>រៀល</th></tr></thead>
-<tbody>{rows}</tbody></table>{note}<div class="sign"><span>អ្នកបង់ប្រាក់ __________________</span><span>អ្នកទទួលប្រាក់ __________________</span></div></section>"""
-    return document(title, body)
+    body = []
+    phone = f"ទូរស័ព្ទ៖ {escape(business['phone'])}" if business["phone"] else ""
+    tenant_phone = (f"<span>ទូរស័ព្ទ៖ {escape(invoice['tenant_phone'])}</span>"
+                    if invoice.get("tenant_phone") else "")
+    for copy, image in (("ច្បាប់អ្នកជួល", qr_html), ("ច្បាប់ម្ចាស់ផ្ទះ", "<span></span>")):
+        body.append(f"""<section class="bill-copy">
+<p class="copy-label">{copy}</p>
+<header class="bill-head">{image}<div class="bill-property">
+<h1>{escape(business['business_name'])}</h1>
+<p>{escape(business['address'])}</p><h2>{title}</h2>
+</div><span class="bill-contact">{phone}</span></header>
+<div class="bill-content">
+<div class="bill-tenant"><span>ឈ្មោះអ្នកជួល៖ {escape(invoice['tenant_name'])}</span>
+{tenant_phone}<strong>បន្ទប់លេខ {escape(invoice['room'])}</strong></div>
+<table class="bill-items"><colgroup><col style="width:16%"><col style="width:15%"><col style="width:15%">
+<col style="width:14%"><col style="width:20%"><col style="width:20%"></colgroup>
+<thead><tr><th scope="col">បរិយាយ</th><th scope="col">លេខចាស់</th><th scope="col">លេខថ្មី</th>
+<th scope="col">ចំនួនប្រើ</th><th scope="col">តម្លៃបង់ជារៀល</th><th scope="col">តម្លៃបង់ជាដុល្លារ</th></tr></thead>
+<tbody>{''.join(rows)}</tbody><tfoot><tr><th scope="row" colspan="4">សរុប</th>{totals}</tr></tfoot></table>
+<div class="bill-bottom"><p class="bill-date">ថ្ងៃចេញវិក្កយបត្រ៖ {bill_date(invoice['issued_on'])}</p>
+{note}<div class="sign"><span>អ្នកបង់ប្រាក់</span><span>អ្នកទទួលប្រាក់</span></div>
+<p class="bill-due">សូមបង់ប្រាក់យ៉ាងយូរត្រឹមថ្ងៃទី {bill_date(invoice['due_on'])}។</p>
+</div></div></section>""")
+    compact = any(len(value) > limit for value, limit in (
+        (business["business_name"], 60), (business["address"], 150),
+        (business["phone"], 26), (invoice["tenant_name"], 70),
+        (invoice.get("tenant_phone", ""), 26),
+    ))
+    stack = "bill-stack compact" if compact else "bill-stack"
+    return document(title, f'<main class="{stack}">{"".join(body)}</main>', printing_tools=True)
 
 
 def refund_document(db, refund_id):

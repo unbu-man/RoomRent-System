@@ -63,7 +63,10 @@ class RentWorkflow(unittest.TestCase):
 
     def setup_property(self):
         self.write("/api/floors", {"ground": [f"{i:03}" for i in range(1, 12)]}, "PUT")
-        self.write("/api/settings", {"business_name": "ផ្ទះជួល សាកល្បង", "due_days": 5, "proration": "daily"}, "PUT")
+        self.write("/api/settings", {
+            "business_name": "ផ្ទះជួល សាកល្បង", "due_days": 5, "proration": "daily",
+            "photo": data_url(media.sticker(99), "image/png"),
+        }, "PUT")
         rates = dict(zip(business.CHARGES, ("1000", "2000", "10000", "5000")))
         self.write("/api/rates", {"effective_on": "2025-01-01", **{
             key: {"rate": amount, "currency": "KHR"} for key, amount in rates.items()
@@ -103,7 +106,13 @@ class RentWorkflow(unittest.TestCase):
         self.assertEqual(self.read(f"/api/invoices/{invoice}")["balance"], {"USD": 2500, "KHR": 127000})
         html = self.client.get(f"/print/invoice/{invoice}")
         self.assertEqual(html.status_code, 200)
-        self.assertEqual(html.text.count('class="copy"'), 2)
+        self.assertEqual(html.text.count('class="bill-copy"'), 2)
+        self.assertEqual(html.text.count("data:image/jpeg;base64,"), 1)
+        for copy in ("ច្បាប់អ្នកជួល", "ច្បាប់ម្ចាស់ផ្ទះ"):
+            self.assertEqual(html.text.count(copy), 1, copy)
+        for snippet in ("តម្លៃបង់ជារៀល", "តម្លៃបង់ជាដុល្លារ", "01/02/2025", "127,000 រៀល", "012345678"):
+            self.assertEqual(html.text.count(snippet), 2, snippet)
+        self.assertEqual(html.text.count("50.00 USD"), 4)
         self.assertIn("វិក្កយបត្រ", html.text)
         self.move(old, "move-out", "2025-02-10", "235", "28.3")
         final = next(row["id"] for row in self.read(f"/api/agreements/{old}")["invoices"]

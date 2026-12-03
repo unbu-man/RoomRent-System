@@ -325,7 +325,7 @@ def daily_boundary(db, room, kind, day):
 def invoice_by_id(db, invoice_id):
     return require(one(db, """
         SELECT i.*, l.room, l.rent, l.rent_currency, l.start_on, l.billing_start_on, l.end_on, l.billing_day,
-               t.name AS tenant_name
+               t.name AS tenant_name, t.phone AS tenant_phone
         FROM invoices i JOIN leases l ON i.lease=l.id JOIN tenants t ON l.tenant=t.id
         WHERE i.id=?
     """, (invoice_id,)), "Invoice not found.")
@@ -411,7 +411,8 @@ def draft_breakdown(db, invoice):
         "lines": sorted(lines, key=lambda line: order.index(line["kind"])),
         "totals": sums, "issues": issues, "final": final,
         "business": {key: front[key] for key in ("business_name", "address", "phone", "payment_qr")},
-        "tenant_name": invoice["tenant_name"], "room": invoice["room"],
+        "tenant_name": invoice["tenant_name"], "tenant_phone": invoice["tenant_phone"],
+        "room": invoice["room"],
     }
 
 
@@ -438,6 +439,8 @@ def invoice_detail(db, invoice):
     if detail:
         payments, due = payment_summary(db, invoice["id"], detail["totals"])
         answer.update(detail, payments=payments, balance=due)
+        if invoice["status"] != "draft":
+            answer["tenant_phone"] = detail.get("tenant_phone", "")
     return answer
 
 

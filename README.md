@@ -25,7 +25,7 @@ export ROOMRENT_OWNER_PASSWORD='replace-with-your-own-password'
 python -m uvicorn roomrent.app:app --host 127.0.0.1 --port 8000
 ```
 
-The default database is `data/roomrent.sqlite3`. For staff access from phones, run the app behind an HTTPS reverse proxy and set `ROOMRENT_SECURE_COOKIE=1` in that deployment. Keep the app running to generate drafts automatically. The Billing screen can also catch up on any due drafts.
+The default database is `data/roomrent.sqlite3`. For staff access from phones, run the app behind an HTTPS reverse proxy and set `ROOMRENT_SECURE_COOKIE=1` in that deployment. Keep the app running to generate drafts automatically. The **Bills** screen can also catch up on any due drafts.
 
 ## First billing cycle
 
@@ -33,8 +33,8 @@ The default database is `data/roomrent.sqlite3`. For staff access from phones, r
 2. In **Settings**, enter the property information, payment due days, partial-month rule, electricity and water unit rates, Wi-Fi and trash fees, and the optional owner payment QR. Rates use the schedule in effect at the opening of a billing period. Bills use Cambodia dates, and a billing day beyond the end of a short month uses that month's last day.
 3. In **Tenants**, add a test tenant or go to **Excel records** to download the import template. Keep room, phone, ID, and bank account cells as text when copying from your existing workbook. For current tenants whose historical move-in readings are unavailable, use the optional `billing_start_on` column and the readings from that date. Preview and resolve any conflicting room assignments before importing.
 4. In **Rooms**, book a room and complete move-in with both opening readings. The default ground-floor rent is 50 USD. Enter the confirmed rent when moving someone into an upper-floor room.
-5. In **Meter readings**, open each meter to set its physical location and download its QR sticker. Photograph the sticker to select the room and meter, then photograph the display and confirm the extracted digits. This also works with manual entry.
-6. In **Billing**, review the draft after recording both cutoff readings. Issue the invoice to print or download two Khmer copies on one A4 page. Record payments in the currency received.
+5. In **Meters**, open a meter to set its physical location and download its QR sticker. From **Home → Record reading**, choose the room and meter. Enter the number or open **Scan QR or meter photo** to use the camera. Choose **Save & add another** to continue to the other meter when it still needs a reading.
+6. In **Bills**, review and issue the draft after recording both cutoff readings. Use **Print Khmer bill** on the list for two copies on one A4 page. Open **Details** to download the PDF, check unit prices, or record payments in the currency received.
 7. At move-out, record both closing readings and issue the final invoice. Settle the refundable booking deposit and download the Khmer refund receipt. Use the **Rooms** page to book the room for the next tenant.
 
 The app supports manual cash and confirmed bank-transfer records. The payment QR is for display, and refunds are marked in the app after staff return the money. Review OCR suggestions against the original ID or meter display before saving. Test with the actual meter and ID formats during the property pilot.
@@ -90,7 +90,7 @@ The room's floor and the meter's physical location are separate fields. For exam
 
 Daily photos give staff a reading history. Billing uses the confirmed readings for the start and end of the billing period. Create at most one active monthly invoice per agreement and billing period, including when the billing job is retried. Save the readings, rates, dates, and amounts used at issuance so the same invoice can be reprinted later. Record the reason for corrections to an issued invoice.
 
-The Khmer A4 invoice (វិក្កយបត្រ) shows the invoice number, room, tenant name, billing period, issue and due dates, five itemized charges, utility readings and unit prices, signature space, and separate USD and KHR totals. Add the owner's payment QR to the tenant copy when configured. Keep deposit movements in the deposit record, with a separate refund receipt.
+The Khmer A4 invoice (វិក្កយបត្រ) shows the invoice number, room, tenant name and phone, billing period, issue and due dates, five itemized charges, old and new meter readings, usage, signature space, and separate KHR and USD columns. Add the owner's payment QR to the tenant copy in **Settings**. Unit prices are visible in the bill details. Keep deposit movements in the deposit record, with a separate refund receipt.
 
 **Fictional billing example.** A ground-floor room uses 100 kWh at 1,000 KHR per kWh and 6 m³ at 2,000 KHR per m³. With fictional Wi-Fi and trash fees of 10,000 KHR and 5,000 KHR, the invoice shows **50 USD + 127,000 KHR**. The property owner still needs to confirm the actual utility rates and fixed fees.
 
