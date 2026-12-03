@@ -31,7 +31,7 @@ def read_meter_qr(value):
 
 def sticker(meter_id):
     barcode = zxingcpp.create_barcode(f"RR-METER:{meter_id}", zxingcpp.BarcodeFormat.QRCode)
-    image = Image.fromarray(zxingcpp.write_barcode_to_image(barcode, size_hint=240))
+    image = Image.fromarray(barcode.to_image(scale=8))
     output = io.BytesIO()
     image.save(output, format="PNG")
     return output.getvalue()
