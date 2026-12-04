@@ -5,7 +5,7 @@ import re
 import shutil
 import subprocess
 import unicodedata
-from datetime import date
+from datetime import date, timedelta
 from html import escape
 from pathlib import Path
 
@@ -32,7 +32,11 @@ def read_meter_qr(value):
 
 
 def sticker(meter_id):
-    barcode = zxingcpp.create_barcode(f"RR-METER:{meter_id}", zxingcpp.BarcodeFormat.QRCode)
+    return qr_png(f"RR-METER:{meter_id}")
+
+
+def qr_png(text):
+    barcode = zxingcpp.create_barcode(text, zxingcpp.BarcodeFormat.QRCode)
     image = Image.fromarray(barcode.to_image(scale=8))
     output = io.BytesIO()
     image.save(output, format="PNG")
@@ -209,7 +213,8 @@ def bill_amount(value, currency):
 def invoice_document(db, invoice):
     template = invoice.get("template", {})
     heading = template.get("monthly_title", "វិក្កយបត្រលេខ")
-    title = f"{heading}៖ RR-{invoice['id']:05}"
+    reference = "TEST PRINT · DO NOT PAY" if invoice.get("test_print") else f"RR-{invoice['id']:05}"
+    title = f"{heading}៖ {reference}"
     rows = []
     replacement = False
     prorated = False
@@ -257,15 +262,41 @@ def invoice_document(db, invoice):
     return two_copy_bill(db, title, invoice, rows, invoice["totals"], issued, due, note=note, monthly=True)
 
 
+def test_invoice_document(db, day, template):
+    business = one(db, "SELECT business_name,address,phone,payment_qr_label,due_days FROM configuration WHERE id=1")
+    if not business["payment_qr_label"]:
+        business["payment_qr_label"] = "QR សាកល្បង"
+    lines = [
+        {"kind": "rent", "amount": 5000, "currency": "USD"},
+        {"kind": "water", "amount": 10000, "currency": "KHR", "opening": "20", "closing": "25", "usage": "5"},
+        {"kind": "electricity", "amount": 80000, "currency": "KHR", "opening": "100", "closing": "140", "usage": "40"},
+        {"kind": "wifi", "amount": 10000, "currency": "KHR"},
+        {"kind": "trash", "amount": 5000, "currency": "KHR"},
+    ]
+    return invoice_document(db, {
+        "test_print": True, "template": template, "business": business, "room": "001",
+        "tenant_name": "អ្នកជួលគំរូ", "tenant_gender": "—", "period_start": (day - timedelta(days=30)).isoformat(),
+        "period_end": day.isoformat(), "issued_on": day.isoformat(),
+        "due_on": (day + timedelta(days=business["due_days"] if business["due_days"] is not None else 5)).isoformat(),
+        "lines": lines, "totals": {currency: sum(line["amount"] for line in lines if line["currency"] == currency)
+                                   for currency in ("KHR", "USD")},
+    })
+
+
 def two_copy_bill(db, title, invoice, rows, totals, date_line, footer, *, note="", total_label="សរុប", compact=False,
                   monthly=False):
     business = invoice["business"]
-    qr = one(db, "SELECT jpg FROM photos WHERE id=? AND kind='payment_qr'", (business["payment_qr"],))
+    if invoice.get("test_print"):
+        image = qr_png("RoomRent test print - no payment")
+        qr_label_alt = "QR សាកល្បង"
+    else:
+        qr = one(db, "SELECT jpg FROM photos WHERE id=? AND kind='payment_qr'", (business["payment_qr"],))
+        image = qr["jpg"] if qr else None
+        qr_label_alt = "QR សម្រាប់បង់ប្រាក់"
     qr_html = "<span></span>"
-    if qr:
-        image = qr["jpg"]
+    if image:
         encoded = base64.b64encode(image).decode("ascii")
-        qr_html = f'<img alt="QR សម្រាប់បង់ប្រាក់" src="data:{photo_mime_type(image)};base64,{encoded}">'
+        qr_html = f'<img alt="{qr_label_alt}" src="data:{photo_mime_type(image)};base64,{encoded}">'
     total_cells = "".join(
         f'<td class="bill-amount">{bill_amount(totals[currency], currency)}</td>'
         for currency in ("KHR", "USD")
@@ -282,14 +313,14 @@ def two_copy_bill(db, title, invoice, rows, totals, date_line, footer, *, note="
         gender = escape(invoice.get("tenant_gender", ""))
         tenant_details = f"<span>ភេទ៖ {gender}</span>{tenant_details}"
         total_heading = f'<th scope="row">{total_label}</th><td></td><td></td><td></td>'
-    qr_label = business.get("payment_qr_label", "") if monthly and qr else ""
+    qr_label = business.get("payment_qr_label", "") if monthly and image else ""
     account_label = f'<p class="copy-label payment-account">{escape(qr_label)}</p>' if qr_label else ""
     for renter, copy in ((True, "ច្បាប់អ្នកជួល"), (False, "ច្បាប់ម្ចាស់ផ្ទះ")):
-        image = qr_html if renter or monthly else "<span></span>"
+        qr_markup = qr_html if renter or monthly else "<span></span>"
         label = account_label or f'<p class="copy-label">{copy}</p>'
         body.append(f"""<section class="bill-copy" aria-label="{copy}">
 {label}
-<header class="bill-head">{image}<div class="bill-property">
+<header class="bill-head">{qr_markup}<div class="bill-property">
 <h1>{escape(business['business_name'])}</h1>
 <p>{escape(business['address'])}</p><h2>{escape(title)}</h2>
 </div><span class="bill-contact">{phone}</span></header>

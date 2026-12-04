@@ -558,6 +558,13 @@ def printed(html, filename, download):
     return HTMLResponse(html)
 
 
+@app.get("/print/test-invoice")
+def print_test_invoice(pdf: bool = False, user=Depends(owner)):
+    with database() as db:
+        html = media.test_invoice_document(db, today(), ledger.invoice_template(db))
+    return printed(html, "roomrent-test-invoice", pdf)
+
+
 @app.get("/print/invoice/{invoice_id}")
 def print_invoice(invoice_id: int, pdf: bool = False, user=Depends(owner)):
     with database() as db:

@@ -3,7 +3,8 @@
 const root = document.querySelector("#root");
 const modal = document.querySelector("#dialog");
 const toast = document.querySelector("#toast");
-const state = {session: null, overview: null, page: "", floor: "", meterFloor: "", excel: null, meterImport: null, billSearch: "", billFilter: ""};
+const state = {session: null, overview: null, page: "", floor: "", meterFloor: "", excel: null, meterImport: null,
+  billSearch: "", billFilter: "", billFrom: "", billTo: ""};
 const icons = {
   house: '<path d="M3 10 12 3l9 7v10H3z"/><path d="M9 20v-7h6v7"/>',
   grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
@@ -279,32 +280,59 @@ function billingView(invoices) {
   const filter = [
     ["", "All invoices"], ["move-in-document", "Move-in invoices"], ["draft", "Drafts"], ["unpaid", "Unpaid"], ["paid", "Paid"],
   ];
-  return head("Bills", "", action("Edit invoice template", "invoice-template", {icon: "gear"}) +
-    action("Generate due drafts", "generate", {icon: "plus"})) +
+  const timeline = new Map();
+  for (const item of invoices) {
+    const status = invoiceStatus(item);
+    const filterStatus = ["issued", "partial", "overdue"].includes(status) ? "unpaid" : status;
+    const name = invoiceReference(item);
+    const day = item.issued_on || item.start_on || item.period_end;
+    const dateLabel = item.issued_on ? "Issued" : item.type === "move_in" ? "Move-in" : "Billing cutoff";
+    const month = day.slice(0, 7);
+    if (!timeline.has(month)) timeline.set(month, []);
+    timeline.get(month).push(`<article class="bill-row" data-bill-status="${filterStatus}" data-bill-date="${esc(day)}"
+      data-bill-search="${esc(`${item.room} ${item.tenant_name} ${name} ${day}`.toLowerCase())}">
+      <div><strong>${tx("Room {room}", {room: item.room})} · ${esc(item.tenant_name)}</strong>
+      <small>${esc(name)} · ${item.type === "move_in" ? tx("Move-in invoice") : `${esc(item.period_start)} → ${esc(item.period_end)}`}</small>
+      <small>${tx(dateLabel)} · <time datetime="${esc(day)}">${esc(day)}</time></small></div>
+      <div class="bill-state">${chip(status)}${filterStatus === "unpaid" ? `<small>${tx("Amount due")} ${twoMoney(item.balance)}</small>` : ""}</div>
+      <div class="actions">${invoiceButtons(item)}</div></article>`);
+  }
+  const monthLabel = new Intl.DateTimeFormat(uiLanguage === "km" ? "km-KH" : "en-GB", {
+    month: "long", year: "numeric", timeZone: "UTC",
+  });
+  return head("Bills", "", `<a class="btn" href="/print/test-invoice" target="_blank" rel="noopener">${icon("print")}${tx("Test print")}</a>` +
+    action("Edit invoice template", "invoice-template", {icon: "gear"}) + action("Generate due drafts", "generate", {icon: "plus"})) +
     `<section class="panel"><div class="filters bill-filters">
-      <input type="search" placeholder="${tx("Find room, tenant or bill")}" aria-label="${tx("Find room, tenant or bill")}" id="bill-search" value="${esc(state.billSearch)}">
+      <input type="search" placeholder="${tx("Find room, tenant, invoice or date")}" aria-label="${tx("Find room, tenant, invoice or date")}" id="bill-search" value="${esc(state.billSearch)}">
       <select aria-label="${tx("Bill status")}" id="bill-filter">${options(filter, state.billFilter)}</select>
-    </div><div class="bill-list" id="bill-list">${invoices.map(item => {
-      const status = invoiceStatus(item);
-      const filterStatus = ["issued", "partial", "overdue"].includes(status) ? "unpaid" : status;
-      const name = invoiceReference(item);
-      return `<article class="bill-row" data-bill-status="${filterStatus}" data-bill-search="${esc(`${item.room} ${item.tenant_name} ${name}`.toLowerCase())}">
-        <div><strong>${tx("Room {room}", {room: item.room})} · ${esc(item.tenant_name)}</strong>
-        <small>${esc(name)} · ${item.type === "move_in" ? tx("Move-in") + ` · ${esc(item.start_on)}` : `${esc(item.period_start)} → ${esc(item.period_end)}`}</small></div>
-        <div class="bill-state">${chip(status)}${filterStatus === "unpaid" ? `<small>${tx("Amount due")} ${twoMoney(item.balance)}</small>` : ""}</div>
-        <div class="actions">${invoiceButtons(item)}</div></article>`;
-    }).join("")}</div>
+    </div><div class="filters bill-dates">
+      ${input("From date", "bill_from", state.billFrom, 'id="bill-from" type="date"')}
+      ${input("To date", "bill_to", state.billTo, 'id="bill-to" type="date"')}
+      ${action("Clear dates", "clear-bill-dates", {classes: "small"})}
+    </div><p class="muted bill-date-help">${tx("Filter by issue date or by billing cutoff for drafts.")}</p>
+    <p class="form-error" id="bill-date-error" role="alert" hidden>${tx("The end date must be on or after the start date.")}</p>
+    <div class="bill-list" id="bill-list">${[...timeline].map(([month, rows]) => `<section data-bill-month>
+      <h2 class="bill-month">${esc(monthLabel.format(new Date(`${month}-01T00:00:00Z`)))}</h2>${rows.join("")}</section>`).join("")}</div>
     <div class="empty" id="bill-none" ${invoices.length ? "hidden" : ""}>${tx(invoices.length ? "No bills match." : "Complete a tenant move-in to create the first invoice.")}${invoices.length ? "" : `<div>${link("Open rooms", "#rooms", "small")}</div>`}</div></section>`;
 }
 
 function filterBills() {
   const rows = [...root.querySelectorAll("[data-bill-search]")];
   const query = state.billSearch.trim().toLowerCase();
+  const from = state.billFrom;
+  const to = state.billTo;
+  const invalidDates = Boolean(from && to && from > to);
   for (const row of rows) {
-    row.hidden = !row.dataset.billSearch.includes(query) ||
+    const day = row.dataset.billDate;
+    row.hidden = invalidDates || !row.dataset.billSearch.includes(query) || (from && day < from) || (to && day > to) ||
       (state.billFilter !== "" && row.dataset.billStatus !== state.billFilter);
   }
-  root.querySelector("#bill-none").hidden = rows.some(row => !row.hidden);
+  for (const month of root.querySelectorAll("[data-bill-month]")) {
+    month.hidden = !month.querySelector(".bill-row:not([hidden])");
+  }
+  root.querySelector("#bill-date-error").hidden = !invalidDates;
+  root.querySelector('[data-action="clear-bill-dates"]').disabled = !from && !to;
+  root.querySelector("#bill-none").hidden = invalidDates || rows.some(row => !row.hidden);
 }
 
 function tasksView(board) {
@@ -1171,7 +1199,7 @@ function settingsView(settings) {
 const handlers = {
   logout: async () => {
     await api("/api/logout", {});
-    Object.assign(state, {session: null, excel: null, meterImport: null, billSearch: "", billFilter: ""});
+    Object.assign(state, {session: null, excel: null, meterImport: null, billSearch: "", billFilter: "", billFrom: "", billTo: ""});
     showLogin();
   },
   close: () => modal.close(),
@@ -1198,6 +1226,11 @@ const handlers = {
   "correct-reading": (_, key) => openCorrectReading(key),
   invoice: openInvoice,
   "invoice-template": editInvoiceTemplate,
+  "clear-bill-dates": () => {
+    state.billFrom = root.querySelector("#bill-from").value = "";
+    state.billTo = root.querySelector("#bill-to").value = "";
+    filterBills();
+  },
   "invoice-reading": (_, key) => openInvoiceReading(key),
   "cutoff-request": async id => {
     await api(`/api/invoices/${id}/request-readings`, {});
@@ -1267,6 +1300,11 @@ root.addEventListener("change", event => {
   }
   if (field.id === "bill-filter") {
     state.billFilter = field.value;
+    filterBills();
+    return;
+  }
+  if (field.id === "bill-from" || field.id === "bill-to") {
+    state[field.id === "bill-from" ? "billFrom" : "billTo"] = field.value;
     filterBills();
     return;
   }

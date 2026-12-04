@@ -450,6 +450,25 @@ class RentWorkflow(unittest.TestCase):
         self.login("staff")
         self.assertNotIn("registered_name", self.read("/api/overview")["rooms"][0])
 
+    def test_print_sample_without_creating_an_invoice(self):
+        self.setup_property()
+        template = self.read("/api/invoice-template")
+        self.write("/api/invoice-template", {**template, "monthly_title": "Sample & receipt"}, "PUT")
+        path = "/print/test-invoice"
+        html = self.client.get(path)
+        self.assertEqual(html.status_code, 200)
+        self.assertEqual(html.text.count("TEST PRINT · DO NOT PAY</h2>"), 2)
+        self.assertIn("Sample &amp; receipt", html.text)
+        self.assertIn("id=\"print-page\"", html.text)
+        self.assertEqual(html.text.count('alt="QR សាកល្បង"'), 2)
+        payment_qr = self.read("/api/settings")["payment_qr"]
+        photo = self.client.get(f"/api/photos/{payment_qr}").content
+        self.assertNotIn(data_url(photo, "image/png"), html.text)
+        self.assertEqual(self.read("/api/invoices?include_move_in=true"), [])
+        self.assertEqual(self.read("/api/tenants"), [])
+        self.login("staff")
+        self.assertEqual(self.client.get(path).status_code, 403)
+
     def test_staff_meter_tasks_move_in_invoice_and_template(self):
         self.setup_property()
         template = self.read("/api/invoice-template")

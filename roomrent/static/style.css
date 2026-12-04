@@ -87,6 +87,10 @@ small,.muted { color: var(--muted) }
 .empty { padding: 20px 10px; border-radius: 8px; color: var(--muted); text-align: center; border: 1px dashed var(--line); background: #f8faf7 }
 .table-wrap { overflow-x: auto }
 .bill-filters input { flex: 1; width: 16rem; min-width: min(100%, 14rem) }
+.bill-dates { align-items: flex-end; margin-bottom: 0 }
+.bill-dates label { min-width: 0 }
+.bill-date-help { margin: 6px 0 14px; font-size: 12px }
+.bill-month { color: var(--muted); font-size: 14px; margin: 16px 0 6px }
 .bill-row { display: grid; grid-template-columns: minmax(0,1.6fr) minmax(110px,1fr) auto; align-items: center; gap: 10px 14px; padding: 12px 3px; border-top: 1px solid var(--line); overflow-wrap: anywhere }
 .bill-row strong,.bill-row small { display: block }
 .bill-row small { margin-top: 2px }
