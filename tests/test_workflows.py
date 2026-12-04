@@ -69,6 +69,7 @@ class RentWorkflow(unittest.TestCase):
         self.write("/api/settings", {
             "business_name": "ផ្ទះជួល សាកល្បង", "due_days": 5, "proration": "daily",
             "photo": data_url(media.sticker(99), "image/png"),
+            "address": "Example property address", "payment_qr_label": "Example Bank & Owner",
         }, "PUT")
         rates = dict(zip(business.CHARGES, ("1000", "2000", "10000", "5000")))
         self.write("/api/rates", {"effective_on": "2025-01-01", **{
@@ -115,15 +116,26 @@ class RentWorkflow(unittest.TestCase):
         tenant_copy, owner_copy = html.text.split('class="bill-copy"')[1:]
         self.assertIn('alt="QR សម្រាប់បង់ប្រាក់"', tenant_copy)
         self.assertNotIn('alt="QR សម្រាប់បង់ប្រាក់"', owner_copy)
+        self.assertIn('<p class="copy-label">Example Bank &amp; Owner</p>', tenant_copy)
+        self.assertNotIn("Example Bank", owner_copy)
         qr = self.read("/api/settings")["payment_qr"]
         self.assertEqual(self.client.get(f"/api/photos/{qr}").headers["Content-Type"], "image/png")
         for copy in ("ច្បាប់អ្នកជួល", "ច្បាប់ម្ចាស់ផ្ទះ"):
-            self.assertEqual(html.text.count(copy), 1, copy)
+            self.assertIn(f'aria-label="{copy}"', html.text)
         for snippet in ("តម្លៃបង់ជារៀល", "តម្លៃបង់ជាដុល្លារ", "01/02/2025", "127,000 រៀល", "012345678", "ភេទ៖ ស្រី"):
             self.assertEqual(html.text.count(snippet), 2, snippet)
+        self.assertEqual(html.text.count("Example property address"), 2)
         self.assertEqual(html.text.count(" បើហួសគិត២០០០៛/ថ្ងៃ</p>"), 2)
         self.assertEqual(html.text.count("50.00 USD"), 4)
         self.assertIn("វិក្កយបត្រ", html.text)
+        self.write("/api/settings", {
+            "business_name": "ផ្ទះជួល សាកល្បង", "due_days": 5, "proration": "daily",
+            "address": "Updated address", "payment_qr_label": "Updated account holder",
+        }, "PUT")
+        settings = self.read("/api/settings")
+        self.assertEqual(settings["payment_qr"], qr)
+        self.assertEqual(settings["payment_qr_label"], "Updated account holder")
+        self.assertEqual(self.client.get(f"/print/invoice/{invoice}").text, html.text)
         self.move(old, "move-out", "2025-02-10", "235", "28.3")
         final = next(row["id"] for row in self.read(f"/api/agreements/{old}")["invoices"]
                      if row["period_end"] == "2025-02-10")

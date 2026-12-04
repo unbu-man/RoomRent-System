@@ -407,6 +407,7 @@ const khmer = {
   "Prorate by days": "គិតថ្លៃតាមចំនួនថ្ងៃ",
   "Charge full monthly fees": "គិតថ្លៃពេញមួយខែ",
   "Owner payment QR": "QR ទទួលប្រាក់របស់ម្ចាស់ផ្ទះ",
+  "QR bank and account holder": "ធនាគារ និងឈ្មោះម្ចាស់គណនី QR",
   "View saved QR": "មើល QR ដែលបានរក្សាទុក",
   "Remove QR from future invoices": "ដក QR ចេញពីវិក្កយបត្របន្ទាប់",
   "Save property settings": "រក្សាទុកការកំណត់ផ្ទះជួល",

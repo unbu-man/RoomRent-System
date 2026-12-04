@@ -62,6 +62,8 @@ def initialize():
         db.execute("BEGIN IMMEDIATE")
         if "gender" not in {column["name"] for column in db.execute("PRAGMA table_info(tenants)")}:
             db.execute("ALTER TABLE tenants ADD COLUMN gender TEXT NOT NULL DEFAULT ''")
+        if "payment_qr_label" not in {column["name"] for column in db.execute("PRAGMA table_info(configuration)")}:
+            db.execute("ALTER TABLE configuration ADD COLUMN payment_qr_label TEXT NOT NULL DEFAULT ''")
         db.executemany(
             "INSERT OR IGNORE INTO rooms(id) VALUES (?)",
             [(f"{number:03}",) for number in range(1, 22)],

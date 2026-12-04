@@ -1057,6 +1057,7 @@ function settingsView(settings) {
     input("Shared billing day", "billing_day", settings.billing_day, `type="number" min="1" max="31" placeholder="${tx("Individual billing days")}"`))}
     ${select("Partial month", "proration", [["", "Choose a billing rule"], ["daily", "Prorate by days"], ["full", "Charge full monthly fees"]], settings.proration)}
     <label>${tx("Owner payment QR")}<input type="file" name="photo" accept="image/jpeg,image/png,image/webp"></label>
+    ${input("QR bank and account holder", "payment_qr_label", settings.payment_qr_label, 'maxlength="100"')}
     ${qr}
     ${qr ? `<label class="inline"><input name="remove_qr" type="checkbox"> ${tx("Remove QR from future invoices")}</label>` : ""}
     <p class="form-error" role="alert"></p>

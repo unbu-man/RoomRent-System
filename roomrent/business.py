@@ -362,12 +362,13 @@ def save_configuration(db, data):
     if policy:
         choice(policy, ("daily", "full"), "Partial-month rule")
     image = save_photo(db, data.get("photo"), "payment_qr")
-    existing = one(db, "SELECT payment_qr FROM configuration WHERE id=1")
+    existing = one(db, "SELECT payment_qr, payment_qr_label FROM configuration WHERE id=1")
     qr = image or (None if data.get("remove_qr") is True else existing["payment_qr"])
+    qr_label = clean(data.get("payment_qr_label", existing["payment_qr_label"]), "QR bank and account holder", 100)
     db.execute("""
         UPDATE configuration SET business_name=?,address=?,phone=?,due_days=?,billing_day=?,
-        proration=?,payment_qr=? WHERE id=1
-    """, (name, address, phone, due, day, policy, qr))
+        proration=?,payment_qr=?,payment_qr_label=? WHERE id=1
+    """, (name, address, phone, due, day, policy, qr, qr_label))
 
 
 def save_rates(db, data):
@@ -599,7 +600,7 @@ def draft_breakdown(db, invoice):
         "meter_readings": meter_readings,
         "advance_credit": credit,
         "totals": sums, "issues": issues, "final": final,
-        "business": {key: front[key] for key in ("business_name", "address", "phone", "payment_qr")},
+        "business": {key: front[key] for key in ("business_name", "address", "phone", "payment_qr", "payment_qr_label")},
         "tenant_name": invoice["tenant_name"], "tenant_phone": invoice["tenant_phone"],
         "tenant_gender": invoice["tenant_gender"],
         "room": invoice["room"],

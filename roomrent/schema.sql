@@ -88,7 +88,8 @@ CREATE TABLE IF NOT EXISTS configuration (
     due_days INTEGER CHECK (due_days BETWEEN 0 AND 60),
     billing_day INTEGER CHECK (billing_day BETWEEN 1 AND 31),
     proration TEXT CHECK (proration IN ('daily', 'full')),
-    payment_qr INTEGER REFERENCES photos
+    payment_qr INTEGER REFERENCES photos,
+    payment_qr_label TEXT NOT NULL DEFAULT ''
 );
 INSERT OR IGNORE INTO configuration (id) VALUES (1);
 CREATE TABLE IF NOT EXISTS invoices (

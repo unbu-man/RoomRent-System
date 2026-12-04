@@ -279,9 +279,12 @@ def two_copy_bill(db, title, invoice, rows, totals, date_line, footer, *, note="
         gender = escape(invoice.get("tenant_gender", ""))
         tenant_details = f"<span>ភេទ៖ {gender}</span>{tenant_details}"
         total_heading = f'<th scope="row">{total_label}</th><td></td><td></td><td></td>'
-    for copy, image in (("ច្បាប់អ្នកជួល", qr_html), ("ច្បាប់ម្ចាស់ផ្ទះ", "<span></span>")):
-        body.append(f"""<section class="bill-copy">
-<p class="copy-label">{copy}</p>
+    qr_label = business.get("payment_qr_label", "") if monthly and qr else ""
+    for renter, copy in ((True, "ច្បាប់អ្នកជួល"), (False, "ច្បាប់ម្ចាស់ផ្ទះ")):
+        image = qr_html if renter else "<span></span>"
+        label = escape(qr_label) if renter and qr_label else copy
+        body.append(f"""<section class="bill-copy" aria-label="{copy}">
+<p class="copy-label">{label}</p>
 <header class="bill-head">{image}<div class="bill-property">
 <h1>{escape(business['business_name'])}</h1>
 <p>{escape(business['address'])}</p><h2>{title}</h2>
