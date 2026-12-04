@@ -112,12 +112,11 @@ class RentWorkflow(unittest.TestCase):
         self.assertEqual(html.status_code, 200)
         self.assertIn('<main class="bill-stack monthly">', html.text)
         self.assertEqual(html.text.count('class="bill-copy"'), 2)
-        self.assertEqual(html.text.count("data:image/png;base64,"), 1)
+        self.assertEqual(html.text.count("data:image/png;base64,"), 2)
         tenant_copy, owner_copy = html.text.split('class="bill-copy"')[1:]
-        self.assertIn('alt="QR សម្រាប់បង់ប្រាក់"', tenant_copy)
-        self.assertNotIn('alt="QR សម្រាប់បង់ប្រាក់"', owner_copy)
-        self.assertIn('<p class="copy-label">Example Bank &amp; Owner</p>', tenant_copy)
-        self.assertNotIn("Example Bank", owner_copy)
+        for copy in (tenant_copy, owner_copy):
+            self.assertIn('alt="QR សម្រាប់បង់ប្រាក់"', copy)
+            self.assertIn('<p class="copy-label payment-account">Example Bank &amp; Owner</p>', copy)
         qr = self.read("/api/settings")["payment_qr"]
         self.assertEqual(self.client.get(f"/api/photos/{qr}").headers["Content-Type"], "image/png")
         for copy in ("ច្បាប់អ្នកជួល", "ច្បាប់ម្ចាស់ផ្ទះ"):

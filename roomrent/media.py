@@ -140,7 +140,7 @@ p {{ margin: 4px 0; overflow-wrap: anywhere }}
 .monthly .bill-copy {{ min-height: 124.5mm; font-size: 13px; }}
 .monthly .bill-copy + .bill-copy {{ margin-top: 19mm; }}
 .monthly .copy-label {{ min-height: 4.8mm; margin: 0; font-size: 12px; }}
-.monthly .bill-copy + .bill-copy .copy-label {{ display: none; }}
+.monthly .bill-copy + .bill-copy .copy-label:not(.payment-account) {{ display: none; }}
 .monthly .bill-head {{ position: relative; display: flex; justify-content: center;
                        min-height: 25.5mm; padding: 1mm 27mm; }}
 .monthly .bill-copy + .bill-copy .bill-head {{ min-height: 27.5mm; }}
@@ -280,11 +280,12 @@ def two_copy_bill(db, title, invoice, rows, totals, date_line, footer, *, note="
         tenant_details = f"<span>ភេទ៖ {gender}</span>{tenant_details}"
         total_heading = f'<th scope="row">{total_label}</th><td></td><td></td><td></td>'
     qr_label = business.get("payment_qr_label", "") if monthly and qr else ""
+    account_label = f'<p class="copy-label payment-account">{escape(qr_label)}</p>' if qr_label else ""
     for renter, copy in ((True, "ច្បាប់អ្នកជួល"), (False, "ច្បាប់ម្ចាស់ផ្ទះ")):
-        image = qr_html if renter else "<span></span>"
-        label = escape(qr_label) if renter and qr_label else copy
+        image = qr_html if renter or monthly else "<span></span>"
+        label = account_label or f'<p class="copy-label">{copy}</p>'
         body.append(f"""<section class="bill-copy" aria-label="{copy}">
-<p class="copy-label">{label}</p>
+{label}
 <header class="bill-head">{image}<div class="bill-property">
 <h1>{escape(business['business_name'])}</h1>
 <p>{escape(business['address'])}</p><h2>{title}</h2>
