@@ -3,6 +3,7 @@ import json
 from datetime import date, timedelta
 from decimal import Decimal
 
+from . import tasks
 from .store import (
     CHARGES, CURRENCIES, UTILITIES, FormError, add, as_text, calendar_date,
     choice, clean, decimal_value, encode, integer, many, minor_units, one,
@@ -14,9 +15,11 @@ def room_list(db):
     return many(db, """
         SELECT r.id, r.floor, COALESCE(l.state, 'vacant') AS state,
                l.id AS lease, l.start_on, l.billing_day, l.rent, l.rent_currency,
-               t.name AS tenant
+               t.name AS tenant, rg.tenant AS registered_tenant, rt.name AS registered_name,
+               rg.reported_move_in
         FROM rooms r LEFT JOIN leases l ON l.room=r.id AND l.state IN ('active','reserved')
-        LEFT JOIN tenants t ON l.tenant=t.id ORDER BY r.id
+        LEFT JOIN tenants t ON l.tenant=t.id LEFT JOIN room_registrations rg ON rg.room=r.id
+        LEFT JOIN tenants rt ON rg.tenant=rt.id ORDER BY r.id
     """)
 
 
@@ -33,17 +36,19 @@ def set_floors(db, data):
                    [("ground" if room in ground else "upper", room) for room in sorted(rooms)])
 
 
-def tenant_fields(data):
+def tenant_fields(data, require_phone):
     return tuple(clean(data.get(key), label, limit, required) for key, label, limit, required in (
-        ("name", "Full name", 120, True), ("phone", "Phone number", 50, True),
+        ("name", "Full name", 120, True), ("phone", "Phone number", 50, require_phone),
         ("telegram", "Telegram", 100, False), ("identity_number", "ID number", 60, False),
         ("bank", "Bank name", 60, False), ("bank_holder", "Account holder", 120, False),
         ("bank_account", "Account number", 60, False),
     ))
 
 
-def save_tenant(db, data, tenant_id=None):
-    fields = tenant_fields(data)
+def save_tenant(db, data, tenant_id=None, *, require_phone=True):
+    prior = (require(one(db, "SELECT phone,identity_photo FROM tenants WHERE id=?", (tenant_id,)), "Tenant not found.")
+             if tenant_id is not None else None)
+    fields = tenant_fields(data, require_phone and (prior is None or bool(prior["phone"])))
     gender = clean(data["gender"], "Gender", 40) if "gender" in data else None
     match = one(db, "SELECT id FROM tenants WHERE identity_number=? AND identity_number<>''", (fields[3],))
     if match and match["id"] != tenant_id:
@@ -54,7 +59,6 @@ def save_tenant(db, data, tenant_id=None):
             INSERT INTO tenants(name,phone,telegram,identity_number,bank,bank_holder,bank_account,identity_photo,gender)
             VALUES (?,?,?,?,?,?,?,?,?)
         """, (*fields, picture, gender or ""))
-    prior = require(one(db, "SELECT identity_photo FROM tenants WHERE id=?", (tenant_id,)), "Tenant not found.")
     photo = picture or (None if data.get("remove_photo") is True else prior["identity_photo"])
     db.execute("""
         UPDATE tenants SET name=?,phone=?,telegram=?,identity_number=?,bank=?,bank_holder=?,
@@ -148,10 +152,12 @@ def create_booking(db, data):
     deposit_on = calendar_date(data.get("deposit_on"), "Deposit date", optional=True)
     if deposit and deposit_on is None:
         raise FormError("Enter the date the deposit was received.")
-    return add(db, """
+    agreement = add(db, """
         INSERT INTO leases(room,tenant,state,booked_on,deposit,deposit_currency,deposit_on)
         VALUES (?,?,'reserved',?,?,?,?)
     """, (room, tenant, booked.isoformat(), deposit, currency, deposit_on.isoformat() if deposit_on else None))
+    db.execute("DELETE FROM room_registrations WHERE room=?", (room,))
+    return agreement
 
 
 def lease_meter(db, room, kind, day, *, required=True):
@@ -164,13 +170,18 @@ def lease_meter(db, room, kind, day, *, required=True):
     return require(meter, f"No {kind} meter was assigned on that date.") if required else meter
 
 
-def record_boundary(db, lease, day, purpose, values, user):
+def record_boundary(db, lease, day, purpose, values, user, *, use_daily=False):
     values = payload(values)
     for utility in UTILITIES:
-        item = payload(values.get(utility))
+        item = payload(values.get(utility) or {})
         meter = lease_meter(db, lease["room"], utility, day)
-        picture = save_photo(db, item.get("photo"), "meter")
-        record_reading(db, meter["id"], day, item.get("value"), user, purpose, lease["id"], picture)
+        if use_daily and item.get("value") in ("", None):
+            saved = require(daily_boundary(db, lease["room"], utility, day.isoformat()),
+                            f"Missing {utility} opening reading on {day}.")
+            record_reading(db, meter["id"], day, saved["value"], saved["recorded_by"], purpose, lease["id"], saved["photo"])
+        else:
+            picture = save_photo(db, item.get("photo"), "meter")
+            record_reading(db, meter["id"], day, item.get("value"), user, purpose, lease["id"], picture)
 
 
 def move_in(db, lease_id, data, user):
@@ -192,11 +203,13 @@ def move_in(db, lease_id, data, user):
     billing_start = calendar_date(data.get("billing_start_on"), "Start billing on", optional=True) or start
     if billing_start < start:
         raise FormError("Billing cannot start before move-in.")
-    record_boundary(db, lease, billing_start, "move_in", data.get("readings"), user)
+    record_boundary(db, lease, billing_start, "move_in", data.get("readings") or {}, user,
+                    use_daily=data.get("use_staff_readings") is True)
     db.execute("""
         UPDATE leases SET state='active',start_on=?,billing_start_on=?,rent=?,rent_currency=?,billing_day=? WHERE id=?
     """, (start.isoformat(), billing_start.isoformat(), rent, currency, billing or config["billing_day"] or start.day, lease_id))
     record_move_in_bill(db, lease_id, data)
+    tasks.close_meter_requests(db, lease_id, "done", user, day=billing_start.isoformat(), opening=True)
 
 
 def move_in_snapshot(db, lease):
@@ -212,7 +225,7 @@ def move_in_snapshot(db, lease):
         "period_end": cutoff_after(billing_start, lease["billing_day"]).isoformat(),
         "rent": lease["rent"], "rent_currency": lease["rent_currency"], "deposit": lease["deposit"],
         "deposit_currency": lease["deposit_currency"], "deposit_on": lease["deposit_on"],
-        "business": business,
+        "business": business, "template": invoice_template(db),
         "readings": {kind: reading["value"] for kind, reading in readings.items() if reading},
     }
 
@@ -307,6 +320,7 @@ def cancel_booking(db, lease_id):
     if lease["state"] != "reserved":
         raise FormError("Only a reservation can be cancelled.")
     db.execute("UPDATE leases SET state='cancelled' WHERE id=?", (lease_id,))
+    tasks.close_meter_requests(db, lease_id, "cancelled", "owner", opening=True)
 
 
 def move_out(db, lease_id, data, user):
@@ -333,6 +347,7 @@ def move_out(db, lease_id, data, user):
         WHERE lease=? AND status='draft' AND period_end>?
     """, (lease_id, end.isoformat()))
     db.execute("UPDATE leases SET state='closed',end_on=? WHERE id=?", (end.isoformat(), lease_id))
+    tasks.close_meter_requests(db, lease_id, "cancelled", user, after=end.isoformat())
     create_drafts(db, today(), lease_id)
 
 
@@ -349,7 +364,30 @@ def create_drafts(db, through, lease_id=None):
                 INSERT OR IGNORE INTO invoices(lease,period_start,period_end) VALUES (?,?,?)
             """, (lease["id"], start.isoformat(), end.isoformat()))
             count += row.rowcount
+            if row.rowcount and end == through and lease["state"] == "active":
+                request_invoice_readings(db, invoice_by_id(db, row.lastrowid))
     return count
+
+
+def request_invoice_readings(db, invoice):
+    if invoice["status"] != "draft" or invoice["period_end"] == invoice["end_on"]:
+        return None
+    end = invoice["period_end"]
+    if all(daily_boundary(db, invoice["room"], kind, end) for kind in UTILITIES):
+        return None
+    return tasks.request_meter_readings(db, invoice["lease"], invoice["room"], end, invoice=invoice["id"])
+
+
+def invoice_template(db):
+    return one(db, "SELECT monthly_title,move_in_title,payment_note FROM invoice_template WHERE id=1")
+
+
+def save_invoice_template(db, data):
+    monthly = clean(data.get("monthly_title"), "Monthly invoice title", 50, True)
+    move_in_title = clean(data.get("move_in_title"), "Move-in invoice title", 50, True)
+    note = clean(data.get("payment_note"), "Payment reminder text", 200)
+    db.execute("UPDATE invoice_template SET monthly_title=?,move_in_title=?,payment_note=? WHERE id=1",
+               (monthly, move_in_title, note))
 
 
 def save_configuration(db, data):
@@ -600,6 +638,7 @@ def draft_breakdown(db, invoice):
         "meter_readings": meter_readings,
         "advance_credit": credit,
         "totals": sums, "issues": issues, "final": final,
+        "template": invoice_template(db),
         "business": {key: front[key] for key in ("business_name", "address", "phone", "payment_qr", "payment_qr_label")},
         "tenant_name": invoice["tenant_name"], "tenant_phone": invoice["tenant_phone"],
         "tenant_gender": invoice["tenant_gender"],
@@ -649,6 +688,7 @@ def issue_invoice(db, invoice_id):
     due = issued + timedelta(days=front["due_days"])
     db.execute("UPDATE invoices SET status='issued',issued_on=?,due_on=?,snapshot=? WHERE id=?",
                (issued.isoformat(), due.isoformat(), encode(built), invoice_id))
+    tasks.close_meter_requests(db, invoice["lease"], "done", "owner", invoice=invoice_id)
 
 
 def void_invoice(db, invoice_id, data):

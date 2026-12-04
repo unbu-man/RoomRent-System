@@ -258,10 +258,7 @@ def import_meter_history(db, value, user, apply=False):
             "applied": apply and not issues}
 
 
-def import_tenant(db, fields, user):
-    room = room_code(fields.get("room_number", ""))
-    if not room:
-        raise FormError("Enter a room number.")
+def tenant_from_workbook(db, fields, *, require_phone=True):
     name = fields.get("name", "")
     phone = fields.get("phone", "")
     identity = fields.get("identity_number", "")
@@ -272,9 +269,33 @@ def import_tenant(db, fields, user):
     if not tenant:
         tenant = one(db, "SELECT id,gender FROM tenants WHERE name=? AND phone=? AND identity_number=?",
                      (name, phone, identity))
-    identifier = tenant["id"] if tenant else save_tenant(db, fields)
+    identifier = tenant["id"] if tenant else save_tenant(db, fields, require_phone=require_phone)
     if tenant and gender and not tenant["gender"]:
         db.execute("UPDATE tenants SET gender=? WHERE id=?", (gender, identifier))
+    return identifier
+
+
+def import_contact(db, fields):
+    room = room_code(fields.get("room_number", ""))
+    if not one(db, "SELECT id FROM rooms WHERE id=?", (room,)):
+        raise FormError("Enter a known room number.")
+    reported = calendar_date(fields.get("move_in_date"), "Reported move-in date", optional=True, future=True)
+    identifier = tenant_from_workbook(db, fields, require_phone=False)
+    current = one(db, "SELECT tenant FROM leases WHERE room=? AND state IN ('active','reserved')", (room,))
+    registered = one(db, "SELECT tenant FROM room_registrations WHERE room=?", (room,))
+    if any(record and record["tenant"] != identifier for record in (current, registered)):
+        raise FormError("This room is already linked to a different tenant. Verify the records first.")
+    if not current:
+        db.execute("INSERT OR IGNORE INTO room_registrations(room,tenant,reported_move_in) VALUES (?,?,?)",
+                   (room, identifier, reported.isoformat() if reported else None))
+    return {"room": room, "name": fields["name"], "status": "setup"}
+
+
+def import_tenant(db, fields, user):
+    room = room_code(fields.get("room_number", ""))
+    if not room:
+        raise FormError("Enter a room number.")
+    identifier = tenant_from_workbook(db, fields)
     start = fields.get("move_in_date")
     status = fields.get("status")
     if status not in ("active", "reserved"):
@@ -300,10 +321,10 @@ def import_tenant(db, fields, user):
             "billing_day": fields.get("billing_day"),
             "readings": readings,
         }, user)
-    return {"room": room, "name": name, "status": status}
+    return {"room": room, "name": fields["name"], "status": status}
 
 
-def import_register(db, value, user, apply=False):
+def import_register(db, value, user, apply=False, *, contacts_only=False):
     workbook = open_upload(value)
     issues = []
     preview = []
@@ -326,11 +347,12 @@ def import_register(db, value, user, apply=False):
                     else:
                         set_floors(db, {"ground": [room for room, floor in mapped.items() if floor == "ground"]})
         if "Tenants" in workbook.sheetnames:
+            required = ("room_number", "name") if contacts_only else ("room_number", "name", "phone", "status")
             for number, fields in sheet_rows(workbook["Tenants"], TENANT_HEADERS,
-                                              ("room_number", "name", "phone", "status")):
+                                              required):
                 db.execute("SAVEPOINT tenant_row")
                 try:
-                    preview.append(import_tenant(db, fields, user))
+                    preview.append(import_contact(db, fields) if contacts_only else import_tenant(db, fields, user))
                 except FormError as error:
                     db.execute("ROLLBACK TO tenant_row")
                     issues.append(f"Tenants row {number}: {error}")

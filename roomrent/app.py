@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import business as ledger
 from . import media, tasks, workbook
-from .store import FormError, choice, clean, database, initialize, many, one, photo_mime_type, require, today
+from .store import UTILITIES, FormError, calendar_date, choice, clean, database, initialize, many, one, photo_mime_type, require, today
 
 LOGGER = logging.getLogger(__name__)
 STATIC = Path(__file__).parent / "static"
@@ -203,7 +203,8 @@ def overview(user=Depends(session)):
         result = {"rooms": rooms, "meters": ledger.meter_list(db)}
         if user["role"] == "staff":
             for room in rooms:
-                for key in ("tenant", "lease", "start_on", "billing_day", "rent", "rent_currency"):
+                for key in ("tenant", "lease", "start_on", "billing_day", "rent", "rent_currency",
+                            "registered_tenant", "registered_name", "reported_move_in"):
                     room.pop(key, None)
         else:
             totals = {"USD": 0, "KHR": 0}
@@ -232,7 +233,10 @@ def tenants(user=Depends(owner)):
     with database() as db:
         return many(db, """
             SELECT t.id,t.name,t.phone,t.telegram,t.bank,
-            (SELECT group_concat(room,', ') FROM leases l WHERE l.tenant=t.id AND l.state IN ('reserved','active')) AS rooms
+            (SELECT group_concat(room,', ') FROM (
+                SELECT room FROM leases l WHERE l.tenant=t.id AND l.state IN ('reserved','active')
+                UNION SELECT room FROM room_registrations r WHERE r.tenant=t.id
+            )) AS rooms
             FROM tenants t ORDER BY name,id
         """)
 
@@ -259,12 +263,12 @@ def edit_tenant(tenant_id: int, body: dict, user=Depends(owner)):
 
 
 @app.get("/api/agreements")
-def agreements(user=Depends(owner)):
+def agreements(room: str | None = None, user=Depends(owner)):
     with database() as db:
         return many(db, """
             SELECT l.*,t.name AS tenant_name,r.floor FROM leases l JOIN tenants t ON l.tenant=t.id
-            JOIN rooms r ON l.room=r.id ORDER BY l.id DESC
-        """)
+            JOIN rooms r ON l.room=r.id WHERE (? IS NULL OR l.room=?) ORDER BY l.id DESC
+        """, (room, room))
 
 
 @app.get("/api/agreements/{lease_id}")
@@ -284,6 +288,11 @@ def agreement(lease_id: int, user=Depends(owner)):
             item["services"] = ledger.current_services(db, item)
         item["invoices"] = many(db, "SELECT id,status,period_start,period_end FROM invoices WHERE lease=? ORDER BY period_start,id",
                                 (lease_id,))
+        if item["state"] == "reserved":
+            item["opening_task"] = one(db, """
+                SELECT t.due_on FROM meter_requests r JOIN staff_tasks t ON t.id=r.task
+                WHERE r.lease=? AND r.invoice IS NULL AND t.state<>'cancelled' ORDER BY t.id DESC LIMIT 1
+            """, (lease_id,))
         if item["start_on"]:
             bill = ledger.move_in_bill(db, item)
             item["move_in_bill"] = {key: bill[key] for key in ("advance", "remaining", "refund")}
@@ -293,7 +302,10 @@ def agreement(lease_id: int, user=Depends(owner)):
 @app.post("/api/agreements")
 def booking(body: dict, user=Depends(owner)):
     with database(write=True) as db:
-        return {"id": ledger.create_booking(db, body)}
+        identifier = ledger.create_booking(db, body)
+        if body.get("planned_move_in"):
+            schedule_opening_readings(db, identifier, body["planned_move_in"])
+        return {"id": identifier}
 
 
 @app.get("/api/agreements/{lease_id}/services")
@@ -332,6 +344,20 @@ def agreement_action(lease_id: int, action: str, body: dict, user=Depends(owner)
     return {"ok": True}
 
 
+@app.post("/api/agreements/{lease_id}/opening-readings/request")
+def request_opening_readings(lease_id: int, body: dict, user=Depends(owner)):
+    with database(write=True) as db:
+        return {"id": schedule_opening_readings(db, lease_id, body.get("on_date"))}
+
+
+def schedule_opening_readings(db, lease_id, value):
+    day = calendar_date(value, "Move-in date", future=True).isoformat()
+    agreement = ledger.lease_by_id(db, lease_id)
+    if agreement["state"] != "reserved" or day < agreement["booked_on"]:
+        raise FormError("Choose a date on or after the booking date of a reserved room.")
+    return tasks.request_meter_readings(db, lease_id, agreement["room"], day)
+
+
 @app.get("/api/tasks")
 def staff_tasks(user=Depends(session)):
     is_owner = user["role"] == "owner"
@@ -345,12 +371,50 @@ def new_staff_task(body: dict, user=Depends(owner)):
         return {"id": tasks.create_task(db, body)}
 
 
+def meter_request(db, task_id, *, open_only=True):
+    task = require(one(db, """
+        SELECT t.room,t.due_on,t.state FROM meter_requests r JOIN staff_tasks t ON t.id=r.task
+        WHERE t.id=? AND (?=0 OR t.state='open')
+    """, (task_id, open_only)), "Meter task is closed or missing.")
+    day = calendar_date(task["due_on"], future=True)
+    task["meters"] = []
+    for kind in UTILITIES:
+        meter = ledger.lease_meter(db, task["room"], kind, day, required=False)
+        reading = ledger.daily_boundary(db, task["room"], kind, task["due_on"])
+        task["meters"].append({"id": meter["id"] if meter else None, "kind": kind, "room": task["room"],
+                               "value": reading["value"] if reading else None})
+    return task
+
+
+@app.get("/api/tasks/{task_id}/readings")
+def task_readings(task_id: int, user=Depends(session)):
+    with database() as db:
+        return meter_request(db, task_id)
+
+
+@app.post("/api/tasks/{task_id}/readings")
+def save_task_reading(task_id: int, body: dict, user=Depends(session)):
+    with database(write=True) as db:
+        request = meter_request(db, task_id)
+        if not any(meter["id"] is not None and meter["id"] == body.get("meter") for meter in request["meters"]):
+            raise FormError("This meter does not belong to the task room and date.")
+        ledger.save_daily(db, {**body, "on_date": request["due_on"]}, user["role"])
+        complete = all(meter["value"] is not None for meter in meter_request(db, task_id)["meters"])
+        if complete:
+            tasks.change_task(db, task_id, "complete", user["role"])
+        return {"complete": complete}
+
+
 @app.post("/api/tasks/{task_id}/{action}")
 def update_staff_task(task_id: int, action: str, body: dict, user=Depends(session)):
     choice(action, ("complete", "cancel"), "Task action")
     if action == "cancel" and user["role"] != "owner":
         raise AccessError("Owner access is required.", 403)
     with database(write=True) as db:
+        if action == "complete" and one(db, "SELECT task FROM meter_requests WHERE task=?", (task_id,)):
+            request = meter_request(db, task_id, open_only=False)
+            if request["state"] == "open" and any(meter["value"] is None for meter in request["meters"]):
+                raise FormError("Save both water and electricity readings for the task date first.")
         tasks.change_task(db, task_id, action, user["role"])
     return {"ok": True}
 
@@ -422,19 +486,30 @@ def photo(photo_id: int, user=Depends(session)):
 
 
 @app.get("/api/invoices")
-def invoices(user=Depends(owner)):
+def invoices(room: str | None = None, include_move_in: bool = False, user=Depends(owner)):
     with database() as db:
         result = []
         rows = many(db, """
             SELECT i.*,l.room,t.name AS tenant_name FROM invoices i JOIN leases l ON i.lease=l.id
-            JOIN tenants t ON t.id=l.tenant ORDER BY i.period_end DESC,i.id DESC
-        """)
+            JOIN tenants t ON t.id=l.tenant WHERE (? IS NULL OR l.room=?) ORDER BY i.period_end DESC,i.id DESC
+        """, (room, room))
         for row in rows:
             snapshot = row.pop("snapshot")
             if snapshot:
                 row["totals"] = json.loads(snapshot)["totals"]
                 _, row["balance"] = ledger.payment_summary(db, row["id"], row["totals"])
             result.append(row)
+        if include_move_in:
+            for row in many(db, """
+                SELECT l.*,t.name AS tenant_name FROM leases l JOIN tenants t ON t.id=l.tenant
+                WHERE l.start_on IS NOT NULL AND (? IS NULL OR l.room=?)
+            """, (room, room)):
+                bill = ledger.move_in_bill(db, row)
+                result.append({"id": row["id"], "type": "move_in", "room": row["room"],
+                               "tenant_name": bill["tenant_name"], "start_on": bill["start_on"],
+                               "period_start": bill["billing_start_on"], "period_end": bill["period_end"],
+                               "issued_on": bill["issued_on"], "status": "issued"})
+            result.sort(key=lambda row: (row.get("issued_on") or row.get("start_on") or row["period_end"], row["id"]), reverse=True)
         return result
 
 
@@ -459,6 +534,11 @@ def invoice_action(invoice_id: int, action: str, body: dict, user=Depends(owner)
             return {"id": ledger.post_payment(db, invoice_id, body)}
         elif action == "void":
             return {"id": ledger.void_invoice(db, invoice_id, body)}
+        elif action == "request-readings":
+            identifier = ledger.request_invoice_readings(db, ledger.invoice_by_id(db, invoice_id))
+            if identifier is None:
+                raise FormError("This bill has no missing cutoff readings to request.")
+            return {"id": identifier}
         else:
             raise FormError("Select an invoice action.")
     return {"ok": True}
@@ -512,6 +592,19 @@ def get_settings(user=Depends(owner)):
         return settings
 
 
+@app.get("/api/invoice-template")
+def get_invoice_template(user=Depends(owner)):
+    with database() as db:
+        return ledger.invoice_template(db)
+
+
+@app.put("/api/invoice-template")
+def edit_invoice_template(body: dict, user=Depends(owner)):
+    with database(write=True) as db:
+        ledger.save_invoice_template(db, body)
+    return {"ok": True}
+
+
 @app.put("/api/settings")
 def settings(body: dict, user=Depends(owner)):
     with database(write=True) as db:
@@ -538,7 +631,8 @@ def excel(floor: str = "", status: str = "", moved_after: str = "", full: bool =
 @app.post("/api/excel")
 def import_excel(body: dict, user=Depends(owner)):
     with database(write=True) as db:
-        return workbook.import_register(db, body.get("file"), user["role"], body.get("apply") is True)
+        return workbook.import_register(db, body.get("file"), user["role"], body.get("apply") is True,
+                                        contacts_only=body.get("contacts_only") is True)
 
 
 @app.get("/api/excel/meter-history")

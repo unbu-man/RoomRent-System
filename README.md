@@ -39,6 +39,13 @@ The default database is `data/roomrent.sqlite3`. For staff access from phones, r
 6. In **Bills**, open the draft to see its opening meter readings. Use **Record electricity** and **Record water** in the draft to fill in missing cutoff readings for that room and billing date. Issue the bill after both readings are saved, then use **Print Khmer bill** for two copies on one A4 page. Open **Details** to download the PDF, check unit prices, or record payments in the currency received.
 7. At move-out, record both closing readings and issue the final invoice. Settle the refundable booking deposit and download the Khmer refund receipt. Use the **Rooms** page to book the room for the next tenant.
 
+### Import the tenant register and run staff-assisted billing
+
+- To see tenants whose agreements still need confirmation, open **Excel records → Import tenant records**. Choose **Import room assignments and tenant details only**, preview the workbook, then apply it. The room card displays the tenant and offers **Set up agreement**. Confirm the agreement dates, rent, deposits and opening readings when setting up the rental.
+- Enter **Schedule move-in readings** while booking a room, or choose **Request opening readings** on an existing reservation. Staff open the task, take photos and save the two readings for the room and date. When the owner completes move-in, blank meter fields use the staff readings for that date. The move-in invoice appears immediately in **Bills**, with a print button.
+- When a monthly draft is generated on its cutoff day, missing closing readings create a staff task. On older drafts, choose **Request cutoff readings**. After staff record both readings, the owner reviews and issues the monthly invoice, then prints it. Telegram alerts use the staff group configured below.
+- **Bills** lists move-in and monthly invoices for current and former tenants. Each room also has its own invoice history. Use **Edit invoice template** to change the headings and payment reminder on new invoices. Property and QR details are under **Settings**.
+
 The app supports manual cash and confirmed bank-transfer records. The payment QR is for display, and refunds are marked in the app after staff return the money. Review OCR suggestions against the original ID or meter display before saving. Test with the actual meter and ID formats during the property pilot.
 
 ## Move-in bills and staff tasks

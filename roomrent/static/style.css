@@ -72,17 +72,17 @@ small,.muted { color: var(--muted) }
 .room-card.active:hover { background: #cae6d2; border-color: #73a987 }
 .room-card.vacant { background: #fbeae8; border-color: #e9b9b4 }
 .room-card.vacant:hover { background: #f5d8d4; border-color: #cc8b85 }
-.room-card.reserved { background: #fbf1dc; border-color: #e7cd93 }
-.room-card.reserved:hover { background: #f4e5bd; border-color: #c5a35c }
+.room-card.reserved,.room-card.setup { background: #fbf1dc; border-color: #e7cd93 }
+.room-card.reserved:hover,.room-card.setup:hover { background: #f4e5bd; border-color: #c5a35c }
 .room-card strong { font-size: 18px; letter-spacing: -.035em }
 .room-card small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .room-card .status { justify-self: start }
 .room-floor { margin: 15px 0 7px; font-weight: 650; color: var(--muted); font-size: 12px }
 .status { border-radius: 5px; display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; font-weight: 650; font-size: 11px; background: #edf0ed; color: #465a50; white-space: nowrap }
 .status.active,.status.paid { background: #ddefe1; color: #24573d }
-.status.reserved,.status.draft,.status.partial { background: #faf0d9; color: #765314 }
+.status.reserved,.status.setup,.status.draft,.status.partial { background: #faf0d9; color: #765314 }
 .status.vacant,.status.void,.status.overdue { background: #f7dedc; color: #8e3031 }
-.status.issued { background: #e6eef5; color: #345371 }
+.status.issued,.status.move-in-document { background: #e6eef5; color: #345371 }
 .notice { border: 1px solid #e9dab9; background: #fcf7e8; color: #644a22; padding: 10px 11px; border-radius: 8px; margin: 8px 0 12px }
 .empty { padding: 20px 10px; border-radius: 8px; color: var(--muted); text-align: center; border: 1px dashed var(--line); background: #f8faf7 }
 .table-wrap { overflow-x: auto }

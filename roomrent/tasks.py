@@ -70,20 +70,57 @@ def create_task(db, data):
         INSERT INTO staff_tasks(room,kind,assignee,instructions,due_on,created_at)
         VALUES (?,?,?,?,?,?)
     """, (room or None, kind, assignee, instructions, due.isoformat(), utc_now()))
-    if data.get("notify") is not False and telegram_target():
-        db.execute("INSERT INTO task_notices(task,kind,next_attempt) VALUES (?,'assigned',?)",
-                   (task_id, int(time.time())))
-        if due > today():
-            reminder = datetime.combine(due, hour(8), tzinfo=CAMBODIA)
-            db.execute("INSERT INTO task_notices(task,kind,next_attempt) VALUES (?,'due',?)",
-                       (task_id, int(reminder.timestamp())))
+    if data.get("notify") is not False:
+        queue_notices(db, task_id, due)
     return task_id
+
+
+def queue_notices(db, task_id, due):
+    if not telegram_target():
+        return
+    db.execute("INSERT OR IGNORE INTO task_notices(task,kind,next_attempt) VALUES (?,'assigned',?)",
+               (task_id, int(time.time())))
+    if due > today():
+        reminder = datetime.combine(due, hour(8), tzinfo=CAMBODIA)
+        db.execute("INSERT OR IGNORE INTO task_notices(task,kind,next_attempt) VALUES (?,'due',?)",
+                   (task_id, int(reminder.timestamp())))
+
+
+def request_meter_readings(db, lease, room, day, invoice=None):
+    existing = one(db, """
+        SELECT t.id,t.state FROM meter_requests r JOIN staff_tasks t ON t.id=r.task
+        WHERE r.lease=? AND r.invoice IS ? AND t.due_on=? AND t.state<>'cancelled'
+        ORDER BY t.id DESC LIMIT 1
+    """, (lease, invoice, day))
+    if existing:
+        if existing["state"] == "open":
+            queue_notices(db, existing["id"], calendar_date(day, future=True))
+        return existing["id"]
+    if invoice is None:
+        close_meter_requests(db, lease, "cancelled", "owner", opening=True)
+    identifier = create_task(db, {"room": room, "kind": "meter", "due_on": day})
+    db.execute("INSERT INTO meter_requests(task,lease,invoice) VALUES (?,?,?)", (identifier, lease, invoice))
+    return identifier
+
+
+def close_meter_requests(db, lease, state, role, *, day=None, opening=False, after=None, invoice=None):
+    rows = many(db, """
+        SELECT t.id,t.due_on,r.invoice FROM meter_requests r JOIN staff_tasks t ON t.id=r.task
+        WHERE r.lease=? AND t.state='open'
+    """, (lease,))
+    for row in rows:
+        if opening and row["invoice"] is None:
+            finish_task(db, row["id"], "cancelled" if day and day != row["due_on"] else state, role)
+        elif row["invoice"] is not None and (row["invoice"] == invoice or (after and row["due_on"] > after)):
+            finish_task(db, row["id"], state, role)
 
 
 def list_tasks(db, include_delivery=False):
     results = many(db, """
-        SELECT * FROM staff_tasks
-        ORDER BY state <> 'open', due_on, id DESC LIMIT 200
+        SELECT t.*, CASE WHEN r.task IS NULL THEN NULL
+                         WHEN r.invoice IS NULL THEN 'opening' ELSE 'cutoff' END AS meter_request
+        FROM staff_tasks t LEFT JOIN meter_requests r ON r.task=t.id
+        ORDER BY t.state <> 'open', t.due_on, t.id DESC LIMIT 200
     """)
     if include_delivery:
         notices = {}
@@ -101,6 +138,10 @@ def change_task(db, task_id, action, role):
         return
     if task["state"] != "open":
         raise FormError("This task is already closed.")
+    finish_task(db, task_id, state, role)
+
+
+def finish_task(db, task_id, state, role):
     db.execute("UPDATE staff_tasks SET state=?,completed_at=?,completed_by=? WHERE id=?",
                (state, utc_now(), role, task_id))
     db.execute("UPDATE task_notices SET state='skipped' WHERE task=? AND state='pending'", (task_id,))
@@ -110,8 +151,11 @@ def claim_notice():
     current = int(time.time())
     with database(write=True) as db:
         row = one(db, """
-            SELECT n.id, n.kind AS notice_kind, n.attempts, t.id AS task_id, t.kind, t.room, t.due_on
+            SELECT n.id, n.kind AS notice_kind, n.attempts, t.id AS task_id, t.kind, t.room, t.due_on,
+                   CASE WHEN r.task IS NULL THEN NULL
+                        WHEN r.invoice IS NULL THEN 'opening' ELSE 'cutoff' END AS meter_request
             FROM task_notices n JOIN staff_tasks t ON t.id=n.task
+            LEFT JOIN meter_requests r ON r.task=t.id
             WHERE n.state='pending' AND n.next_attempt<=? AND t.state='open'
             ORDER BY n.next_attempt,n.id LIMIT 1
         """, (current,))
@@ -130,9 +174,12 @@ def deliver_notifications():
             return
         header = "Task reminder" if notice["notice_kind"] == "due" else "New staff task"
         location = f"Room {notice['room']}\n" if notice["room"] else ""
+        purpose = {"opening": "Record opening water and electricity readings for move-in",
+                   "cutoff": "Record water and electricity readings for the monthly invoice"}
+        instruction = purpose.get(notice["meter_request"], TASK_KINDS[notice["kind"]])
         message = (
             f"RoomRent · {header} #{notice['task_id']}\n"
-            f"{location}{TASK_KINDS[notice['kind']]}\nDue: {notice['due_on']}\nOpen Tasks in RoomRent."
+            f"{location}{instruction}\nDue: {notice['due_on']}\nOpen Tasks in RoomRent."
         )
         next_attempt = int(time.time())
         attempts = notice["attempts"] + 1

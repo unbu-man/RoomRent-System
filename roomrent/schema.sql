@@ -41,6 +41,11 @@ CREATE TABLE IF NOT EXISTS leases (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS room_current_lease ON leases(room)
     WHERE state IN ('reserved', 'active');
+CREATE TABLE IF NOT EXISTS room_registrations (
+    room TEXT PRIMARY KEY REFERENCES rooms,
+    tenant INTEGER NOT NULL REFERENCES tenants,
+    reported_move_in TEXT
+);
 
 CREATE TABLE IF NOT EXISTS meters (
     id INTEGER PRIMARY KEY,
@@ -189,3 +194,15 @@ CREATE TABLE IF NOT EXISTS task_notices (
     UNIQUE(task, kind)
 );
 CREATE INDEX IF NOT EXISTS task_notices_state_next ON task_notices(state, next_attempt);
+CREATE TABLE IF NOT EXISTS meter_requests (
+    task INTEGER PRIMARY KEY REFERENCES staff_tasks,
+    lease INTEGER NOT NULL REFERENCES leases,
+    invoice INTEGER REFERENCES invoices
+);
+CREATE TABLE IF NOT EXISTS invoice_template (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    monthly_title TEXT NOT NULL DEFAULT 'វិក្កយបត្រលេខ',
+    move_in_title TEXT NOT NULL DEFAULT 'វិក្កយបត្រចូលស្នាក់នៅ',
+    payment_note TEXT NOT NULL DEFAULT 'បើហួសគិត២០០០៛/ថ្ងៃ'
+);
+INSERT OR IGNORE INTO invoice_template (id) VALUES (1);

@@ -424,6 +424,82 @@ class RentWorkflow(unittest.TestCase):
             self.assertEqual(self.read("/api/tasks")["tasks"][0]["state"], "done")
             self.assertEqual(self.client.get("/print/move-in/1").status_code, 403)
 
+    def test_contact_import_links_rooms_without_creating_agreements(self):
+        self.setup_property()
+        workbook = load_workbook(io.BytesIO(self.client.get("/api/excel?template=true").content))
+        columns = [cell.value for cell in workbook["Tenants"][1]]
+        for room in ("001", "002"):
+            fields = {"room_number": room, "name": "Register example", "identity_number": "000012345",
+                      "move_in_date": "2025-01-01", "deposit": "25"}
+            workbook["Tenants"].append([fields.get(column) for column in columns])
+        buffer = io.BytesIO()
+        workbook.save(buffer)
+        payload = {"file": data_url(buffer.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+                   "contacts_only": True}
+        preview = self.write("/api/excel", payload)
+        self.assertFalse(preview["issues"])
+        self.assertEqual(len(preview["preview"]), 2)
+        self.assertEqual(self.read("/api/tenants"), [])
+        for _ in range(2):
+            self.assertTrue(self.write("/api/excel", {**payload, "apply": True})["applied"])
+        rooms = self.read("/api/overview")["rooms"][:2]
+        self.assertEqual([room["registered_name"] for room in rooms], ["Register example"] * 2)
+        self.assertEqual(len(self.read("/api/tenants")), 1)
+        self.assertEqual(self.read("/api/agreements"), [])
+        self.assertEqual(self.read("/api/invoices?include_move_in=true"), [])
+        self.login("staff")
+        self.assertNotIn("registered_name", self.read("/api/overview")["rooms"][0])
+
+    def test_staff_meter_tasks_move_in_invoice_and_template(self):
+        self.setup_property()
+        template = self.read("/api/invoice-template")
+        self.write("/api/invoice-template", {**template, "move_in_title": "Arrival & receipt"}, "PUT")
+        lease = self.book("Meter workflow tenant", "001", "2025-01-01")
+        start, end = "2025-01-01", "2025-02-01"
+        opening = f"/api/agreements/{lease}/opening-readings/request"
+        token = f"{1000 + secrets.randbelow(9000)}:{secrets.token_urlsafe(18)}"
+        with patch.dict(os.environ, {"ROOMRENT_TELEGRAM_TOKEN": token, "ROOMRENT_TELEGRAM_CHAT_ID": "-9000001"}), \
+                patch.object(tasks, "telegram_call") as telegram:
+            identifier = self.write(opening, {"on_date": start})["id"]
+            self.assertEqual(self.write(opening, {"on_date": start})["id"], identifier)
+            tasks.deliver_notifications()
+            telegram.assert_called_once()
+            self.assertIn("Room 001", telegram.call_args.args[1]["text"])
+            self.assertNotIn("Meter workflow tenant", telegram.call_args.args[1]["text"])
+            self.assertEqual(self.client.get(f"/print/move-in/{lease}").status_code, 422)
+            self.login("staff")
+            path = f"/api/tasks/{identifier}/readings"
+            meters = {row["kind"]: row["id"] for row in self.read(path)["meters"]}
+            wrong = next(row["id"] for row in self.read("/api/overview")["meters"] if row["room"] == "002")
+            self.write(path, {"meter": wrong, "value": "3"}, expected=422)
+            self.write(f"/api/tasks/{identifier}/complete", {}, expected=422)
+            self.assertFalse(self.write(path, {"meter": meters["electricity"], "value": "100"})["complete"])
+            self.assertTrue(self.write(path, {"meter": meters["water"], "value": "20"})["complete"])
+            self.login("owner")
+            self.write(f"/api/agreements/{lease}/move-in", {
+                "start_on": start, "rent_currency": "USD", "use_staff_readings": True,
+            })
+            self.write("/api/invoice-template", template, "PUT")
+            self.assertIn("Arrival &amp; receipt", self.client.get(f"/print/move-in/{lease}").text)
+            with patch("roomrent.app.today", return_value=date.fromisoformat(end)):
+                self.write("/api/invoices/generate", {})
+            board = self.read("/api/tasks")["tasks"]
+            cutoff = next(row for row in board if row["meter_request"] == "cutoff")
+            self.assertEqual(cutoff["due_on"], end)
+            tasks.deliver_notifications()
+            self.assertIn("monthly invoice", telegram.call_args.args[1]["text"])
+            invoices = self.read("/api/invoices?room=001&include_move_in=true")
+            self.assertEqual(len(invoices), 2)
+            self.assertEqual(next(row for row in invoices if row.get("type") == "move_in")["tenant_name"], "Meter workflow tenant")
+            invoice = next(row["id"] for row in invoices if row["status"] == "draft")
+            self.write(f"/api/invoices/{invoice}/issue", {}, expected=422)
+            self.login("staff")
+            for kind, value in (("electricity", "140"), ("water", "25")):
+                self.write(f"/api/tasks/{cutoff['id']}/readings", {"meter": meters[kind], "value": value})
+            self.login("owner")
+            self.write(f"/api/invoices/{invoice}/issue", {})
+            self.assertEqual(self.client.get(f"/print/invoice/{invoice}").status_code, 200)
+
     def test_meter_history_import_and_fixed_service_selection(self):
         self.setup_property()
         lease = self.book("Meter history example", "001", "2025-01-01")

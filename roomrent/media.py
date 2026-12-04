@@ -207,7 +207,9 @@ def bill_amount(value, currency):
 
 
 def invoice_document(db, invoice):
-    title = f"វិក្កយបត្រលេខ៖ RR-{invoice['id']:05}"
+    template = invoice.get("template", {})
+    heading = template.get("monthly_title", "វិក្កយបត្រលេខ")
+    title = f"{heading}៖ RR-{invoice['id']:05}"
     rows = []
     replacement = False
     prorated = False
@@ -250,7 +252,8 @@ def invoice_document(db, invoice):
         note += "<p class='notice'>ថ្លៃសេវាប្រចាំខែត្រូវបានគិតតាមចំនួនថ្ងៃ។</p>"
     issued_on = date.fromisoformat(invoice["issued_on"])
     issued = f"ថ្ងៃទី {issued_on.day} ខែ {issued_on.month} ឆ្នាំ {issued_on.year}"
-    due = f"សូមបង់ប្រាក់យ៉ាងយូរត្រឹមថ្ងៃទី {bill_date(invoice['due_on'])} បើហួសគិត២០០០៛/ថ្ងៃ"
+    payment_note = template.get("payment_note", "បើហួសគិត២០០០៛/ថ្ងៃ")
+    due = escape(f"សូមបង់ប្រាក់យ៉ាងយូរត្រឹមថ្ងៃទី {bill_date(invoice['due_on'])} {payment_note}".rstrip())
     return two_copy_bill(db, title, invoice, rows, invoice["totals"], issued, due, note=note, monthly=True)
 
 
@@ -288,7 +291,7 @@ def two_copy_bill(db, title, invoice, rows, totals, date_line, footer, *, note="
 {label}
 <header class="bill-head">{image}<div class="bill-property">
 <h1>{escape(business['business_name'])}</h1>
-<p>{escape(business['address'])}</p><h2>{title}</h2>
+<p>{escape(business['address'])}</p><h2>{escape(title)}</h2>
 </div><span class="bill-contact">{phone}</span></header>
 <div class="bill-content">
 <div class="bill-tenant"><span>ឈ្មោះអ្នកជួល៖ {escape(invoice['tenant_name'])}</span>
@@ -315,7 +318,8 @@ def two_copy_bill(db, title, invoice, rows, totals, date_line, footer, *, note="
 
 
 def move_in_document(db, bill):
-    title = f"វិក្កយបត្រចូលស្នាក់នៅ MI-{bill['lease']:05}"
+    heading = bill.get("template", {}).get("move_in_title", "វិក្កយបត្រចូលស្នាក់នៅ")
+    title = f"{heading} MI-{bill['lease']:05}"
     rows = []
     charges = (
         ("ថ្លៃបន្ទប់ប្រចាំខែ", bill_date(bill["billing_start_on"]), bill_date(bill["period_end"]),
