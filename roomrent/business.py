@@ -490,7 +490,7 @@ def current_services(db, lease):
 def invoice_by_id(db, invoice_id):
     return require(one(db, """
         SELECT i.*, l.room, l.rent, l.rent_currency, l.start_on, l.billing_start_on, l.end_on, l.billing_day,
-               t.name AS tenant_name, t.phone AS tenant_phone
+               t.name AS tenant_name, t.phone AS tenant_phone, t.gender AS tenant_gender
         FROM invoices i JOIN leases l ON i.lease=l.id JOIN tenants t ON l.tenant=t.id
         WHERE i.id=?
     """, (invoice_id,)), "Invoice not found.")
@@ -601,6 +601,7 @@ def draft_breakdown(db, invoice):
         "totals": sums, "issues": issues, "final": final,
         "business": {key: front[key] for key in ("business_name", "address", "phone", "payment_qr")},
         "tenant_name": invoice["tenant_name"], "tenant_phone": invoice["tenant_phone"],
+        "tenant_gender": invoice["tenant_gender"],
         "room": invoice["room"],
     }
 
@@ -630,6 +631,7 @@ def invoice_detail(db, invoice):
         answer.update(detail, payments=payments, balance=due)
         if invoice["status"] != "draft":
             answer["tenant_phone"] = detail.get("tenant_phone", "")
+            answer["tenant_gender"] = detail.get("tenant_gender", "")
     return answer
 
 

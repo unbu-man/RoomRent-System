@@ -75,8 +75,8 @@ class RentWorkflow(unittest.TestCase):
             key: {"rate": amount, "currency": "KHR"} for key, amount in rates.items()
         }}, "PUT")
 
-    def book(self, name, room, day, deposit="50"):
-        tenant = self.write("/api/tenants", {"name": name, "phone": "012345678"})["id"]
+    def book(self, name, room, day, deposit="50", *, gender=""):
+        tenant = self.write("/api/tenants", {"name": name, "phone": "012345678", "gender": gender})["id"]
         return self.write("/api/agreements", {
             "room": room, "tenant": tenant, "booked_on": day, "deposit": deposit,
             "deposit_currency": "USD", "deposit_on": day,
@@ -90,7 +90,7 @@ class RentWorkflow(unittest.TestCase):
 
     def test_monthly_invoice_payment_handover_and_refund(self):
         self.setup_property()
-        old = self.book("Example tenant", "001", "2025-01-01")
+        old = self.book("Example tenant", "001", "2025-01-01", gender="ស្រី")
         self.move(old, "move-in", "2025-01-01", "100", "20.0")
         meters = {item["kind"]: item["id"] for item in self.read("/api/overview")["meters"] if item["room"] == "001"}
         self.write("/api/invoices/generate", {})
@@ -109,13 +109,17 @@ class RentWorkflow(unittest.TestCase):
         self.assertEqual(self.read(f"/api/invoices/{invoice}")["balance"], {"USD": 2500, "KHR": 127000})
         html = self.client.get(f"/print/invoice/{invoice}")
         self.assertEqual(html.status_code, 200)
+        self.assertIn('<main class="bill-stack monthly">', html.text)
         self.assertEqual(html.text.count('class="bill-copy"'), 2)
         self.assertEqual(html.text.count("data:image/png;base64,"), 1)
+        tenant_copy, owner_copy = html.text.split('class="bill-copy"')[1:]
+        self.assertIn('alt="QR សម្រាប់បង់ប្រាក់"', tenant_copy)
+        self.assertNotIn('alt="QR សម្រាប់បង់ប្រាក់"', owner_copy)
         qr = self.read("/api/settings")["payment_qr"]
         self.assertEqual(self.client.get(f"/api/photos/{qr}").headers["Content-Type"], "image/png")
         for copy in ("ច្បាប់អ្នកជួល", "ច្បាប់ម្ចាស់ផ្ទះ"):
             self.assertEqual(html.text.count(copy), 1, copy)
-        for snippet in ("តម្លៃបង់ជារៀល", "តម្លៃបង់ជាដុល្លារ", "01/02/2025", "127,000 រៀល", "012345678"):
+        for snippet in ("តម្លៃបង់ជារៀល", "តម្លៃបង់ជាដុល្លារ", "01/02/2025", "127,000 រៀល", "012345678", "ភេទ៖ ស្រី"):
             self.assertEqual(html.text.count(snippet), 2, snippet)
         self.assertEqual(html.text.count("50.00 USD"), 4)
         self.assertIn("វិក្កយបត្រ", html.text)

@@ -103,6 +103,7 @@ def document(title, body, *, printing_tools=False):
 <style>
 {invoice_font()}
 @page {{ size: A4; margin: 10mm 12mm 12mm; }}
+@page monthly-invoice {{ size: A4; margin: 8.5mm 12mm 12mm; }}
 * {{ box-sizing: border-box }}
 body {{ margin: 0 auto; color: #171717; font: 12px/1.45 'RoomRent Siemreap', 'Khmer OS Siemreap', 'Noto Serif Khmer', serif; }}
 h1 {{ margin: 0; font-size: 19px }} h2 {{ margin: 2px 0; font-size: 15px }}
@@ -136,8 +137,34 @@ p {{ margin: 4px 0; overflow-wrap: anywhere }}
 .bill-bottom .sign {{ min-height: 18mm; margin: 1mm 0 2mm; text-align: center; }}
 .bill-due {{ color: #9a2828; font-style: italic; margin: auto 0 0; padding-top: 2mm; }}
 .notice {{ margin-top: 1mm; font-size: 9px; }}
+.monthly .bill-copy {{ min-height: 124.5mm; font-size: 13px; }}
+.monthly .bill-copy + .bill-copy {{ margin-top: 19mm; }}
+.monthly .copy-label {{ min-height: 4.8mm; margin: 0; font-size: 12px; }}
+.monthly .bill-copy + .bill-copy .copy-label {{ display: none; }}
+.monthly .bill-head {{ position: relative; display: flex; justify-content: center;
+                       min-height: 25.5mm; padding: 1mm 27mm; }}
+.monthly .bill-copy + .bill-copy .bill-head {{ min-height: 27.5mm; }}
+.monthly .bill-head img {{ position: absolute; left: .8mm; top: 50%; transform: translateY(-50%); }}
+.monthly .bill-contact {{ position: absolute; top: 2.5mm; right: 7mm; max-width: 37mm; font-size: 11px; }}
+.monthly .bill-property h1 {{ padding-inline: 12mm; font-size: 17px; }}
+.monthly .bill-property h2 {{ margin: 0; font-size: 13px; }}
+.monthly .bill-property p {{ margin: 1.2mm 0 0; font-size: 12px; }}
+.monthly .bill-content {{ margin-top: 4mm; }}
+.monthly .bill-copy + .bill-copy .bill-content {{ margin-top: 0; border-top: 0; }}
+.monthly .bill-tenant {{ flex-wrap: nowrap; gap: 1mm; padding: .6mm 2mm; }}
+.monthly .bill-tenant span:nth-child(1) {{ flex: 0 1 28%; min-width: 0; }}
+.monthly .bill-tenant span:nth-child(2) {{ flex: 0 1 9%; min-width: 0; }}
+.monthly .bill-tenant span:nth-child(3) {{ flex: 0 1 32%; min-width: 0; }}
+.monthly .bill-tenant strong {{ margin-left: 0; }}
+.monthly .bill-items th,.monthly .bill-items td {{ height: 7.25mm; padding-block: .5mm; }}
+.monthly .bill-items th {{ font-size: 12px; }}
+.monthly .bill-bottom {{ padding: .4mm 2mm 4mm; }}
+.monthly .bill-date {{ padding-right: 7mm; word-spacing: .35em; }}
+.monthly .bill-bottom .sign {{ justify-content: space-between; }}
+.monthly .sign span {{ width: 41%; }}
 .print-tools {{ display: none; }}
 @media print {{
+  .bill-stack.monthly {{ page: monthly-invoice; }}
   .bill-stack.compact {{ zoom: .89; }}
   .bill-stack.compact .bill-copy {{ min-height: 118mm; line-height: 1.32; }}
   .bill-stack.compact .bill-copy + .bill-copy {{ margin-top: 7mm; }}
@@ -159,6 +186,12 @@ p {{ margin: 4px 0; overflow-wrap: anywhere }}
   .bill-head {{ grid-template-columns: 15mm minmax(0,1fr) 20mm; }}
   .bill-head img {{ width: 15mm; height: 15mm; }}
   .bill-items th,.bill-items td {{ padding-inline: .5mm; font-size: 9px; }}
+  .monthly .bill-head {{ padding: 6mm 16mm 1mm; }}
+  .monthly .bill-contact {{ top: 1mm; right: 2mm; max-width: 50%; font-size: 9px; }}
+  .monthly .bill-property h1 {{ padding-inline: 0; }}
+  .monthly .bill-tenant {{ flex-wrap: wrap; font-size: 10px; }}
+  .monthly .bill-tenant span:nth-child(n) {{ flex-basis: 48%; }}
+  .monthly .bill-items td,.monthly .bill-items th {{ font-size: 9px; }}
 }}
 </style></head><body>{toolbar}{body}</body></html>"""
 
@@ -201,6 +234,8 @@ def invoice_document(db, invoice):
             for currency in ("KHR", "USD")
         )
         rows.append(f"<tr>{cells}{amounts}</tr>")
+    if not any(kind in lines for kind in ("wifi", "trash")):
+        rows.append(f"<tr><td>ផ្សេងៗ</td>{'<td></td>' * 5}</tr>")
     credit = invoice.get("advance_credit")
     if credit:
         amounts = "".join(
@@ -213,12 +248,14 @@ def invoice_document(db, invoice):
         note += "<p class='notice'>បានប្ដូរកុងទ័រក្នុងអំឡុងពេលនេះ។ ការប្រើប្រាស់សរុបគិតពីកុងទ័រទាំងពីរ។</p>"
     if prorated:
         note += "<p class='notice'>ថ្លៃសេវាប្រចាំខែត្រូវបានគិតតាមចំនួនថ្ងៃ។</p>"
-    issued = f"ថ្ងៃចេញវិក្កយបត្រ៖ {bill_date(invoice['issued_on'])}"
+    issued_on = date.fromisoformat(invoice["issued_on"])
+    issued = f"ថ្ងៃទី {issued_on.day} ខែ {issued_on.month} ឆ្នាំ {issued_on.year}"
     due = f"សូមបង់ប្រាក់យ៉ាងយូរត្រឹមថ្ងៃទី {bill_date(invoice['due_on'])}។"
-    return two_copy_bill(db, title, invoice, rows, invoice["totals"], issued, due, note=note)
+    return two_copy_bill(db, title, invoice, rows, invoice["totals"], issued, due, note=note, monthly=True)
 
 
-def two_copy_bill(db, title, invoice, rows, totals, date_line, footer, *, note="", total_label="សរុប", compact=False):
+def two_copy_bill(db, title, invoice, rows, totals, date_line, footer, *, note="", total_label="សរុប", compact=False,
+                  monthly=False):
     business = invoice["business"]
     qr = one(db, "SELECT jpg FROM photos WHERE id=? AND kind='payment_qr'", (business["payment_qr"],))
     qr_html = "<span></span>"
@@ -232,8 +269,16 @@ def two_copy_bill(db, title, invoice, rows, totals, date_line, footer, *, note="
     )
     body = []
     phone = f"ទូរស័ព្ទ៖ {escape(business['phone'])}" if business["phone"] else ""
-    tenant_phone = (f"<span>ទូរស័ព្ទ៖ {escape(invoice['tenant_phone'])}</span>"
-                    if invoice.get("tenant_phone") else "")
+    tenant_phone = escape(invoice.get("tenant_phone", ""))
+    tenant_details = f"<span>ទូរស័ព្ទ៖ {tenant_phone}</span>" if tenant_phone or monthly else ""
+    widths = (13.8, 15.6, 15.6, 16.9, 18.9, 19.2) if monthly else (13.5, 15.5, 15.5, 15.5, 20.5, 19.5)
+    columns = "".join(f'<col style="width:{width}%">' for width in widths)
+    description = '<th scope="col" aria-label="បរិយាយ"></th>' if monthly else '<th scope="col">បរិយាយ</th>'
+    total_heading = f'<th scope="row" colspan="4">{total_label}</th>'
+    if monthly:
+        gender = escape(invoice.get("tenant_gender", ""))
+        tenant_details = f"<span>ភេទ៖ {gender}</span>{tenant_details}"
+        total_heading = f'<th scope="row">{total_label}</th><td></td><td></td><td></td>'
     for copy, image in (("ច្បាប់អ្នកជួល", qr_html), ("ច្បាប់ម្ចាស់ផ្ទះ", "<span></span>")):
         body.append(f"""<section class="bill-copy">
 <p class="copy-label">{copy}</p>
@@ -243,12 +288,11 @@ def two_copy_bill(db, title, invoice, rows, totals, date_line, footer, *, note="
 </div><span class="bill-contact">{phone}</span></header>
 <div class="bill-content">
 <div class="bill-tenant"><span>ឈ្មោះអ្នកជួល៖ {escape(invoice['tenant_name'])}</span>
-{tenant_phone}<strong>បន្ទប់លេខ {escape(invoice['room'])}</strong></div>
-<table class="bill-items"><colgroup><col style="width:13.5%"><col style="width:15.5%"><col style="width:15.5%">
-<col style="width:15.5%"><col style="width:20.5%"><col style="width:19.5%"></colgroup>
-<thead><tr><th scope="col">បរិយាយ</th><th scope="col">លេខចាស់</th><th scope="col">លេខថ្មី</th>
+{tenant_details}<strong>បន្ទប់លេខ {escape(invoice['room'])}</strong></div>
+<table class="bill-items"><colgroup>{columns}</colgroup>
+<thead><tr>{description}<th scope="col">លេខចាស់</th><th scope="col">លេខថ្មី</th>
 <th scope="col">ចំនួនប្រើ</th><th scope="col">តម្លៃបង់ជារៀល</th><th scope="col">តម្លៃបង់ជាដុល្លារ</th></tr></thead>
-<tbody>{''.join(rows)}</tbody><tfoot><tr><th scope="row" colspan="4">{total_label}</th>{total_cells}</tr></tfoot></table>
+<tbody>{''.join(rows)}</tbody><tfoot><tr>{total_heading}{total_cells}</tr></tfoot></table>
 <div class="bill-bottom"><p class="bill-date">{date_line}</p>
 {note}<div class="sign"><span>អ្នកបង់ប្រាក់</span><span>អ្នកទទួលប្រាក់</span></div>
 <p class="bill-due">{footer}</p>
@@ -258,7 +302,11 @@ def two_copy_bill(db, title, invoice, rows, totals, date_line, footer, *, note="
         (business["phone"], 26), (invoice["tenant_name"], 70),
         (invoice.get("tenant_phone", ""), 26),
     ))
-    stack = "bill-stack compact" if compact else "bill-stack"
+    stack = "bill-stack"
+    if monthly:
+        stack += " monthly"
+    if compact:
+        stack += " compact"
     return document(title, f'<main class="{stack}">{"".join(body)}</main>', printing_tools=True)
 
 
