@@ -250,7 +250,7 @@ def invoice_document(db, invoice):
         note += "<p class='notice'>ថ្លៃសេវាប្រចាំខែត្រូវបានគិតតាមចំនួនថ្ងៃ។</p>"
     issued_on = date.fromisoformat(invoice["issued_on"])
     issued = f"ថ្ងៃទី {issued_on.day} ខែ {issued_on.month} ឆ្នាំ {issued_on.year}"
-    due = f"សូមបង់ប្រាក់យ៉ាងយូរត្រឹមថ្ងៃទី {bill_date(invoice['due_on'])}។"
+    due = f"សូមបង់ប្រាក់យ៉ាងយូរត្រឹមថ្ងៃទី {bill_date(invoice['due_on'])} បើហួសគិត២០០០៛/ថ្ងៃ"
     return two_copy_bill(db, title, invoice, rows, invoice["totals"], issued, due, note=note, monthly=True)
 
 

@@ -121,6 +121,7 @@ class RentWorkflow(unittest.TestCase):
             self.assertEqual(html.text.count(copy), 1, copy)
         for snippet in ("តម្លៃបង់ជារៀល", "តម្លៃបង់ជាដុល្លារ", "01/02/2025", "127,000 រៀល", "012345678", "ភេទ៖ ស្រី"):
             self.assertEqual(html.text.count(snippet), 2, snippet)
+        self.assertEqual(html.text.count(" បើហួសគិត២០០០៛/ថ្ងៃ</p>"), 2)
         self.assertEqual(html.text.count("50.00 USD"), 4)
         self.assertIn("វិក្កយបត្រ", html.text)
         self.move(old, "move-out", "2025-02-10", "235", "28.3")
