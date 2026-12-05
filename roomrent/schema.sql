@@ -41,6 +41,12 @@ CREATE TABLE IF NOT EXISTS leases (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS room_current_lease ON leases(room)
     WHERE state IN ('reserved', 'active');
+CREATE TABLE IF NOT EXISTS agreement_documents (
+    lease INTEGER PRIMARY KEY REFERENCES leases,
+    mime TEXT NOT NULL CHECK (mime IN ('image/jpeg', 'application/pdf')),
+    content BLOB NOT NULL,
+    uploaded_on TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS room_registrations (
     room TEXT PRIMARY KEY REFERENCES rooms,
     tenant INTEGER NOT NULL REFERENCES tenants,

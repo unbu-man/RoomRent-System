@@ -89,6 +89,37 @@ class RentWorkflow(unittest.TestCase):
             "readings": {"electricity": {"value": electric}, "water": {"value": water}},
         })
 
+    def test_signed_agreement_stays_with_lease_and_requires_owner(self):
+        self.setup_property()
+        old = self.book("Previous tenant", "001", "2025-01-01")
+        path = f"/api/agreements/{old}/document"
+        self.assertIsNone(self.read(f"/api/agreements/{old}")["document"])
+        self.write(path, {"file": display_photo("Agreement")}, "PUT")
+        photo = self.client.get(path)
+        self.assertEqual(photo.headers["Content-Type"], "image/jpeg")
+        self.assertTrue(photo.headers["Content-Disposition"].startswith("inline"))
+        self.assertEqual(self.read(f"/api/agreements/{old}")["document"]["uploaded_on"], self.now)
+
+        buffer = io.BytesIO()
+        Image.new("RGB", (200, 300), "white").save(buffer, "PDF")
+        pdf = buffer.getvalue()
+        self.write(path, {"file": data_url(pdf, "application/pdf")}, "PUT")
+        self.write(path, {"file": data_url(b"not a PDF", "application/pdf")}, "PUT", expected=422)
+        downloaded = self.client.get(f"{path}?download=true")
+        self.assertEqual(downloaded.headers["Content-Disposition"], f'attachment; filename="agreement-{old}.pdf"')
+        self.assertEqual(downloaded.headers["Content-Type"], "application/pdf")
+        self.assertEqual(downloaded.content, pdf)
+
+        self.move(old, "move-in", "2025-01-01", "10", "20")
+        self.move(old, "move-out", "2025-02-01", "11", "21")
+        new = self.book("New tenant", "001", "2025-02-01")
+        self.assertIsNone(self.read(f"/api/agreements/{new}")["document"])
+        self.assertEqual(self.client.get(path).content, pdf)
+
+        self.login("staff")
+        self.assertEqual(self.client.get(path).status_code, 403)
+        self.write(path, {"file": data_url(pdf, "application/pdf")}, "PUT", expected=403)
+
     def test_monthly_invoice_payment_handover_and_refund(self):
         self.setup_property()
         old = self.book("Example tenant", "001", "2025-01-01", gender="ស្រី")

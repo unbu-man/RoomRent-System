@@ -1,4 +1,5 @@
 import base64
+import binascii
 import io
 import os
 import re
@@ -13,13 +14,31 @@ import zxingcpp
 from PIL import Image, ImageOps
 from playwright.sync_api import Error as BrowserError, sync_playwright
 
-from .store import FormError, money_text, one, photo_bytes, photo_mime_type, require
+from .store import MAX_PHOTO_BYTES, FormError, money_text, one, photo_bytes, photo_mime_type, require
 
 KHMER_DIGITS = str.maketrans("០១២៣៤៥៦៧៨៩", "0123456789")
 LABELS = {
     "rent": "ថ្លៃបន្ទប់", "electricity": "ថ្លៃភ្លើង", "water": "ថ្លៃទឹក",
     "wifi": "ថ្លៃវ៉ាយហ្វាយ", "trash": "ថ្លៃសំរាម",
 }
+
+def agreement_document(value):
+    if not isinstance(value, str) or len(value) > MAX_PHOTO_BYTES * 4 // 3 + 100:
+        raise FormError("Choose a photo or PDF up to 6 MB.")
+    header, _, encoded = value.partition(",")
+    if header.startswith("data:image/"):
+        return "image/jpeg", photo_bytes(value)
+    if header != "data:application/pdf;base64":
+        raise FormError("Choose a JPEG, PNG, WebP, or PDF file.")
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+    except binascii.Error as error:
+        raise FormError("This PDF could not be read.") from error
+    if len(raw) > MAX_PHOTO_BYTES:
+        raise FormError("Choose a photo or PDF up to 6 MB.")
+    if not raw.startswith(b"%PDF-") or not raw.rstrip().endswith(b"%%EOF"):
+        raise FormError("This PDF could not be read.")
+    return "application/pdf", raw
 
 
 def read_meter_qr(value):

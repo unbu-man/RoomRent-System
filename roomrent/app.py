@@ -232,7 +232,7 @@ def floors(body: dict, user=Depends(owner)):
 def tenants(user=Depends(owner)):
     with database() as db:
         return many(db, """
-            SELECT t.id,t.name,t.phone,t.telegram,t.bank,
+            SELECT t.id,t.name,t.phone,t.telegram,t.bank,t.gender,
             (SELECT group_concat(room,', ') FROM (
                 SELECT room FROM leases l WHERE l.tenant=t.id AND l.state IN ('reserved','active')
                 UNION SELECT room FROM room_registrations r WHERE r.tenant=t.id
@@ -278,6 +278,7 @@ def agreement(lease_id: int, user=Depends(owner)):
         item = ledger.lease_by_id(db, lease_id)
         settlements, held = ledger.deposit_balance(db, item)
         item.update(settlements=settlements, held=held, vacancy=ledger.vacancy_usage(db, item))
+        item["document"] = one(db, "SELECT uploaded_on FROM agreement_documents WHERE lease=?", (lease_id,))
         profile = one(db, """
             SELECT name,gender,phone,telegram,identity_number,identity_photo,bank,bank_holder,bank_account
             FROM tenants WHERE id=?
@@ -297,6 +298,30 @@ def agreement(lease_id: int, user=Depends(owner)):
             bill = ledger.move_in_bill(db, item)
             item["move_in_bill"] = {key: bill[key] for key in ("advance", "remaining", "refund")}
         return item
+
+
+@app.put("/api/agreements/{lease_id}/document")
+def upload_agreement_document(lease_id: int, body: dict, user=Depends(owner)):
+    mime, content = media.agreement_document(body.get("file"))
+    with database(write=True) as db:
+        ledger.lease_by_id(db, lease_id)
+        db.execute("""
+            INSERT INTO agreement_documents (lease,mime,content,uploaded_on) VALUES (?,?,?,?)
+            ON CONFLICT(lease) DO UPDATE SET mime=excluded.mime,content=excluded.content,uploaded_on=excluded.uploaded_on
+        """, (lease_id, mime, content, today().isoformat()))
+    return {"ok": True}
+
+
+@app.get("/api/agreements/{lease_id}/document")
+def get_agreement_document(lease_id: int, download: bool = False, user=Depends(owner)):
+    with database() as db:
+        document = require(one(db, "SELECT mime,content FROM agreement_documents WHERE lease=?", (lease_id,)),
+                           "No signed agreement has been uploaded.")
+    extension = "pdf" if document["mime"] == "application/pdf" else "jpg"
+    disposition = "attachment" if download else "inline"
+    return Response(document["content"], media_type=document["mime"], headers={
+        "Content-Disposition": f'{disposition}; filename="agreement-{lease_id}.{extension}"',
+    })
 
 
 @app.post("/api/agreements")

@@ -5,7 +5,7 @@ const modal = document.querySelector("#dialog");
 const toast = document.querySelector("#toast");
 const state = {session: null, overview: null, page: "", floor: "", meterFloor: "", excel: null, meterImport: null,
   tenantImport: null, billSearch: "", billFilter: "", billFrom: "", billTo: "", roomSearch: "", roomFilter: "",
-  accountingMonth: "", accounting: null};
+  accountingMonth: "", accounting: null, tenantDetails: false, billReportMonth: ""};
 const icons = {
   house: '<path d="M3 10 12 3l9 7v10H3z"/><path d="M9 20v-7h6v7"/>',
   grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
@@ -117,6 +117,8 @@ function showLogin() {
   state.meterImport = null;
   state.tenantImport = null;
   state.accounting = null;
+  state.tenantDetails = false;
+  state.billReportMonth = "";
   root.innerHTML = `<main class="login"><section class="login-card"><div class="login-heading"><span class="mark">${icon("house")}</span>${languageControl()}</div>
   <h1>RoomRent</h1><p class="muted">${tx("Sign in to manage rooms and readings.")}</p>
   <form id="login-form">
@@ -262,10 +264,13 @@ function filterRoomCards() {
   root.querySelector("#room-none").hidden = matches;
 }
 function tenantsView(tenants) {
+  const show = state.tenantDetails;
   return head("Tenants", "Register tenants and manage their contact records.",
     link("Excel import", "#tenant-import") + action("Register tenant", "tenant", {classes: "primary", icon: "plus"})) + panel("Tenant register",
-    table(["Tenant", "Phone", "Telegram", "Current rooms", ""], tenants.map(item => [
-      esc(item.name), esc(item.phone), esc(item.telegram || "—"), esc(item.rooms || "—"),
+    `<label class="inline tenant-detail-toggle"><input type="checkbox" id="tenant-details" ${show ? "checked" : ""}> ${tx("Show contact details")}</label>` +
+    table(["Tenant", "Current rooms", ...(show ? ["Phone", "Telegram", "Gender"] : []), ""], tenants.map(item => [
+      esc(item.name), esc(item.rooms || "—"),
+      ...(show ? [esc(item.phone || "—"), esc(item.telegram || "—"), esc(item.gender || "—")] : []),
       action("Open", "tenant", {id: item.id, classes: "small"}),
     ]), "No tenants have been registered."), link("Excel records", "#excel", "small"));
 }
@@ -399,7 +404,8 @@ function billingView(invoices) {
   const monthLabel = new Intl.DateTimeFormat(uiLanguage === "km" ? "km-KH" : "en-GB", {
     month: "long", year: "numeric", timeZone: "UTC",
   });
-  return head("Bills", "", `<a class="btn" href="/print/test-invoice" target="_blank" rel="noopener">${icon("print")}${tx("Test print")}</a>` +
+  return head("Bills", "", action("Monthly bill report", "bill-report", {icon: "sheet"}) +
+    `<a class="btn" href="/print/test-invoice" target="_blank" rel="noopener">${icon("print")}${tx("Test print")}</a>` +
     action("Edit invoice template", "invoice-template", {icon: "gear"}) + action("Generate due drafts", "generate", {icon: "plus"})) +
     `<section class="panel"><div class="filters bill-filters">
       <input type="search" placeholder="${tx("Find room, tenant, invoice or date")}" aria-label="${tx("Find room, tenant, invoice or date")}" id="bill-search" value="${esc(state.billSearch)}">
@@ -413,6 +419,49 @@ function billingView(invoices) {
     <div class="bill-list" id="bill-list">${[...timeline].map(([month, rows]) => `<section data-bill-month>
       <h2 class="bill-month">${esc(monthLabel.format(new Date(`${month}-01T00:00:00Z`)))}</h2>${rows.join("")}</section>`).join("")}</div>
     <div class="empty" id="bill-none" ${invoices.length ? "hidden" : ""}>${tx(invoices.length ? "No bills match." : "Complete a tenant move-in to create the first invoice.")}${invoices.length ? "" : `<div>${link("Open rooms", "#rooms", "small")}</div>`}</div></section>`;
+}
+
+async function openBillReport() {
+  const invoices = await api("/api/invoices");
+  const currentMonth = currentDay().slice(0, 7);
+  const container = dialog("Monthly bill report",
+    input("Reporting month", "bill_report_month", state.billReportMonth || currentMonth,
+      'type="month" min="2000-01" max="2100-12" required') +
+    `<p class="muted">${tx("Includes regular and final bills issued during the selected month. Amounts applied and balances are current.")}</p>
+    <div id="bill-report-summary" aria-live="polite"></div>`, true);
+  const month = container.querySelector('[name="bill_report_month"]');
+  const summary = container.querySelector("#bill-report-summary");
+  const update = () => {
+    if (!month.validity.valid) {
+      summary.innerHTML = empty("Choose a reporting month.");
+      return;
+    }
+    state.billReportMonth = month.value;
+    const issued = invoices.filter(item => item.status === "issued" && item.issued_on?.slice(0, 7) === month.value);
+    const drafts = invoices.filter(item => item.status === "draft" && item.period_end.slice(0, 7) === month.value).length;
+    const totals = {USD: 0, KHR: 0};
+    const applied = {USD: 0, KHR: 0};
+    const balances = {USD: 0, KHR: 0};
+    const rows = issued.map(item => {
+      const payments = Object.fromEntries(currencies.map(([currency]) => {
+        const billed = item.totals[currency] || 0;
+        const due = item.balance[currency] || 0;
+        totals[currency] += billed;
+        balances[currency] += due;
+        applied[currency] += billed - due;
+        return [currency, billed - due];
+      }));
+      return [esc(invoiceReference(item)), esc(item.room), esc(item.tenant_name), twoMoney(item.totals),
+        twoMoney(payments), twoMoney(item.balance)];
+    });
+    summary.innerHTML = `<div class="expense-totals">${metric("Total billed", twoMoney(totals))}
+      ${metric("Payments and credits applied", twoMoney(applied))}${metric("Outstanding balance", twoMoney(balances))}
+      ${metric("Issued bills", issued.length)}</div>
+      <p class="muted">${tx("Drafts with a cutoff this month: {count}", {count: drafts})}</p>` +
+      table(["Invoice", "Room", "Tenant", "Invoice total", "Applied", "Amount due"], rows, "No bills were issued this month.");
+  };
+  month.addEventListener("change", update);
+  update();
 }
 
 function filterBills() {
@@ -932,12 +981,31 @@ async function openAgreement(id) {
       ["Unused rent credit", money(record.move_in_bill.remaining, record.rent_currency)],
     ] : []),
     ...(record.move_in_bill?.refund ? [["Unused rent refunded", money(record.move_in_bill.refund, record.rent_currency)]] : []),
-  ]) + `<div class="actions">${[...tools, ...readingTools].join("")}</div>` +
+  ]) + `<div class="actions">${[...tools, ...readingTools].join("")}</div>` + agreementDocument(record) +
     (record.vacancy ? `<p class="notice">${tx("Vacancy usage {from} → {to}", record.vacancy)} ·
        ${utilityKeys.map(key => `${esc(record.vacancy.usage[key] ?? "—")} ${unit(key)}`).join(" · ")}</p>` : "") +
     `<hr class="divider"><h3>${tx("Room invoices")}</h3>` + roomInvoiceTable(invoices) +
     `<hr class="divider"><h3>${tx("Deposit history")}</h3>` +
     table(["Action", "Amount", "Date", "Details", ""], settlements, "No deposit settlements yet."), true);
+}
+function agreementDocument(record) {
+  const path = `/api/agreements/${record.id}/document`;
+  return `<hr class="divider"><h3>${tx("Signed agreement")}</h3>` +
+    (record.document ? `<p class="muted">${tx("Uploaded on {date}", {date: record.document.uploaded_on})}</p>`
+      : `<p class="muted">${tx("No signed agreement has been uploaded.")}</p>`) +
+    `<div class="actions">${record.document ? `<a class="btn" href="${path}" target="_blank" rel="noopener">${tx("View agreement")}</a>` +
+      link("Download agreement", `${path}?download=true`) : ""}${action(record.document ? "Replace signed agreement" : "Upload signed agreement",
+      "upload-agreement", {id: record.id, icon: "up"})}</div>`;
+}
+function uploadAgreement(id) {
+  formDialog("Upload signed agreement",
+    `<label>${tx("Photo or PDF")}<input name="file" type="file" accept="image/jpeg,image/png,image/webp,application/pdf" required></label>
+     <p class="muted">${tx("Choose one photo or PDF up to 6 MB. Use one PDF for multiple pages.")}</p>`,
+    "Save agreement file", async form => {
+      await put(`/api/agreements/${id}/document`, {file: await dataUrl(byName(form, "file").files[0])});
+      message("Signed agreement saved.");
+      await openAgreement(id);
+    });
 }
 function roomInvoiceTable(invoices) {
   return table(["Invoice", "Tenant", "Period", "Status", ""], invoices.map(item => [
@@ -1314,6 +1382,7 @@ const handlers = {
   book: (id, key) => openBooking(key),
   "book-new-tenant": (_, room) => openTenant(null, room ?? ""),
   agreement: openAgreement,
+  "upload-agreement": uploadAgreement,
   services: openServices,
   "move-in": id => openHandover(id, true),
   "opening-request": requestOpeningReadings,
@@ -1328,6 +1397,7 @@ const handlers = {
   "replace-meter": openReplacement,
   "correct-reading": (_, key) => openCorrectReading(key),
   invoice: openInvoice,
+  "bill-report": openBillReport,
   "invoice-template": editInvoiceTemplate,
   "clear-bill-dates": () => {
     state.billFrom = root.querySelector("#bill-from").value = "";
@@ -1423,6 +1493,11 @@ root.addEventListener("change", event => {
   if (field.id === "bill-filter") {
     state.billFilter = field.value;
     filterBills();
+    return;
+  }
+  if (field.id === "tenant-details") {
+    state.tenantDetails = field.checked;
+    render().then(() => root.querySelector("#tenant-details")?.focus()).catch(error => message(error.message));
     return;
   }
   if (field.id === "bill-from" || field.id === "bill-to") {
