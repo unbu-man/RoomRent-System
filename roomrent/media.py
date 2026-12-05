@@ -339,7 +339,7 @@ def two_copy_bill(db, title, invoice, rows, totals, date_line, footer, *, note="
     qr_label = business.get("payment_qr_label", "") if monthly and image else ""
     account_label = f'<p class="copy-label payment-account">{escape(qr_label)}</p>' if qr_label else ""
     for renter, copy in ((True, "ច្បាប់អ្នកជួល"), (False, "ច្បាប់ម្ចាស់ផ្ទះ")):
-        qr_markup = qr_html if renter else "<span></span>"
+        qr_markup = qr_html if renter or monthly else "<span></span>"
         label = account_label if renter and account_label else f'<p class="copy-label">{copy}</p>'
         body.append(f"""<section class="bill-copy" aria-label="{copy}">
 {label}

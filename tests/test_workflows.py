@@ -144,11 +144,11 @@ class RentWorkflow(unittest.TestCase):
         self.assertEqual(html.status_code, 200)
         self.assertIn('<main class="bill-stack monthly">', html.text)
         self.assertEqual(html.text.count('class="bill-copy"'), 2)
-        self.assertEqual(html.text.count("data:image/png;base64,"), 1)
+        self.assertEqual(html.text.count("data:image/png;base64,"), 2)
         tenant_copy, owner_copy = html.text.split('class="bill-copy"')[1:]
         self.assertIn('alt="QR សម្រាប់បង់ប្រាក់"', tenant_copy)
         self.assertIn('<p class="copy-label payment-account">Example Bank &amp; Owner</p>', tenant_copy)
-        self.assertNotIn('alt="QR សម្រាប់បង់ប្រាក់"', owner_copy)
+        self.assertIn('alt="QR សម្រាប់បង់ប្រាក់"', owner_copy)
         self.assertNotIn('Example Bank &amp; Owner', owner_copy)
         self.assertEqual(html.text.count("វិក្កយបត្រលេខ៖ 001</h2>"), 2)
         qr = self.read("/api/settings")["payment_qr"]
@@ -557,7 +557,7 @@ class RentWorkflow(unittest.TestCase):
         self.assertEqual(html.text.count("TEST PRINT · DO NOT PAY"), 2)
         self.assertIn("Sample &amp; receipt", html.text)
         self.assertIn("id=\"print-page\"", html.text)
-        self.assertEqual(html.text.count('alt="QR សាកល្បង"'), 1)
+        self.assertEqual(html.text.count('alt="QR សាកល្បង"'), 2)
         payment_qr = self.read("/api/settings")["payment_qr"]
         photo = self.client.get(f"/api/photos/{payment_qr}").content
         self.assertNotIn(data_url(photo, "image/png"), html.text)
