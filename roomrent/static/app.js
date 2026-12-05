@@ -4,7 +4,7 @@ const root = document.querySelector("#root");
 const modal = document.querySelector("#dialog");
 const toast = document.querySelector("#toast");
 const state = {session: null, overview: null, page: "", floor: "", meterFloor: "", excel: null, meterImport: null,
-  billSearch: "", billFilter: "", billFrom: "", billTo: ""};
+  tenantImport: null, billSearch: "", billFilter: "", billFrom: "", billTo: ""};
 const icons = {
   house: '<path d="M3 10 12 3l9 7v10H3z"/><path d="M9 20v-7h6v7"/>',
   grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
@@ -32,7 +32,7 @@ function icon(name) {
 const pages = {
   overview: ["Home", "house"], rooms: ["Rooms", "room"], tenants: ["Tenants", "users"],
   meters: ["Meters", "meter"], billing: ["Bills", "bill"], tasks: ["Tasks", "tasks"], excel: ["Excel records", "sheet"],
-  settings: ["Settings", "gear"],
+  settings: ["Settings", "gear"], "tenant-import": ["Excel import", "sheet"],
 };
 const mainPages = ["overview", "rooms", "meters", "tasks", "billing"];
 const adminPages = ["tenants", "excel", "settings"];
@@ -114,6 +114,7 @@ function languageControl() {
 function showLogin() {
   if (modal.open) modal.close();
   state.meterImport = null;
+  state.tenantImport = null;
   root.innerHTML = `<main class="login"><section class="login-card"><div class="login-heading"><span class="mark">${icon("house")}</span>${languageControl()}</div>
   <h1>RoomRent</h1><p class="muted">${tx("Sign in to manage rooms and readings.")}</p>
   <form id="login-form">
@@ -169,7 +170,7 @@ async function render() {
   state.overview = overview;
   const views = {
     overview: overviewView, rooms: roomsView, tenants: tenantsView, meters: metersView,
-    billing: billingView, excel: excelView, settings: settingsView, tasks: tasksView,
+    billing: billingView, excel: excelView, settings: settingsView, tasks: tasksView, "tenant-import": tenantImportView,
   };
   shell(page, views[page](content));
   if (page === "billing") filterBills();
@@ -230,11 +231,41 @@ function roomsView(agreements) {
 }
 function tenantsView(tenants) {
   return head("Tenants", "Register tenants and manage their contact records.",
-    action("Register tenant", "tenant", {classes: "primary", icon: "plus"})) + panel("Tenant register",
+    link("Excel import", "#tenant-import") + action("Register tenant", "tenant", {classes: "primary", icon: "plus"})) + panel("Tenant register",
     table(["Tenant", "Phone", "Telegram", "Current rooms", ""], tenants.map(item => [
       esc(item.name), esc(item.phone), esc(item.telegram || "—"), esc(item.rooms || "—"),
       action("Open", "tenant", {id: item.id, classes: "small"}),
     ]), "No tenants have been registered."), link("Excel records", "#excel", "small"));
+}
+
+function tenantImportView() {
+  const result = state.tenantImport?.result;
+  const upload = `<form id="tenant-workbook-import">
+    <label>${tx("Tenant workbook")}<input type="file" name="file" accept=".xlsx" required></label>
+    <p class="muted">${tx("Keep the column names and any existing tenant IDs. Blank contact cells keep saved values.")}</p>
+    <div class="actions"><button class="btn primary" type="submit">${tx("Preview workbook")}</button>
+    ${link("Download editable workbook", "/api/excel/tenant-contacts")}</div>
+    <p class="form-error" role="alert"></p></form>`;
+  const sections = result ? tenantImportPreview(result) : "";
+  return head("Tenant Excel import", "Download the register or upload an edited workbook.", link("Back to tenants", "#tenants")) +
+    panel("Tenant workbook", upload) + `<div id="tenant-import-preview">${sections}</div>`;
+}
+
+function tenantImportPreview(result) {
+  const fields = {name: "Full name", phone: "Phone number", gender: "Gender", telegram: "Telegram",
+    identity_number: "ID number", move_in_date: "Reported move-in"};
+  const changes = {new: "New tenant", updated: "Update", linked: "Link room", unchanged: "Unchanged"};
+  const rows = result.preview.map(item => [esc(item.room || "—"), esc(item.name), tx(changes[item.status]),
+    item.changes.map(change => change.field === "identity_number" ? tx("ID number added") :
+      `${tx(fields[change.field])} ${esc(change.before || "—")} → ${esc(change.after)}`).join("<br>") || "—"]);
+  const problems = result.issues.length ? `<ul class="notice">${result.issues.map(issue => `<li>${esc(localizeIssue(issue))}</li>`).join("")}</ul>` : "";
+  const floors = result.floor_changes.length ? `<h3>${tx("Floor changes")}</h3>` + table(["Room", "From", "To"],
+    result.floor_changes.map(item => [esc(item.room), esc(label(item.before || "unknown")), esc(label(item.after))]), "") : "";
+  const hasChanges = result.floor_changes.length || result.preview.some(item => item.status !== "unchanged");
+  const actions = result.preview_token && hasChanges ? `<div class="actions">${action("Apply import", "apply-tenant-workbook", {classes: "primary"})}</div>` : "";
+  const noChanges = !result.issues.length && !hasChanges ? `<p class="muted">${tx("No changes to apply.")}</p>` : "";
+  return panel("Import preview", problems + table(["Room", "Tenant", "Action", "Changes"], rows, "No tenant rows.") +
+    floors + noChanges + actions);
 }
 function metersView() {
   const {meters} = state.overview;
@@ -1140,7 +1171,7 @@ function excelView() {
   </form>`;
   return head("Excel records", "Import meter history and manage tenant spreadsheets.") +
     panel("Import meter history", meterImportView()) +
-    `<div class="split even">${panel("Import tenant records", upload + preview)}${panel("Export tenant records", exportForm)}</div>`;
+    `<div class="split even">${panel("Import tenant records", upload + preview, link("Excel import", "#tenant-import", "small"))}${panel("Export tenant records", exportForm)}</div>`;
 }
 function meterImportView() {
   const result = state.meterImport?.result;
@@ -1199,7 +1230,8 @@ function settingsView(settings) {
 const handlers = {
   logout: async () => {
     await api("/api/logout", {});
-    Object.assign(state, {session: null, excel: null, meterImport: null, billSearch: "", billFilter: "", billFrom: "", billTo: ""});
+    Object.assign(state, {session: null, excel: null, meterImport: null, tenantImport: null,
+      billSearch: "", billFilter: "", billFrom: "", billTo: ""});
     showLogin();
   },
   close: () => modal.close(),
@@ -1264,6 +1296,20 @@ const handlers = {
     state.excel = result.applied ? null : {...current, result};
     await done(result.applied ? "Workbook imported." : "Review the workbook issues before importing.");
   },
+  "apply-tenant-workbook": async () => {
+    const current = state.tenantImport;
+    if (!current?.result.preview_token) return;
+    const button = root.querySelector('[data-action="apply-tenant-workbook"]');
+    button.disabled = true;
+    try {
+      const result = await api("/api/excel/tenant-contacts", {file: current.file, apply: true,
+        preview_token: current.result.preview_token});
+      state.tenantImport = result.applied ? null : {...current, result};
+      await done(result.applied ? "Tenant workbook imported." : "Review the workbook issues before importing.");
+    } finally {
+      button.disabled = false;
+    }
+  },
   "apply-meter-import": async () => {
     const current = state.meterImport;
     if (!current) return;
@@ -1284,6 +1330,11 @@ document.addEventListener("click", async event => {
 });
 root.addEventListener("change", event => {
   const field = event.target;
+  if (field.form?.id === "tenant-workbook-import" && field.name === "file") {
+    state.tenantImport = null;
+    root.querySelector("#tenant-import-preview").replaceChildren();
+    return;
+  }
   if (field.id === "language-select") {
     setLanguage(field.value);
     if (state.session) {
@@ -1320,7 +1371,7 @@ root.addEventListener("input", event => {
 });
 root.addEventListener("submit", async event => {
   const form = event.target;
-  if (!["property-settings", "rates-settings", "excel-import", "excel-export", "meter-import"].includes(form.id)) return;
+  if (!["property-settings", "rates-settings", "excel-import", "excel-export", "meter-import", "tenant-workbook-import"].includes(form.id)) return;
   event.preventDefault();
   const values = formValues(form);
   const errorLine = form.querySelector(".form-error");
@@ -1342,6 +1393,11 @@ root.addEventListener("submit", async event => {
       const contactsOnly = values.mode === "contacts";
       const result = await api("/api/excel", {file, contacts_only: contactsOnly});
       state.excel = {file, result, contactsOnly};
+      await render();
+    } else if (form.id === "tenant-workbook-import") {
+      const file = await dataUrl(values.file);
+      const result = await api("/api/excel/tenant-contacts", {file});
+      state.tenantImport = {file, result};
       await render();
     } else if (form.id === "meter-import") {
       const file = await dataUrl(values.file);

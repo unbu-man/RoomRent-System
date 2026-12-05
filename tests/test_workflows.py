@@ -469,6 +469,63 @@ class RentWorkflow(unittest.TestCase):
         self.login("staff")
         self.assertEqual(self.client.get(path).status_code, 403)
 
+    def test_tenant_excel_can_add_and_update_contacts_after_preview(self):
+        self.setup_property()
+        path = "/api/excel/tenant-contacts"
+        book = load_workbook(io.BytesIO(self.client.get(path).content))
+        sheet = book["Tenants"]
+        columns = {cell.value: cell.column for cell in sheet[1]}
+        for room in ("001", "002"):
+            row = {"room_number": room, "name": "Workbook example", "phone": "010000000",
+                   "identity_number": "000012345", "move_in_date": "2025-01-01"}
+            sheet.append([row.get(key) for key in columns])
+
+        def payload(workbook):
+            buffer = io.BytesIO()
+            workbook.save(buffer)
+            return {"file": data_url(buffer.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}
+
+        incoming = payload(book)
+        self.write(path, {**incoming, "apply": True}, expected=422)
+        self.assertEqual(self.read("/api/tenants"), [])
+        preview = self.write(path, incoming)
+        self.assertEqual([item["status"] for item in preview["preview"]], ["new", "linked"])
+        self.assertEqual(self.read("/api/tenants"), [])
+        self.assertTrue(self.write(path, {**incoming, "apply": True, "preview_token": preview["preview_token"]})["applied"])
+        tenant = self.read("/api/tenants")[0]
+        self.assertEqual(tenant["rooms"], "001, 002")
+
+        download = load_workbook(io.BytesIO(self.client.get(path).content))
+        sheet = download["Tenants"]
+        self.assertEqual([sheet.cell(row, columns["tenant_id"]).value for row in (2, 3)], [tenant["id"]] * 2)
+        for row in (2, 3):
+            sheet.cell(row, columns["name"], "Edited workbook example")
+            sheet.cell(row, columns["phone"]).value = None
+        changes = payload(download)
+        preview = self.write(path, changes)
+        self.assertEqual([item["status"] for item in preview["preview"]], ["updated", "unchanged"])
+        self.assertEqual(self.read("/api/tenants")[0]["name"], "Workbook example")
+        token = preview["preview_token"]
+        self.write(f"/api/tenants/{tenant['id']}", {"name": "Intervening edit", "phone": "010000000",
+                   "identity_number": "000012345"}, "PUT")
+        self.write(path, {**changes, "apply": True, "preview_token": token}, expected=422)
+        self.assertEqual(self.read("/api/tenants")[0]["name"], "Intervening edit")
+        updated = self.write(path, changes)
+        self.assertTrue(self.write(path, {**changes, "apply": True, "preview_token": updated["preview_token"]})["applied"])
+        self.assertEqual(self.read("/api/tenants")[0]["name"], "Edited workbook example")
+        self.assertEqual(self.read("/api/tenants")[0]["phone"], "010000000")
+
+        sheet.cell(3, columns["name"], "Conflicting shared contact")
+        conflict = self.write(path, {**payload(download), "apply": True})
+        self.assertFalse(conflict["applied"])
+        self.assertIn("same contact details", conflict["issues"][0])
+        self.assertEqual(self.read("/api/tenants")[0]["name"], "Edited workbook example")
+        self.assertEqual(self.read("/api/agreements"), [])
+        self.assertEqual(self.read("/api/invoices?include_move_in=true"), [])
+        self.login("staff")
+        self.assertEqual(self.client.get(path).status_code, 403)
+        self.write(path, incoming, expected=403)
+
     def test_staff_meter_tasks_move_in_invoice_and_template(self):
         self.setup_property()
         template = self.read("/api/invoice-template")

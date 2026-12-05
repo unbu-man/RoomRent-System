@@ -642,6 +642,21 @@ def import_excel(body: dict, user=Depends(owner)):
                                         contacts_only=body.get("contacts_only") is True)
 
 
+@app.get("/api/excel/tenant-contacts")
+def download_tenant_contacts(user=Depends(owner)):
+    with database() as db:
+        data = workbook.export_tenant_contacts(db)
+    return Response(data, media_type=EXCEL_TYPE,
+                    headers={"Content-Disposition": 'attachment; filename="roomrent-editable-tenants.xlsx"'})
+
+
+@app.post("/api/excel/tenant-contacts")
+def import_tenant_contacts(body: dict, user=Depends(owner)):
+    with database(write=True) as db:
+        return workbook.import_tenant_contacts(db, body.get("file"), apply=body.get("apply") is True,
+                                               token=body.get("preview_token"))
+
+
 @app.get("/api/excel/meter-history")
 def meter_history_template(user=Depends(owner)):
     return Response(workbook.meter_history_template(), media_type=EXCEL_TYPE,

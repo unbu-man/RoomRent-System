@@ -1,15 +1,18 @@
 import base64
 import binascii
+import hashlib
 import io
+import json
 import zipfile
 from datetime import date, datetime
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.datavalidation import DataValidation
 
 from .business import create_booking, daily_boundary, lease_meter, move_in, record_reading, room_list, save_tenant, set_floors
-from .store import UTILITIES, FormError, calendar_date, clean, decimal_value, many, one
+from .store import UTILITIES, FormError, calendar_date, clean, decimal_value, integer, many, one, require
 
 ROOM_HEADERS = ("room_number", "floor")
 TENANT_TEMPLATE_HEADERS = (
@@ -21,6 +24,9 @@ TENANT_HEADERS = (*TENANT_TEMPLATE_HEADERS, "bank", "bank_holder", "bank_account
                   "opening_electricity", "opening_water")
 METER_COLUMNS = {"water_m3": "water", "electricity_kwh": "electricity"}
 METER_HEADERS = ("room_number", "reading_date", *METER_COLUMNS)
+CONTACT_HEADERS = ("room_number", "name", "gender", "phone", "telegram", "identity_number", "move_in_date", "tenant_id")
+CONTACT_FIELDS = {"name": ("Full name", 120), "gender": ("Gender", 40), "phone": ("Phone number", 50),
+                  "telegram": ("Telegram", 100), "identity_number": ("ID number", 60)}
 
 
 def style(sheet):
@@ -152,6 +158,50 @@ def export_register(db, filters, full=False, template=False):
             append(register, fields)
     style(rooms)
     style(register)
+    return bytes_of(book)
+
+
+def export_tenant_contacts(db):
+    book = Workbook()
+    contacts = book.active
+    contacts.title = "Tenants"
+    append(contacts, CONTACT_HEADERS)
+    for row in many(db, """
+        WITH assignments AS (
+            SELECT room,tenant,start_on AS move_in_date FROM leases WHERE state IN ('reserved','active')
+            UNION ALL SELECT room,tenant,reported_move_in FROM room_registrations
+        )
+        SELECT a.room AS room_number,t.name,t.gender,t.phone,t.telegram,t.identity_number,
+               a.move_in_date,t.id AS tenant_id
+        FROM tenants t LEFT JOIN assignments a ON a.tenant=t.id
+        ORDER BY a.room IS NULL,a.room,t.name,t.id
+    """):
+        append(contacts, [row[key] for key in CONTACT_HEADERS])
+    rooms = book.create_sheet("Rooms")
+    append(rooms, ROOM_HEADERS)
+    known = room_list(db)
+    for room in known:
+        append(rooms, (room["id"], room["floor"] or ""))
+    codes = ",".join(room["id"] for room in known)
+    dropdown = DataValidation(type="list", formula1=f'"{codes}"', allow_blank=True,
+                              showErrorMessage=True, errorTitle="Unknown room", error="Select a room number from the list.")
+    contacts.add_data_validation(dropdown)
+    dropdown.add("A2:A350")
+    for name in ("A", "D", "F"):
+        contacts.column_dimensions[name].number_format = "@"
+    instructions = book.create_sheet("Instructions")
+    for row in (
+        ("Step", "What to do"),
+        ("Edit tenants", "Edit the Tenants tab and keep the column names and existing tenant IDs."),
+        ("New tenant", "Add a row and leave tenant_id blank. Use another row for each additional room."),
+        ("Preserve details", "Blank contact fields keep saved values. Correct an existing ID number in the tenant profile."),
+        ("Import", "Open Tenants > Excel import in RoomRent, upload the workbook, then preview and apply."),
+        ("Room assignment", "Adding a room links the tenant for agreement setup. Set up billing in RoomRent."),
+    ):
+        append(instructions, row)
+    for sheet in book:
+        style(sheet)
+    instructions.column_dimensions["B"].width = 105
     return bytes_of(book)
 
 
@@ -291,6 +341,60 @@ def import_contact(db, fields):
     return {"room": room, "name": fields["name"], "status": "setup"}
 
 
+def edit_contact_row(db, fields, profiles, used_rooms):
+    room = room_code(fields.get("room_number", ""))
+    identifier = integer(fields.get("tenant_id"), "Tenant ID", 1, 10**9, optional=True)
+    if not room and identifier is None:
+        raise FormError("Enter a room number for a new tenant.")
+    if room and not one(db, "SELECT id FROM rooms WHERE id=?", (room,)):
+        raise FormError("Enter a known room number.")
+    if room and room in used_rooms:
+        raise FormError("This room is listed more than once in the workbook.")
+    entered = {key: clean(fields.get(key), title, limit) for key, (title, limit) in CONTACT_FIELDS.items()}
+    if identifier is not None:
+        tenant = require(one(db, "SELECT * FROM tenants WHERE id=?", (identifier,)),
+                         "This tenant ID was not found. Download a fresh workbook from this property.")
+    elif entered["identity_number"]:
+        tenant = one(db, "SELECT * FROM tenants WHERE identity_number=?", (entered["identity_number"],))
+    else:
+        tenant = one(db, "SELECT * FROM tenants WHERE name=? AND phone=? AND identity_number=''",
+                     (entered["name"], entered["phone"]))
+
+    profile = {key: entered[key] or (tenant[key] if tenant else "") for key in CONTACT_FIELDS}
+    if tenant and tenant["identity_number"] and profile["identity_number"] != tenant["identity_number"]:
+        raise FormError("Correct an existing ID number in the tenant profile first.")
+    changes = [{"field": key, "before": tenant[key], "after": profile[key]}
+               for key in CONTACT_FIELDS if tenant and tenant[key] != profile[key]]
+    if tenant:
+        identifier = tenant["id"]
+        if identifier in profiles and profiles[identifier] != profile:
+            raise FormError("Use the same contact details on every row for this tenant.")
+        if changes:
+            save_tenant(db, {**tenant, **profile}, identifier, require_phone=False)
+    else:
+        identifier = save_tenant(db, profile, require_phone=False)
+
+    linked = False
+    if room:
+        current = one(db, "SELECT tenant FROM leases WHERE room=? AND state IN ('active','reserved')", (room,))
+        registered = one(db, "SELECT * FROM room_registrations WHERE room=?", (room,))
+        if any(row and row["tenant"] != identifier for row in (current, registered)):
+            raise FormError("This room is already linked to a different tenant. Verify the records first.")
+        if not current:
+            day = calendar_date(fields.get("move_in_date"), "Reported move-in date", optional=True, future=True)
+            if registered is None:
+                db.execute("INSERT INTO room_registrations(room,tenant,reported_move_in) VALUES (?,?,?)",
+                           (room, identifier, day.isoformat() if day else None))
+                linked = True
+            elif day and day.isoformat() != registered["reported_move_in"]:
+                changes.append({"field": "move_in_date", "before": registered["reported_move_in"], "after": day.isoformat()})
+                db.execute("UPDATE room_registrations SET reported_move_in=? WHERE room=?", (day.isoformat(), room))
+        used_rooms.add(room)
+    profiles[identifier] = profile
+    return {"room": room, "name": profile["name"], "tenant_id": identifier, "changes": changes,
+            "status": "new" if not tenant else "updated" if changes else "linked" if linked else "unchanged"}
+
+
 def import_tenant(db, fields, user):
     room = room_code(fields.get("room_number", ""))
     if not room:
@@ -324,17 +428,19 @@ def import_tenant(db, fields, user):
     return {"room": room, "name": fields["name"], "status": status}
 
 
-def import_register(db, value, user, apply=False, *, contacts_only=False):
+def import_register(db, value, user, apply=False, *, contacts_only=False, edit_contacts=False):
     workbook = open_upload(value)
     issues = []
     preview = []
+    floor_changes = []
+    profiles, used_rooms = {}, set()
     db.execute("SAVEPOINT workbook")
     try:
         if "Rooms" in workbook.sheetnames:
             room_rows = list(sheet_rows(workbook["Rooms"], ROOM_HEADERS, ROOM_HEADERS))
             if any(fields.get("floor") for _, fields in room_rows):
                 mapped = {}
-                known = {room["id"] for room in room_list(db)}
+                known = {room["id"]: room["floor"] for room in room_list(db)}
                 for number, fields in room_rows:
                     room = room_code(fields["room_number"])
                     floor = fields["floor"].lower()
@@ -342,17 +448,23 @@ def import_register(db, value, user, apply=False, *, contacts_only=False):
                         issues.append(f"Rooms row {number}: check the room number, duplicate, and floor.")
                     mapped[room] = floor
                 if not issues:
-                    if mapped.keys() != known:
+                    if mapped.keys() != known.keys():
                         issues.append("Rooms: assign a floor to all 21 room numbers.")
                     else:
+                        floor_changes = [{"room": room, "before": known[room], "after": floor}
+                                         for room, floor in mapped.items() if floor != known[room]]
                         set_floors(db, {"ground": [room for room, floor in mapped.items() if floor == "ground"]})
         if "Tenants" in workbook.sheetnames:
             required = ("room_number", "name") if contacts_only else ("room_number", "name", "phone", "status")
-            for number, fields in sheet_rows(workbook["Tenants"], TENANT_HEADERS,
+            allowed = (*TENANT_HEADERS, "tenant_id") if edit_contacts else TENANT_HEADERS
+            for number, fields in sheet_rows(workbook["Tenants"], allowed,
                                               required):
                 db.execute("SAVEPOINT tenant_row")
                 try:
-                    preview.append(import_contact(db, fields) if contacts_only else import_tenant(db, fields, user))
+                    if edit_contacts:
+                        preview.append(edit_contact_row(db, fields, profiles, used_rooms))
+                    else:
+                        preview.append(import_contact(db, fields) if contacts_only else import_tenant(db, fields, user))
                 except FormError as error:
                     db.execute("ROLLBACK TO tenant_row")
                     issues.append(f"Tenants row {number}: {error}")
@@ -365,4 +477,24 @@ def import_register(db, value, user, apply=False, *, contacts_only=False):
         if issues or not apply:
             db.execute("ROLLBACK TO workbook")
         db.execute("RELEASE workbook")
-    return {"issues": issues, "preview": preview, "applied": apply and not issues}
+    result = {"issues": issues, "preview": preview, "applied": apply and not issues}
+    if edit_contacts:
+        result["floor_changes"] = floor_changes
+    return result
+
+
+def import_tenant_contacts(db, value, *, apply=False, token=None):
+    db.execute("SAVEPOINT contact_import")
+    committed = False
+    try:
+        result = import_register(db, value, "owner", True, contacts_only=True, edit_contacts=True)
+        payload = json.dumps([value, result["preview"], result["floor_changes"]], ensure_ascii=False)
+        preview_token = hashlib.sha256(payload.encode()).hexdigest()
+        if apply and not result["issues"] and token != preview_token:
+            raise FormError("Tenant data changed or this workbook has no preview. Preview the workbook again.")
+        committed = apply and not result["issues"]
+        return {**result, "applied": committed, "preview_token": preview_token if not result["issues"] else None}
+    finally:
+        if not committed:
+            db.execute("ROLLBACK TO contact_import")
+        db.execute("RELEASE contact_import")
