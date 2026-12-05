@@ -16,7 +16,7 @@ def room_list(db):
         SELECT r.id, r.floor, COALESCE(l.state, 'vacant') AS state,
                l.id AS lease, l.start_on, l.billing_day, l.rent, l.rent_currency,
                t.name AS tenant, rg.tenant AS registered_tenant, rt.name AS registered_name,
-               rg.reported_move_in
+               rg.reported_move_in, (l.id IS NULL AND rg.tenant IS NOT NULL) AS needs_setup
         FROM rooms r LEFT JOIN leases l ON l.room=r.id AND l.state IN ('active','reserved')
         LEFT JOIN tenants t ON l.tenant=t.id LEFT JOIN room_registrations rg ON rg.room=r.id
         LEFT JOIN tenants rt ON rg.tenant=rt.id ORDER BY r.id

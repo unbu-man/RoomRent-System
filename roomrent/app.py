@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import business as ledger
-from . import media, tasks, workbook
+from . import accounting, media, tasks, workbook
 from .store import UTILITIES, FormError, calendar_date, choice, clean, database, initialize, many, one, photo_mime_type, require, today
 
 LOGGER = logging.getLogger(__name__)
@@ -672,6 +672,24 @@ def import_meter_history(body: dict, user=Depends(owner)):
 @app.get("/health")
 def health():
     return {"ok": True}
+
+
+@app.get("/api/accounting")
+def monthly_expenses(month: str | None = None, user=Depends(owner)):
+    with database() as db:
+        return accounting.expenses_for_month(db, month if month is not None else today().isoformat()[:7])
+
+
+@app.post("/api/accounting/expenses")
+def record_expense(body: dict, user=Depends(owner)):
+    with database(write=True) as db:
+        return {"id": accounting.save_expense(db, body)}
+
+
+@app.put("/api/accounting/expenses/{expense_id}")
+def edit_expense(expense_id: int, body: dict, user=Depends(owner)):
+    with database(write=True) as db:
+        return {"id": accounting.save_expense(db, body, expense_id)}
 
 
 app.mount("/", StaticFiles(directory=STATIC, html=True), name="app")

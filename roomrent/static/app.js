@@ -4,7 +4,8 @@ const root = document.querySelector("#root");
 const modal = document.querySelector("#dialog");
 const toast = document.querySelector("#toast");
 const state = {session: null, overview: null, page: "", floor: "", meterFloor: "", excel: null, meterImport: null,
-  tenantImport: null, billSearch: "", billFilter: "", billFrom: "", billTo: ""};
+  tenantImport: null, billSearch: "", billFilter: "", billFrom: "", billTo: "", roomSearch: "", roomFilter: "",
+  accountingMonth: "", accounting: null};
 const icons = {
   house: '<path d="M3 10 12 3l9 7v10H3z"/><path d="M9 20v-7h6v7"/>',
   grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
@@ -32,17 +33,17 @@ function icon(name) {
 const pages = {
   overview: ["Home", "house"], rooms: ["Rooms", "room"], tenants: ["Tenants", "users"],
   meters: ["Meters", "meter"], billing: ["Bills", "bill"], tasks: ["Tasks", "tasks"], excel: ["Excel records", "sheet"],
-  settings: ["Settings", "gear"], "tenant-import": ["Excel import", "sheet"],
+  settings: ["Settings", "gear"], "tenant-import": ["Excel import", "sheet"], accounting: ["Accounting", "wallet"],
 };
 const mainPages = ["overview", "rooms", "meters", "tasks", "billing"];
-const adminPages = ["tenants", "excel", "settings"];
+const adminPages = ["tenants", "accounting", "excel", "settings"];
 const taskTypes = {
   handover: "Hand over keys and check room", clean: "Clean room", inspect: "Inspect room",
   repair: "Repair", meter: "Record meter readings", other: "Other staff task",
 };
 const labels = {
   active: "Occupied", vacant: "Vacant", reserved: "Reserved", closed: "Moved out", cancelled: "Cancelled",
-  setup: "Agreement to set up", "move-in-document": "Move-in invoice",
+  setup: "Setup needed", "move-in-document": "Move-in invoice",
   draft: "Draft", issued: "Issued", void: "Voided", overdue: "Overdue", partial: "Part paid", paid: "Paid",
   ground: "Ground floor", upper: "First floor", unknown: "Floor to confirm",
   electricity: "Electricity", water: "Water", wifi: "Wi-Fi", trash: "Trash", rent: "Room rent",
@@ -115,6 +116,7 @@ function showLogin() {
   if (modal.open) modal.close();
   state.meterImport = null;
   state.tenantImport = null;
+  state.accounting = null;
   root.innerHTML = `<main class="login"><section class="login-card"><div class="login-heading"><span class="mark">${icon("house")}</span>${languageControl()}</div>
   <h1>RoomRent</h1><p class="muted">${tx("Sign in to manage rooms and readings.")}</p>
   <form id="login-form">
@@ -162,35 +164,44 @@ async function render() {
   const wanted = location.hash.slice(1);
   const page = pages[wanted] && (owner() || ["overview", "rooms", "meters", "tasks"].includes(wanted)) ? wanted : "overview";
   state.page = page;
-  const urls = {rooms: "/api/agreements", tenants: "/api/tenants", billing: "/api/invoices?include_move_in=true", settings: "/api/settings", tasks: "/api/tasks"};
+  const month = state.accountingMonth || currentDay().slice(0, 7);
+  const urls = {rooms: "/api/agreements", tenants: "/api/tenants", billing: "/api/invoices?include_move_in=true",
+    settings: "/api/settings", tasks: "/api/tasks", accounting: `/api/accounting?month=${encodeURIComponent(month)}`};
   const [overview, content] = await Promise.all([
     api("/api/overview"), urls[page] && (owner() || page === "tasks") ? api(urls[page]) : Promise.resolve(null),
   ]);
-  if (state.page !== page || !state.session) return;
+  if (state.page !== page || !state.session || (page === "accounting" && month !== (state.accountingMonth || currentDay().slice(0, 7)))) return;
   state.overview = overview;
   const views = {
     overview: overviewView, rooms: roomsView, tenants: tenantsView, meters: metersView,
     billing: billingView, excel: excelView, settings: settingsView, tasks: tasksView, "tenant-import": tenantImportView,
+    accounting: accountingView,
   };
   shell(page, views[page](content));
   if (page === "billing") filterBills();
+  if (page === "rooms") filterRoomCards();
 }
 async function done(text) {
   if (modal.open) modal.close();
   message(text);
   await render();
 }
+const roomStatus = room => room.needs_setup ? "setup" : room.state;
+
 function floorGroups(rooms) {
   return ["ground", "upper", "unknown"].map(floor => {
     const group = rooms.filter(room => (room.floor || "unknown") === floor);
     if (!group.length) return "";
-    return `<div class="room-floor">${label(floor)} · ${group.length}</div><div class="room-grid">${group.map(room => {
-      const status = room.registered_tenant ? "setup" : room.state;
-      const tenant = room.tenant || room.registered_name;
-      return `<button class="room-card ${esc(status)}" type="button" data-action="room" data-id="${esc(room.id)}">
-        <strong>${esc(room.id)}</strong>${chip(status)}${tenant ? `<small>${esc(tenant)}</small>` : ""}
+    return `<section class="room-group" data-room-group><h3 class="room-floor">${esc(label(floor))} · <span data-room-count>${group.length}</span></h3>
+    <div class="room-grid">${group.map(room => {
+      const status = roomStatus(room);
+      const tenant = room.tenant || room.registered_name || "";
+      return `<button class="room-card ${esc(status)}" type="button" data-action="room" data-id="${esc(room.id)}"
+        data-room-status="${esc(status)}" data-room-search="${esc(`${room.id} ${tenant}`.toLowerCase())}">
+        <span class="room-card-heading"><strong>${esc(room.id)}</strong>${chip(status)}</span>
+        ${tenant ? `<span class="room-tenant">${esc(tenant)}</span>` : ""}
       </button>`;
-    }).join("")}</div>`;
+    }).join("")}</div></section>`;
   }).join("") || empty("No rooms match this filter.");
 }
 function metric(title, value) {
@@ -199,7 +210,7 @@ function metric(title, value) {
 function overviewView() {
   const {rooms, meters, counts} = state.overview;
   const occupied = rooms.filter(room => room.state === "active").length;
-  const vacant = rooms.filter(room => room.state === "vacant" && !room.registered_tenant).length;
+  const vacant = rooms.filter(room => roomStatus(room) === "vacant").length;
   const completed = meters.filter(meter => meter.last_date === currentDay()).length;
   const date = new Date(`${currentDay()}T12:00:00+07:00`).toLocaleDateString(uiLanguage === "km" ? "km-KH" : "en-GB", {
     dateStyle: "long", timeZone: "Asia/Phnom_Penh",
@@ -218,16 +229,37 @@ function overviewView() {
 }
 function roomsView(agreements) {
   const rooms = state.overview.rooms.filter(room => !state.floor || (room.floor || "unknown") === state.floor);
-  const controls = `<div class="filters"><select aria-label="${tx("Room floor")}" data-change="room-floor">${options([["", "All floors"], ["ground", "Ground floor"], ["upper", "First floor"], ["unknown", "Floor to confirm"]], state.floor)}</select></div>`;
-  const buttons = owner() ? link("Import tenant register", "#excel") + action("Assign floors", "floors") +
+  const setupCount = rooms.filter(room => roomStatus(room) === "setup").length;
+  const controls = `<div class="filters room-filters">
+    <input type="search" id="room-search" value="${esc(state.roomSearch)}" aria-label="${tx("Find a room or tenant")}" placeholder="${tx("Find a room or tenant")}">
+    <select aria-label="${tx("Room floor")}" data-change="room-floor">${options([["", "All floors"], ["ground", "Ground floor"], ["upper", "First floor"], ["unknown", "Floor to confirm"]], state.floor)}</select>
+    <select aria-label="${tx("Room status")}" id="room-filter">${options([["", "All room statuses"],
+      ...["active", "setup", "reserved", "vacant"].map(value => [value, label(value)])], state.roomFilter)}</select></div>`;
+  const buttons = owner() ? link("Import tenant register", "#tenant-import") + action("Assign floors", "floors") +
     action("Book room", "book", {classes: "primary", icon: "plus"}) : "";
   const records = agreements ? agreements.filter(item => !state.floor || (item.floor || "unknown") === state.floor) : [];
   return head("Rooms", "Manage availability, bookings, and rental agreements.", buttons) +
-    panel("Room list", controls + floorGroups(rooms)) + (agreements ? panel("Rental agreements",
+    panel("Room list", controls + (owner() && setupCount ? `<p class="muted">${tx("{count} rooms have tenant details. Open a room to finish its agreement.", {count: setupCount})}</p>` : "") +
+      (rooms.length ? floorGroups(rooms) : "") + `<div class="empty" id="room-none" hidden>${tx("No rooms match this filter.")}</div>`) + (records.length ? panel("Rental agreements",
       table(["Room", "Tenant", "Status", "Move-in", "Move-out", ""], records.map(item => [
         esc(item.room), esc(item.tenant_name), chip(item.state), esc(item.start_on || "—"), esc(item.end_on || "—"),
         action("Open", "agreement", {id: item.id, classes: "small"}),
       ]), "Rental agreements will appear here.")) : "");
+}
+function filterRoomCards() {
+  const query = state.roomSearch.trim().toLowerCase();
+  let matches = false;
+  for (const group of root.querySelectorAll("[data-room-group]")) {
+    let visible = 0;
+    for (const card of group.querySelectorAll("[data-room-status]")) {
+      card.hidden = !card.dataset.roomSearch.includes(query) || (state.roomFilter !== "" && card.dataset.roomStatus !== state.roomFilter);
+      if (!card.hidden) visible += 1;
+    }
+    group.querySelector("[data-room-count]").textContent = visible;
+    group.hidden = visible === 0;
+    matches ||= !group.hidden;
+  }
+  root.querySelector("#room-none").hidden = matches;
 }
 function tenantsView(tenants) {
   return head("Tenants", "Register tenants and manage their contact records.",
@@ -266,6 +298,42 @@ function tenantImportPreview(result) {
   const noChanges = !result.issues.length && !hasChanges ? `<p class="muted">${tx("No changes to apply.")}</p>` : "";
   return panel("Import preview", problems + table(["Room", "Tenant", "Action", "Changes"], rows, "No tenant rows.") +
     floors + noChanges + actions);
+}
+
+function accountingView(report) {
+  state.accounting = report;
+  const tools = action("Add expense", "add-expense", {classes: "primary", icon: "plus"});
+  const month = `<div class="filters">${input("Reporting month", "month", report.month,
+    'id="accounting-month" type="month" min="2000-01" max="2100-12" placeholder="YYYY-MM"')}</div>`;
+  const totals = `<div class="expense-totals">
+    ${metric("Cost for this month", twoMoney(report.covered))}${metric("Paid this month", twoMoney(report.paid))}</div>`;
+  const expenses = table(["Expense", "Months covered", "Bill total", "This month's share", "Date paid", ""], report.expenses.map(item => [
+    `<strong>${esc(item.description)}</strong>${item.note ? `<span class="expense-note">${esc(item.note)}</span>` : ""}`,
+    esc(item.starts_in === item.ends_in ? item.starts_in : `${item.starts_in} – ${item.ends_in}`),
+    money(item.amount, item.currency), money(item.covered_this_month, item.currency),
+    item.paid_on ? esc(item.paid_on) : tx("Unpaid"), action("Edit", "edit-expense", {id: item.id, classes: "small"}),
+  ]), "No expenses for this month.");
+  return head("Accounting", "Record property bills and track which months each payment covers.", tools) +
+    month + totals + panel("Property expenses", expenses);
+}
+
+function openExpense(id) {
+  const expense = state.accounting?.expenses.find(item => item.id === id);
+  formDialog(id ? "Edit expense" : "Add expense",
+    input("Expense description", "description", expense?.description, 'required maxlength="120"') +
+    row(input("Total amount", "amount", expense ? amount(expense.amount, expense.currency) : "", decimalFormat),
+      select("Currency", "currency", currencies, expense?.currency || "USD")) +
+    row(input("First month covered", "starts_in", expense?.starts_in || state.accounting.month,
+      'type="month" min="2000-01" max="2100-12" placeholder="YYYY-MM" required'),
+    input("Months covered", "months", expense?.months || 1, 'type="number" min="1" step="1" required')) +
+    input("Date paid", "paid_on", expense?.paid_on, `type="date" max="${esc(currentDay())}"`) +
+    `<p class="muted">${tx("Leave the payment date blank for an unpaid bill. The amount is spread across the months it covers.")}</p>` +
+    `<label>${tx("Note")}<textarea name="note" maxlength="400">${esc(expense?.note)}</textarea></label>`,
+    "Save expense", async (_, values) => {
+      if (id) await put(`/api/accounting/expenses/${id}`, values);
+      else await api("/api/accounting/expenses", values);
+      await done("Expense saved.");
+    });
 }
 function metersView() {
   const {meters} = state.overview;
@@ -471,13 +539,14 @@ async function openRoom(roomId) {
   if (!room) throw Error("Room not found.");
   if (owner() && room.lease) return openAgreement(room.lease);
   const registered = owner() && room.registered_tenant;
+  const contact = registered ? await api(`/api/tenants/${registered}`) : null;
   const meters = state.overview.meters.filter(item => item.room === roomId);
   dialog(tr("Room {room}", {room: room.id}), detail([
     ["Floor", esc(label(room.floor || "unknown"))],
-    ["Occupancy", chip(registered ? "setup" : room.state)],
-    ...(registered ? [["Tenant", esc(room.registered_name)], ["Reported move-in", esc(room.reported_move_in || "—")]] : []),
+    ["Occupancy", chip(roomStatus(room))],
+    ...(contact ? [["Tenant", esc(contact.name)], ["Phone", esc(contact.phone || "—")], ["Reported move-in", esc(room.reported_move_in || "—")]] : []),
     ...(owner() && room.floor === "ground" ? [["Base rent", tx("{amount} per month", {amount: "$50.00"})]] : []),
-  ]) + `<div class="actions">
+  ]) + (contact ? `<p class="muted">${tx("Finish the agreement to confirm occupancy and start billing.")}</p>` : "") + `<div class="actions">
    ${owner() ? action(registered ? "Set up agreement" : "Book room", "book", {id: room.id, classes: "primary"}) : ""}
    ${registered ? action("Tenant details", "tenant", {id: room.registered_tenant}) : ""}
    ${owner() ? action("Room history", "room-history", {id: room.id}) : ""}
@@ -1231,11 +1300,13 @@ const handlers = {
   logout: async () => {
     await api("/api/logout", {});
     Object.assign(state, {session: null, excel: null, meterImport: null, tenantImport: null,
-      billSearch: "", billFilter: "", billFrom: "", billTo: ""});
+      billSearch: "", billFilter: "", billFrom: "", billTo: "", roomSearch: "", roomFilter: "", accountingMonth: "", accounting: null});
     showLogin();
   },
   close: () => modal.close(),
   more: openMore,
+  "add-expense": () => openExpense(),
+  "edit-expense": openExpense,
   floors: openFloors,
   room: (id, key) => openRoom(key),
   "room-history": (_, room) => openRoomHistory(room),
@@ -1359,12 +1430,28 @@ root.addEventListener("change", event => {
     filterBills();
     return;
   }
+  if (field.id === "room-filter") {
+    state.roomFilter = field.value;
+    filterRoomCards();
+    return;
+  }
+  if (field.id === "accounting-month") {
+    if (field.value && !field.validity.valid) return;
+    state.accountingMonth = field.value;
+    render().catch(error => message(error.message));
+    return;
+  }
   if (field.dataset.change === "room-floor") state.floor = field.value;
   else if (field.dataset.change === "meter-floor") state.meterFloor = field.value;
   else return;
   render().catch(error => message(error.message));
 });
 root.addEventListener("input", event => {
+  if (event.target.id === "room-search") {
+    state.roomSearch = event.target.value;
+    filterRoomCards();
+    return;
+  }
   if (event.target.id !== "bill-search") return;
   state.billSearch = event.target.value;
   filterBills();

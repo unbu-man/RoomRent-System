@@ -206,3 +206,14 @@ CREATE TABLE IF NOT EXISTS invoice_template (
     payment_note TEXT NOT NULL DEFAULT 'បើហួសគិត២០០០៛/ថ្ងៃ'
 );
 INSERT OR IGNORE INTO invoice_template (id) VALUES (1);
+
+CREATE TABLE IF NOT EXISTS expenses (
+    id INTEGER PRIMARY KEY,
+    description TEXT NOT NULL CHECK (length(description) > 0),
+    amount INTEGER NOT NULL CHECK (amount > 0),
+    currency TEXT NOT NULL CHECK (currency IN ('USD', 'KHR')),
+    first_month INTEGER NOT NULL,
+    months INTEGER NOT NULL CHECK (months > 0),
+    paid_on TEXT,
+    note TEXT NOT NULL DEFAULT ''
+);

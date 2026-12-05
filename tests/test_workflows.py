@@ -444,11 +444,46 @@ class RentWorkflow(unittest.TestCase):
             self.assertTrue(self.write("/api/excel", {**payload, "apply": True})["applied"])
         rooms = self.read("/api/overview")["rooms"][:2]
         self.assertEqual([room["registered_name"] for room in rooms], ["Register example"] * 2)
+        self.assertTrue(all(room["needs_setup"] for room in rooms))
         self.assertEqual(len(self.read("/api/tenants")), 1)
         self.assertEqual(self.read("/api/agreements"), [])
         self.assertEqual(self.read("/api/invoices?include_move_in=true"), [])
         self.login("staff")
-        self.assertNotIn("registered_name", self.read("/api/overview")["rooms"][0])
+        staff_rooms = self.read("/api/overview")["rooms"]
+        self.assertNotIn("registered_name", staff_rooms[0])
+        self.assertTrue(staff_rooms[0]["needs_setup"])
+        self.assertFalse(staff_rooms[2]["needs_setup"])
+
+    def test_monthly_expenses_track_coverage_and_cash_by_currency(self):
+        endpoint = "/api/accounting/expenses"
+        wifi = {"description": "Wi-Fi", "amount": "90.01", "currency": "USD", "starts_in": "2025-10",
+                "months": 9, "paid_on": "2025-09-30", "note": "Nine-month renewal"}
+        self.write(endpoint, wifi)
+        power = {"description": "Electricity", "amount": "12500", "currency": "KHR", "starts_in": "2025-10", "months": 1}
+        expense = self.write(endpoint, power)["id"]
+        self.write(endpoint, {**wifi, "starts_in": "2025-13"}, expected=422)
+        self.write(endpoint, {**wifi, "amount": "0"}, expected=422)
+        self.write(endpoint, {**wifi, "months": 0}, expected=422)
+
+        def month(value):
+            return self.read(f"/api/accounting?month={value}")
+
+        september = month("2025-09")
+        self.assertEqual(september["covered"], {"USD": 0, "KHR": 0})
+        self.assertEqual(september["paid"], {"USD": 9001, "KHR": 0})
+        october = month("2025-10")
+        self.assertEqual(october["covered"], {"USD": 1001, "KHR": 12500})
+        self.assertEqual(october["paid"], {"USD": 0, "KHR": 0})
+        self.assertEqual(month("2026-06")["covered"]["USD"], 1000)
+        self.assertEqual(month("2026-07")["expenses"], [])
+        covered = [f"2025-{n:02}" for n in range(10, 13)] + [f"2026-{n:02}" for n in range(1, 7)]
+        self.assertEqual(sum(month(key)["covered"]["USD"] for key in covered), 9001)
+        self.write(f"{endpoint}/{expense}", {**power, "paid_on": "2025-11-01"}, "PUT")
+        self.assertEqual(month("2025-10")["covered"]["KHR"], 12500)
+        self.assertEqual(month("2025-11")["paid"]["KHR"], 12500)
+        self.login("staff")
+        self.assertEqual(self.client.get("/api/accounting").status_code, 403)
+        self.write(endpoint, wifi, expected=403)
 
     def test_print_sample_without_creating_an_invoice(self):
         self.setup_property()

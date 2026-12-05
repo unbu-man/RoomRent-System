@@ -65,8 +65,8 @@ small,.muted { color: var(--muted) }
 .panel > header p,.panel > header h2 { margin-bottom: 0 }
 .split { display: grid; grid-template-columns: minmax(0,1.65fr) minmax(260px,1fr); gap: 15px; align-items: start }
 .split.even { grid-template-columns: repeat(2,minmax(0,1fr)) }
-.room-grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(105px,1fr)); gap: 9px }
-.room-card { display: grid; gap: 4px; text-align: left; background: #f7f9f6; color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; min-width: 0 }
+.room-grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(min(100%,145px),1fr)); gap: 9px }
+.room-card { display: grid; align-content: start; gap: 8px; min-height: 78px; text-align: left; background: #f7f9f6; color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; min-width: 0 }
 .room-card:hover { border-color: #8eae95; background: #f0f5ef }
 .room-card.active { background: #ddefe1; border-color: #a5cbb2 }
 .room-card.active:hover { background: #cae6d2; border-color: #73a987 }
@@ -75,8 +75,10 @@ small,.muted { color: var(--muted) }
 .room-card.reserved,.room-card.setup { background: #fbf1dc; border-color: #e7cd93 }
 .room-card.reserved:hover,.room-card.setup:hover { background: #f4e5bd; border-color: #c5a35c }
 .room-card strong { font-size: 18px; letter-spacing: -.035em }
-.room-card small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-.room-card .status { justify-self: start }
+.room-card-heading { display: flex; gap: 4px 8px; align-items: baseline; justify-content: space-between; flex-wrap: wrap }
+.room-card .status { white-space: normal; overflow-wrap: anywhere }
+.room-tenant { font-weight: 550; line-height: 1.45; overflow-wrap: anywhere }
+.room-filters input { flex: 1 1 12rem; min-width: 0 }
 .room-floor { margin: 15px 0 7px; font-weight: 650; color: var(--muted); font-size: 12px }
 .status { border-radius: 5px; display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; font-weight: 650; font-size: 11px; background: #edf0ed; color: #465a50; white-space: nowrap }
 .status.active,.status.paid { background: #ddefe1; color: #24573d }
@@ -86,6 +88,9 @@ small,.muted { color: var(--muted) }
 .notice { border: 1px solid #e9dab9; background: #fcf7e8; color: #644a22; padding: 10px 11px; border-radius: 8px; margin: 8px 0 12px }
 .empty { padding: 20px 10px; border-radius: 8px; color: var(--muted); text-align: center; border: 1px dashed var(--line); background: #f8faf7 }
 .table-wrap { overflow-x: auto }
+.expense-totals { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; margin-bottom: 16px }
+.expense-totals .metric strong { font-size: clamp(16px, 3vw, 23px) }
+.expense-note { display: block; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 28ch; color: var(--muted) }
 .bill-filters input { flex: 1; width: 16rem; min-width: min(100%, 14rem) }
 .bill-dates { align-items: flex-end; margin-bottom: 0 }
 .bill-dates label { min-width: 0 }

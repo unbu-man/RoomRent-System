@@ -57,6 +57,10 @@ Fill in **Rent paid at move-in** only when money has been received. The app appl
 
 Owners can add tasks for cleaning, repairs, meter readings, inspections, or key handover. Assign a staff name and due date as needed. Turn on the handover task during move-in to add it automatically. Staff sign in with the existing **Meter staff** account and mark tasks done in **Tasks**.
 
+## Property expenses
+
+Open **Accounting** as the owner and choose the reporting month. Select **Add expense** to record a property bill. Enter its total, currency, first month covered, and number of months. Enter the date paid when you pay the bill. To record a nine-month Wi-Fi bill, enter it once with nine months of coverage. The monthly cost reflects the portion covered, while the month of payment shows the full outgoing payment. USD and KHR totals are shown separately. Use **Edit** to correct an entry or record its payment date later.
+
 ## Old meter readings and tenant service fees
 
 - In **Excel records → Import meter history**, download the meter history template. Enter one row per room and reading date in **Meter Readings**. Enter the full water meter number in m³ and the full electricity meter number in kWh. For example, two water readings of 20 and 26 give a usage of 6 m³. Use the dates when the readings were taken, especially the dates on which billing periods start and end. Preview the readings, fix conflicting entries, then select **Import meter readings**.
