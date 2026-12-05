@@ -64,6 +64,10 @@ def initialize():
             db.execute("ALTER TABLE tenants ADD COLUMN gender TEXT NOT NULL DEFAULT ''")
         if "payment_qr_label" not in {column["name"] for column in db.execute("PRAGMA table_info(configuration)")}:
             db.execute("ALTER TABLE configuration ADD COLUMN payment_qr_label TEXT NOT NULL DEFAULT ''")
+        if "number" not in {column["name"] for column in db.execute("PRAGMA table_info(invoices)")}:
+            db.execute("ALTER TABLE invoices ADD COLUMN number INTEGER CHECK (number > 0)")
+            db.execute("UPDATE invoices SET number=id WHERE status IN ('issued','void')")
+        db.execute("CREATE UNIQUE INDEX IF NOT EXISTS issued_invoice_number ON invoices(number)")
         db.executemany(
             "INSERT OR IGNORE INTO rooms(id) VALUES (?)",
             [(f"{number:03}",) for number in range(1, 22)],

@@ -105,6 +105,7 @@ CREATE TABLE IF NOT EXISTS configuration (
 INSERT OR IGNORE INTO configuration (id) VALUES (1);
 CREATE TABLE IF NOT EXISTS invoices (
     id INTEGER PRIMARY KEY,
+    number INTEGER CHECK (number > 0),
     lease INTEGER NOT NULL REFERENCES leases,
     period_start TEXT NOT NULL,
     period_end TEXT NOT NULL,

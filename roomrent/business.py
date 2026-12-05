@@ -686,8 +686,11 @@ def issue_invoice(db, invoice_id):
     front = one(db, "SELECT due_days FROM configuration WHERE id=1")
     issued = today()
     due = issued + timedelta(days=front["due_days"])
-    db.execute("UPDATE invoices SET status='issued',issued_on=?,due_on=?,snapshot=? WHERE id=?",
-               (issued.isoformat(), due.isoformat(), encode(built), invoice_id))
+    # Number invoices in issue order. Voided bills keep their number.
+    db.execute("""
+        UPDATE invoices SET status='issued',issued_on=?,due_on=?,snapshot=?,
+            number=(SELECT COALESCE(MAX(number),0)+1 FROM invoices) WHERE id=?
+    """, (issued.isoformat(), due.isoformat(), encode(built), invoice_id))
     tasks.close_meter_requests(db, invoice["lease"], "done", "owner", invoice=invoice_id)
 
 

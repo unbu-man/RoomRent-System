@@ -134,6 +134,7 @@ class RentWorkflow(unittest.TestCase):
         self.assertEqual(self.write("/api/invoices/generate", {})["created"], 0)
         self.write(f"/api/invoices/{invoice}/issue", {})
         item = self.read(f"/api/invoices/{invoice}")
+        self.assertEqual(item["number"], 1)
         self.assertEqual(item["totals"], {"USD": 5000, "KHR": 127000})
         self.write(f"/api/invoices/{invoice}/pay", {
             "currency": "USD", "amount": "25", "on_date": self.now, "method": "cash",
@@ -143,11 +144,13 @@ class RentWorkflow(unittest.TestCase):
         self.assertEqual(html.status_code, 200)
         self.assertIn('<main class="bill-stack monthly">', html.text)
         self.assertEqual(html.text.count('class="bill-copy"'), 2)
-        self.assertEqual(html.text.count("data:image/png;base64,"), 2)
+        self.assertEqual(html.text.count("data:image/png;base64,"), 1)
         tenant_copy, owner_copy = html.text.split('class="bill-copy"')[1:]
-        for copy in (tenant_copy, owner_copy):
-            self.assertIn('alt="QR សម្រាប់បង់ប្រាក់"', copy)
-            self.assertIn('<p class="copy-label payment-account">Example Bank &amp; Owner</p>', copy)
+        self.assertIn('alt="QR សម្រាប់បង់ប្រាក់"', tenant_copy)
+        self.assertIn('<p class="copy-label payment-account">Example Bank &amp; Owner</p>', tenant_copy)
+        self.assertNotIn('alt="QR សម្រាប់បង់ប្រាក់"', owner_copy)
+        self.assertNotIn('Example Bank &amp; Owner', owner_copy)
+        self.assertEqual(html.text.count("វិក្កយបត្រលេខ៖ 001</h2>"), 2)
         qr = self.read("/api/settings")["payment_qr"]
         self.assertEqual(self.client.get(f"/api/photos/{qr}").headers["Content-Type"], "image/png")
         for copy in ("ច្បាប់អ្នកជួល", "ច្បាប់ម្ចាស់ផ្ទះ"):
@@ -174,6 +177,7 @@ class RentWorkflow(unittest.TestCase):
         bills = {row["kind"]: row["amount"] for row in final_record["lines"]}
         self.assertEqual((bills["electricity"], bills["water"]), (35000, 4600))
         self.write(f"/api/invoices/{final}/issue", {})
+        self.assertEqual(self.read(f"/api/invoices/{final}")["number"], 2)
         refund = self.write(f"/api/agreements/{old}/settle", {
             "kind": "refund", "amount": "50", "on_date": self.now, "method": "bank", "reference": "fictional-transfer",
         })["id"]
@@ -249,11 +253,37 @@ class RentWorkflow(unittest.TestCase):
         self.assertEqual(electrical["usage"], "40")
         self.write(f"/api/readings/{water}", {"value": "8", "reason": "Verified photo"}, "PUT", 422)
         draft = self.write(f"/api/invoices/{invoice}/void", {"reason": "Correct water reading"})["id"]
+        self.assertEqual(self.read(f"/api/invoices/{invoice}")["number"], 1)
+        self.assertIsNone(self.read(f"/api/invoices/{draft}")["number"])
         self.write(f"/api/readings/{water}", {"value": "8", "reason": "Verified photo"}, "PUT")
         self.write(f"/api/invoices/{draft}/issue", {})
+        self.assertEqual(self.read(f"/api/invoices/{draft}")["number"], 2)
         self.assertEqual(self.read(f"/api/invoices/{draft}")["totals"]["KHR"], detail["totals"]["KHR"] + 2000)
         old_qr = self.client.get(f"/api/meters/{meters['electricity']}/sticker").content
         self.write("/api/scan/qr", {"photo": data_url(old_qr, "image/png")}, expected=422)
+
+    def test_invoice_numbers_follow_issue_order_across_rooms(self):
+        self.setup_property()
+        first = self.book("Tenant of 001", "001", "2025-01-01")
+        second = self.book("Tenant of 002", "002", "2025-01-01")
+        for lease, room in ((first, "001"), (second, "002")):
+            self.move(lease, "move-in", "2025-01-01", "10", "20")
+            for meter in self.read("/api/overview")["meters"]:
+                if meter["room"] == room:
+                    self.write("/api/readings", {"meter": meter["id"], "on_date": "2025-02-01", "value": "30"})
+        self.write("/api/invoices/generate", {})
+
+        def first_draft(lease):
+            return next(item for item in self.read(f"/api/agreements/{lease}")["invoices"]
+                        if item["period_end"] == "2025-02-01")
+
+        early, late = sorted([first_draft(first), first_draft(second)], key=lambda item: item["id"])
+        self.assertIsNone(early["number"])
+        self.assertIsNone(late["number"])
+        for expected, invoice in enumerate((late, early), start=1):
+            path = f"/api/invoices/{invoice['id']}"
+            self.write(f"{path}/issue", {})
+            self.assertEqual(self.read(path)["number"], expected)
 
     def test_excel_preview_rollback_and_permissions(self):
         request = self.client.get("/api/excel?template=true")
@@ -526,7 +556,7 @@ class RentWorkflow(unittest.TestCase):
         self.assertEqual(html.text.count("TEST PRINT · DO NOT PAY</h2>"), 2)
         self.assertIn("Sample &amp; receipt", html.text)
         self.assertIn("id=\"print-page\"", html.text)
-        self.assertEqual(html.text.count('alt="QR សាកល្បង"'), 2)
+        self.assertEqual(html.text.count('alt="QR សាកល្បង"'), 1)
         payment_qr = self.read("/api/settings")["payment_qr"]
         photo = self.client.get(f"/api/photos/{payment_qr}").content
         self.assertNotIn(data_url(photo, "image/png"), html.text)

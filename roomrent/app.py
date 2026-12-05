@@ -287,7 +287,7 @@ def agreement(lease_id: int, user=Depends(owner)):
         item["bank"] = {key: profile[key] for key in ("bank", "bank_holder", "bank_account")}
         if item["state"] == "active":
             item["services"] = ledger.current_services(db, item)
-        item["invoices"] = many(db, "SELECT id,status,period_start,period_end FROM invoices WHERE lease=? ORDER BY period_start,id",
+        item["invoices"] = many(db, "SELECT id,number,status,period_start,period_end FROM invoices WHERE lease=? ORDER BY period_start,id",
                                 (lease_id,))
         if item["state"] == "reserved":
             item["opening_task"] = one(db, """
@@ -597,7 +597,7 @@ def print_invoice(invoice_id: int, pdf: bool = False, user=Depends(owner)):
         if record["status"] != "issued":
             raise FormError("Issue the invoice before printing.")
         html = media.invoice_document(db, ledger.invoice_detail(db, record))
-    return printed(html, f"invoice-RR-{invoice_id:05}", pdf)
+    return printed(html, f"invoice-{record['number']:03}", pdf)
 
 
 @app.get("/print/refund/{refund_id}")

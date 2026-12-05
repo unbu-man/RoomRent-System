@@ -232,7 +232,7 @@ def bill_amount(value, currency):
 def invoice_document(db, invoice):
     template = invoice.get("template", {})
     heading = template.get("monthly_title", "វិក្កយបត្រលេខ")
-    reference = "TEST PRINT · DO NOT PAY" if invoice.get("test_print") else f"RR-{invoice['id']:05}"
+    reference = "TEST PRINT · DO NOT PAY" if invoice.get("test_print") else f"{invoice['number']:03}"
     title = f"{heading}៖ {reference}"
     rows = []
     replacement = False
@@ -335,8 +335,8 @@ def two_copy_bill(db, title, invoice, rows, totals, date_line, footer, *, note="
     qr_label = business.get("payment_qr_label", "") if monthly and image else ""
     account_label = f'<p class="copy-label payment-account">{escape(qr_label)}</p>' if qr_label else ""
     for renter, copy in ((True, "ច្បាប់អ្នកជួល"), (False, "ច្បាប់ម្ចាស់ផ្ទះ")):
-        qr_markup = qr_html if renter or monthly else "<span></span>"
-        label = account_label or f'<p class="copy-label">{copy}</p>'
+        qr_markup = qr_html if renter else "<span></span>"
+        label = account_label if renter and account_label else f'<p class="copy-label">{copy}</p>'
         body.append(f"""<section class="bill-copy" aria-label="{copy}">
 {label}
 <header class="bill-head">{qr_markup}<div class="bill-property">

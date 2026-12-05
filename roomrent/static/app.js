@@ -361,7 +361,8 @@ function invoiceStatus(item) {
   return Object.keys(item.balance || {}).some(key => item.balance[key] !== item.totals[key]) ? "partial" : "issued";
 }
 function invoiceReference(item) {
-  return item.type === "move_in" ? `MI-${String(item.id).padStart(5, "0")}` : invoiceNo(item.id);
+  if (item.type === "move_in") return `MI-${String(item.id).padStart(5, "0")}`;
+  return item.number == null ? invoiceNo(item.id) : String(item.number).padStart(3, "0");
 }
 function invoiceButtons(item) {
   const print = item.status === "issued" ? action("Print invoice",
@@ -389,12 +390,13 @@ function billingView(invoices) {
     const status = invoiceStatus(item);
     const filterStatus = ["issued", "partial", "overdue"].includes(status) ? "unpaid" : status;
     const name = invoiceReference(item);
+    const legacyReference = item.type === "move_in" ? "" : invoiceNo(item.number ?? item.id);
     const day = item.issued_on || item.start_on || item.period_end;
     const dateLabel = item.issued_on ? "Issued" : item.type === "move_in" ? "Move-in" : "Billing cutoff";
     const month = day.slice(0, 7);
     if (!timeline.has(month)) timeline.set(month, []);
     timeline.get(month).push(`<article class="bill-row" data-bill-status="${filterStatus}" data-bill-date="${esc(day)}"
-      data-bill-search="${esc(`${item.room} ${item.tenant_name} ${name} ${day}`.toLowerCase())}">
+      data-bill-search="${esc(`${item.room} ${item.tenant_name} ${name} ${day} ${legacyReference}`.toLowerCase())}">
       <div><strong>${tx("Room {room}", {room: item.room})} · ${esc(item.tenant_name)}</strong>
       <small>${esc(name)} · ${item.type === "move_in" ? tx("Move-in invoice") : `${esc(item.period_start)} → ${esc(item.period_end)}`}</small>
       <small>${tx(dateLabel)} · <time datetime="${esc(day)}">${esc(day)}</time></small></div>
@@ -1172,7 +1174,7 @@ async function openSettlement(id) {
     '<div data-settlement="deduction" hidden>' +
       input("Reason for deduction", "reason", "", 'maxlength="300"') +
       select("Apply to an unpaid invoice", "invoice", [["", "Record a separate deduction"],
-        ...choices.map(invoice => [invoice.id, invoiceNo(invoice.id)])], "") + '</div>',
+        ...choices.map(invoice => [invoice.id, invoiceReference(invoice)])], "") + '</div>',
     "Save settlement", async (_, values) => {
       await api(`/api/agreements/${id}/settle`, values);
       await done("Deposit settlement saved.");
@@ -1226,7 +1228,7 @@ async function openInvoice(id) {
     !item.reversed_reason && item.method !== "deposit"
       ? action("Reverse", "reverse-payment", {id: `${id}:${item.id}`, classes: "small"}) : "",
   ]);
-  dialog(`${invoiceNo(id)} · ${tr("Room {room}", {room: item.room})}`, detail([
+  dialog(`${invoiceReference(item)} · ${tr("Room {room}", {room: item.room})}`, detail([
     ["Tenant", esc(item.tenant_name)], ["Status", chip(status)],
     ["Move-in date", esc(item.start_on)],
     ["Period", `${esc(item.period_start)} → ${esc(item.period_end)}`],
