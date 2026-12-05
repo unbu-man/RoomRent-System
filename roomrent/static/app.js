@@ -5,7 +5,7 @@ const modal = document.querySelector("#dialog");
 const toast = document.querySelector("#toast");
 const state = {session: null, overview: null, page: "", floor: "", meterFloor: "", excel: null, meterImport: null,
   tenantImport: null, billSearch: "", billFilter: "", billFrom: "", billTo: "", roomSearch: "", roomFilter: "",
-  accountingMonth: "", accounting: null, tenantDetails: false, billReportMonth: ""};
+  accountingMonth: "", accounting: null, tenantDetails: false, billReportMonth: "", billReportYear: "", billReportPeriod: "month"};
 const icons = {
   house: '<path d="M3 10 12 3l9 7v10H3z"/><path d="M9 20v-7h6v7"/>',
   grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
@@ -119,6 +119,8 @@ function showLogin() {
   state.accounting = null;
   state.tenantDetails = false;
   state.billReportMonth = "";
+  state.billReportYear = "";
+  state.billReportPeriod = "month";
   root.innerHTML = `<main class="login"><section class="login-card"><div class="login-heading"><span class="mark">${icon("house")}</span>${languageControl()}</div>
   <h1>RoomRent</h1><p class="muted">${tx("Sign in to manage rooms and readings.")}</p>
   <form id="login-form">
@@ -406,7 +408,7 @@ function billingView(invoices) {
   const monthLabel = new Intl.DateTimeFormat(uiLanguage === "km" ? "km-KH" : "en-GB", {
     month: "long", year: "numeric", timeZone: "UTC",
   });
-  return head("Bills", "", action("Monthly bill report", "bill-report", {icon: "sheet"}) +
+  return head("Bills", "", action("Bill report", "bill-report", {icon: "sheet"}) +
     `<a class="btn" href="/print/test-invoice" target="_blank" rel="noopener">${icon("print")}${tx("Test print")}</a>` +
     action("Edit invoice template", "invoice-template", {icon: "gear"}) + action("Generate due drafts", "generate", {icon: "plus"})) +
     `<section class="panel"><div class="filters bill-filters">
@@ -423,46 +425,76 @@ function billingView(invoices) {
     <div class="empty" id="bill-none" ${invoices.length ? "hidden" : ""}>${tx(invoices.length ? "No bills match." : "Complete a tenant move-in to create the first invoice.")}${invoices.length ? "" : `<div>${link("Open rooms", "#rooms", "small")}</div>`}</div></section>`;
 }
 
+function billReportTotals(invoices) {
+  const totals = {USD: 0, KHR: 0};
+  const balances = {USD: 0, KHR: 0};
+  for (const invoice of invoices) {
+    for (const [currency] of currencies) {
+      totals[currency] += invoice.totals[currency] || 0;
+      balances[currency] += invoice.balance[currency] || 0;
+    }
+  }
+  return {totals, balances};
+}
+
+function billReportAmounts(totals, balances) {
+  const applied = Object.fromEntries(currencies.map(([currency]) =>
+    [currency, (totals[currency] || 0) - (balances[currency] || 0)]));
+  return [twoMoney(totals), twoMoney(applied), twoMoney(balances)];
+}
+
 async function openBillReport() {
   const invoices = await api("/api/invoices");
-  const currentMonth = currentDay().slice(0, 7);
-  const container = dialog("Monthly bill report",
-    input("Reporting month", "bill_report_month", state.billReportMonth || currentMonth,
-      'type="month" min="2000-01" max="2100-12" required') +
-    `<p class="muted">${tx("Includes regular and final bills issued during the selected month. Amounts applied and balances are current.")}</p>
+  const initialMonth = state.billReportMonth || currentDay().slice(0, 7);
+  const container = dialog("Bill report",
+    `<div class="filters">${select("Report period", "bill_report_period", [["month", "Monthly"], ["year", "Yearly"]], state.billReportPeriod)}
+      ${input("Reporting month", "bill_report_month", initialMonth, 'type="month" min="2000-01" max="2100-12" required')}
+      ${input("Reporting year", "bill_report_year", state.billReportYear || initialMonth.slice(0, 4),
+      'type="number" min="2000" max="2100" step="1" required')}</div>
+    <p class="muted">${tx("Includes regular and final bills issued during the selected period. Amounts applied and balances are current.")}</p>
     <div id="bill-report-summary" aria-live="polite"></div>`, true);
+  const period = container.querySelector('[name="bill_report_period"]');
   const month = container.querySelector('[name="bill_report_month"]');
+  const year = container.querySelector('[name="bill_report_year"]');
   const summary = container.querySelector("#bill-report-summary");
+  const monthLabel = new Intl.DateTimeFormat(uiLanguage === "km" ? "km-KH" : "en-GB", {
+    month: "long", timeZone: "UTC",
+  });
   const update = () => {
-    if (!month.validity.valid) {
-      summary.innerHTML = empty("Choose a reporting month.");
+    const yearly = period.value === "year";
+    month.closest("label").hidden = yearly;
+    year.closest("label").hidden = !yearly;
+    state.billReportPeriod = period.value;
+    if (!(yearly ? year : month).validity.valid) {
+      summary.innerHTML = empty(yearly ? "Choose a reporting year." : "Choose a reporting month.");
       return;
     }
-    state.billReportMonth = month.value;
-    const issued = invoices.filter(item => item.status === "issued" && item.issued_on?.slice(0, 7) === month.value);
-    const drafts = invoices.filter(item => item.status === "draft" && item.period_end.slice(0, 7) === month.value).length;
-    const totals = {USD: 0, KHR: 0};
-    const applied = {USD: 0, KHR: 0};
-    const balances = {USD: 0, KHR: 0};
-    const rows = issued.map(item => {
-      const payments = Object.fromEntries(currencies.map(([currency]) => {
-        const billed = item.totals[currency] || 0;
-        const due = item.balance[currency] || 0;
-        totals[currency] += billed;
-        balances[currency] += due;
-        applied[currency] += billed - due;
-        return [currency, billed - due];
-      }));
-      return [esc(invoiceReference(item)), esc(item.room), esc(item.tenant_name), twoMoney(item.totals),
-        twoMoney(payments), twoMoney(item.balance)];
-    });
-    summary.innerHTML = `<div class="expense-totals">${metric("Total billed", twoMoney(totals))}
-      ${metric("Payments and credits applied", twoMoney(applied))}${metric("Outstanding balance", twoMoney(balances))}
+    const key = yearly ? String(year.valueAsNumber) : month.value;
+    if (yearly) state.billReportYear = key;
+    else {
+      state.billReportMonth = key;
+      if (!state.billReportYear) year.value = key.slice(0, 4);
+    }
+    const issued = invoices.filter(item => item.status === "issued" && item.issued_on?.startsWith(key));
+    const drafts = invoices.filter(item => item.status === "draft" && item.period_end.startsWith(key)).length;
+    const {totals, balances} = billReportTotals(issued);
+    const [billed, applied, due] = billReportAmounts(totals, balances);
+    const headings = yearly ? ["Month", "Issued bills"] : ["Invoice", "Room", "Tenant"];
+    const rows = yearly && issued.length ? Array.from({length: 12}, (_, index) => {
+      const monthKey = `${key}-${String(index + 1).padStart(2, "0")}`;
+      const bills = issued.filter(item => item.issued_on.startsWith(monthKey));
+      const monthTotals = billReportTotals(bills);
+      return [esc(monthLabel.format(new Date(`${monthKey}-01T00:00:00Z`))), bills.length,
+        ...billReportAmounts(monthTotals.totals, monthTotals.balances)];
+    }) : issued.map(item => [esc(invoiceReference(item)), esc(item.room), esc(item.tenant_name),
+      ...billReportAmounts(item.totals, item.balance)]);
+    summary.innerHTML = `<div class="expense-totals">${metric("Total billed", billed)}
+      ${metric("Payments and credits applied", applied)}${metric("Outstanding balance", due)}
       ${metric("Issued bills", issued.length)}</div>
-      <p class="muted">${tx("Drafts with a cutoff this month: {count}", {count: drafts})}</p>` +
-      table(["Invoice", "Room", "Tenant", "Invoice total", "Applied", "Amount due"], rows, "No bills were issued this month.");
+      <p class="muted">${tx("Drafts with a cutoff in this period: {count}", {count: drafts})}</p>` +
+      table([...headings, "Invoice total", "Applied", "Amount due"], rows, "No bills were issued in this period.");
   };
-  month.addEventListener("change", update);
+  container.addEventListener("change", update);
   update();
 }
 

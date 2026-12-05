@@ -188,6 +188,8 @@ p {{ margin: 4px 0; overflow-wrap: anywhere }}
 .print-tools {{ display: none; }}
 @media print {{
   .bill-stack.monthly {{ page: monthly-invoice; }}
+  .monthly .bill-copy + .bill-copy {{ margin-top: 15mm; }}
+  .monthly .bill-items th,.monthly .bill-items td {{ height: 6.5mm; }}
   .bill-stack.compact {{ zoom: .89; }}
   .bill-stack.compact .bill-copy {{ min-height: 118mm; line-height: 1.32; }}
   .bill-stack.compact .bill-copy + .bill-copy {{ margin-top: 7mm; }}
@@ -232,7 +234,7 @@ def bill_amount(value, currency):
 def invoice_document(db, invoice):
     template = invoice.get("template", {})
     heading = template.get("monthly_title", "វិក្កយបត្រលេខ")
-    reference = "TEST PRINT · DO NOT PAY" if invoice.get("test_print") else f"{invoice['number']:03}"
+    reference = f"{invoice['number']:03}"
     title = f"{heading}៖ {reference}"
     rows = []
     replacement = False
@@ -269,7 +271,7 @@ def invoice_document(db, invoice):
             for currency in ("KHR", "USD")
         )
         rows.append(f'<tr><td colspan="4">កាត់ថ្លៃបន្ទប់ដែលបានបង់មុន</td>{amounts}</tr>')
-    note = ""
+    note = "<p class='notice'>TEST PRINT · DO NOT PAY</p>" if invoice.get("test_print") else ""
     if replacement:
         note += "<p class='notice'>បានប្ដូរកុងទ័រក្នុងអំឡុងពេលនេះ។ ការប្រើប្រាស់សរុបគិតពីកុងទ័រទាំងពីរ។</p>"
     if prorated:
@@ -278,7 +280,9 @@ def invoice_document(db, invoice):
     issued = f"ថ្ងៃទី {issued_on.day} ខែ {issued_on.month} ឆ្នាំ {issued_on.year}"
     payment_note = template.get("payment_note", "បើហួសគិត២០០០៛/ថ្ងៃ")
     due = escape(f"សូមបង់ប្រាក់យ៉ាងយូរត្រឹមថ្ងៃទី {bill_date(invoice['due_on'])} {payment_note}".rstrip())
-    return two_copy_bill(db, title, invoice, rows, invoice["totals"], issued, due, note=note, monthly=True)
+    compact = len(rows) >= 6 or (replacement and prorated)
+    return two_copy_bill(db, title, invoice, rows, invoice["totals"], issued, due, note=note,
+                         compact=compact, monthly=True)
 
 
 def test_invoice_document(db, day, template):
@@ -293,7 +297,7 @@ def test_invoice_document(db, day, template):
         {"kind": "trash", "amount": 5000, "currency": "KHR"},
     ]
     return invoice_document(db, {
-        "test_print": True, "template": template, "business": business, "room": "001",
+        "test_print": True, "number": 1, "template": template, "business": business, "room": "001",
         "tenant_name": "អ្នកជួលគំរូ", "tenant_gender": "—", "period_start": (day - timedelta(days=30)).isoformat(),
         "period_end": day.isoformat(), "issued_on": day.isoformat(),
         "due_on": (day + timedelta(days=business["due_days"] if business["due_days"] is not None else 5)).isoformat(),

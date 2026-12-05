@@ -553,7 +553,8 @@ class RentWorkflow(unittest.TestCase):
         path = "/print/test-invoice"
         html = self.client.get(path)
         self.assertEqual(html.status_code, 200)
-        self.assertEqual(html.text.count("TEST PRINT · DO NOT PAY</h2>"), 2)
+        self.assertEqual(html.text.count("Sample &amp; receipt៖ 001</h2>"), 2)
+        self.assertEqual(html.text.count("TEST PRINT · DO NOT PAY"), 2)
         self.assertIn("Sample &amp; receipt", html.text)
         self.assertIn("id=\"print-page\"", html.text)
         self.assertEqual(html.text.count('alt="QR សាកល្បង"'), 1)
