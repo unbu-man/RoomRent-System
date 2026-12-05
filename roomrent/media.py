@@ -160,18 +160,18 @@ p {{ margin: 4px 0; overflow-wrap: anywhere }}
 .bill-bottom .sign {{ min-height: 18mm; margin: 1mm 0 2mm; text-align: center; }}
 .bill-due {{ color: #9a2828; font-style: italic; margin: auto 0 0; padding-top: 2mm; }}
 .notice {{ margin-top: 1mm; font-size: 9px; }}
-.monthly .bill-copy {{ min-height: 124.5mm; font-size: 13px; }}
+.monthly .bill-copy {{ min-height: 124.5mm; font-size: 14px; line-height: 1.38; }}
 .monthly .bill-copy + .bill-copy {{ margin-top: 19mm; }}
-.monthly .copy-label {{ min-height: 4.8mm; margin: 0; font-size: 12px; }}
+.monthly .copy-label {{ min-height: 4.8mm; margin: 0; font-size: 13px; }}
 .monthly .bill-copy + .bill-copy .copy-label:not(.payment-account) {{ display: none; }}
 .monthly .bill-head {{ position: relative; display: flex; justify-content: center;
                        min-height: 25.5mm; padding: 1mm 27mm; }}
 .monthly .bill-copy + .bill-copy .bill-head {{ min-height: 27.5mm; }}
 .monthly .bill-head img {{ position: absolute; left: .8mm; top: 50%; transform: translateY(-50%); }}
-.monthly .bill-contact {{ position: absolute; top: 2.5mm; right: 7mm; max-width: 37mm; font-size: 11px; }}
-.monthly .bill-property h1 {{ padding-inline: 12mm; font-size: 17px; }}
-.monthly .bill-property h2 {{ margin: 0; font-size: 13px; }}
-.monthly .bill-property p {{ margin: 1.2mm 0 0; font-size: 12px; }}
+.monthly .bill-contact {{ position: absolute; top: 2.5mm; right: 7mm; max-width: 37mm; font-size: 13px; }}
+.monthly .bill-property h1 {{ padding-inline: 12mm; font-size: 18px; }}
+.monthly .bill-property h2 {{ margin: 0; font-size: 14px; }}
+.monthly .bill-property p {{ margin: 1.2mm 0 0; font-size: 13px; }}
 .monthly .bill-content {{ margin-top: 4mm; }}
 .monthly .bill-copy + .bill-copy .bill-content {{ margin-top: 0; border-top: 0; }}
 .monthly .bill-tenant {{ flex-wrap: nowrap; gap: 1mm; padding: .6mm 2mm; }}
@@ -180,7 +180,7 @@ p {{ margin: 4px 0; overflow-wrap: anywhere }}
 .monthly .bill-tenant span:nth-child(3) {{ flex: 0 1 32%; min-width: 0; }}
 .monthly .bill-tenant strong {{ margin-left: 0; }}
 .monthly .bill-items th,.monthly .bill-items td {{ height: 7.25mm; padding-block: .5mm; }}
-.monthly .bill-items th {{ font-size: 12px; }}
+.monthly .bill-items th {{ font-size: inherit; }}
 .monthly .bill-bottom {{ padding: .4mm 2mm 4mm; }}
 .monthly .bill-date {{ padding-right: 7mm; word-spacing: .35em; }}
 .monthly .bill-bottom .sign {{ justify-content: space-between; }}
@@ -197,6 +197,8 @@ p {{ margin: 4px 0; overflow-wrap: anywhere }}
   .bill-stack.compact .bill-head img {{ width: 22mm; height: 22mm; }}
   .bill-stack.compact .bill-property h1 {{ font-size: 14px; line-height: 1.35; }}
   .bill-stack.compact .bill-property p {{ font-size: 9px; line-height: 1.4; }}
+  .bill-stack.monthly.compact .bill-property h1 {{ font-size: 16px; }}
+  .bill-stack.monthly.compact .bill-property p {{ font-size: 12px; }}
   .bill-stack.compact .bill-items th,.bill-stack.compact .bill-items td {{ padding-block: .5mm; }}
   .bill-stack.compact .bill-bottom .sign {{ min-height: 10mm; }}
 }}
