@@ -114,9 +114,11 @@ def invoice_font():
     )
 
 
-def document(title, body, *, printing_tools=False):
-    toolbar = """
+def document(title, body, *, printing_tools=False, test_print=False):
+    settings_link = '<a href="/#settings">កែព័ត៌មានផ្ទះជួល</a>' if test_print else ""
+    toolbar = f"""
 <div class="print-tools">
+  {settings_link}
   <button type="button" id="print-page">បោះពុម្ព</button>
   <a href="?pdf=true">ទាញយក PDF</a>
 </div>
@@ -204,7 +206,7 @@ p {{ margin: 4px 0; overflow-wrap: anywhere }}
 }}
 @media screen {{
   body {{ max-width: 198mm; padding: 5mm; background: white }}
-  .print-tools {{ display: flex; gap: 8px; margin-bottom: 16px; justify-content: flex-end; }}
+  .print-tools {{ display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; justify-content: flex-end; }}
   .print-tools a,.print-tools button {{ padding: 7px 12px; background: #19493a; color: white; border: 0;
                                         border-radius: 6px; font: inherit; text-decoration: none; cursor: pointer; }}
 }}
@@ -370,7 +372,8 @@ def two_copy_bill(db, title, invoice, rows, totals, date_line, footer, *, note="
         stack += " monthly"
     if compact:
         stack += " compact"
-    return document(title, f'<main class="{stack}">{"".join(body)}</main>', printing_tools=True)
+    return document(title, f'<main class="{stack}">{"".join(body)}</main>', printing_tools=True,
+                    test_print=invoice.get("test_print", False))
 
 
 def move_in_document(db, bill):

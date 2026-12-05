@@ -547,10 +547,14 @@ class RentWorkflow(unittest.TestCase):
         self.write(endpoint, wifi, expected=403)
 
     def test_print_sample_without_creating_an_invoice(self):
+        path = "/print/test-invoice"
+        empty_header = self.client.get(path)
+        self.assertIn('<a href="/#settings">កែព័ត៌មានផ្ទះជួល</a>', empty_header.text)
+        self.assertIn('<p class="copy-label payment-account">QR សាកល្បង</p>', empty_header.text)
         self.setup_property()
+        self.write("/api/settings", {**self.read("/api/settings"), "phone": "010 000 000"}, "PUT")
         template = self.read("/api/invoice-template")
         self.write("/api/invoice-template", {**template, "monthly_title": "Sample & receipt"}, "PUT")
-        path = "/print/test-invoice"
         html = self.client.get(path)
         self.assertEqual(html.status_code, 200)
         self.assertEqual(html.text.count("Sample &amp; receipt៖ 001</h2>"), 2)
@@ -558,6 +562,9 @@ class RentWorkflow(unittest.TestCase):
         self.assertIn("Sample &amp; receipt", html.text)
         self.assertIn("id=\"print-page\"", html.text)
         self.assertEqual(html.text.count('alt="QR សាកល្បង"'), 2)
+        self.assertEqual(html.text.count("Example property address"), 2)
+        self.assertEqual(html.text.count("010 000 000"), 2)
+        self.assertEqual(html.text.count("Example Bank &amp; Owner"), 1)
         payment_qr = self.read("/api/settings")["payment_qr"]
         photo = self.client.get(f"/api/photos/{payment_qr}").content
         self.assertNotIn(data_url(photo, "image/png"), html.text)
