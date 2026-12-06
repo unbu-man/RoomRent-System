@@ -1,5 +1,6 @@
 import base64
 import io
+import json
 import os
 import secrets
 import shutil
@@ -9,6 +10,7 @@ import unittest
 from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
@@ -30,6 +32,29 @@ def display_photo(text):
     buffer = io.BytesIO()
     image.save(buffer, "PNG")
     return data_url(buffer.getvalue(), "image/png")
+
+
+class TelegramDiagnostics(unittest.TestCase):
+    def test_group_upgrade_error_reports_replacement_id_and_redacts_token(self):
+        token = "12345678:" + "x" * 30
+        body = json.dumps({"description": f"Group upgraded. {token}",
+                           "parameters": {"migrate_to_chat_id": -1001234567890}}).encode()
+        error = HTTPError(f"https://api.telegram.org/bot{token}/sendMessage", 400, "Bad Request", {}, io.BytesIO(body))
+        with patch.dict(os.environ, {"ROOMRENT_TELEGRAM_TOKEN": token}), patch.object(tasks, "urlopen", side_effect=error):
+            with self.assertRaises(tasks.TelegramError) as raised:
+                tasks.telegram_call("sendMessage", {})
+        self.assertIn("HTTP 400. Group upgraded.", str(raised.exception))
+        self.assertIn("ROOMRENT_TELEGRAM_CHAT_ID=-1001234567890", str(raised.exception))
+        self.assertNotIn(token, str(raised.exception))
+
+    def test_rate_limit_error_retains_retry_delay(self):
+        body = b'{"description":"Too Many Requests","parameters":{"retry_after":12}}'
+        error = HTTPError("", 429, "Too Many Requests", {}, io.BytesIO(body))
+        with patch.object(tasks, "urlopen", side_effect=error):
+            with self.assertRaises(tasks.TelegramError) as raised:
+                tasks.telegram_call("sendMessage", {})
+        self.assertIn("HTTP 429. Too Many Requests", str(raised.exception))
+        self.assertEqual(raised.exception.retry_after, 12)
 
 
 class RentWorkflow(unittest.TestCase):

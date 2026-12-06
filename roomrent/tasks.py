@@ -40,22 +40,48 @@ def telegram_target():
     return ""
 
 
+def telegram_http_error(error, token):
+    try:
+        with error:
+            reply = json.loads(error.read(8192))
+    except (OSError, ValueError):
+        reply = {}
+    if not isinstance(reply, dict):
+        reply = {}
+    parameters = reply.get("parameters")
+    if not isinstance(parameters, dict):
+        parameters = {}
+
+    message = f"Telegram returned HTTP {error.code}."
+    description = reply.get("description")
+    if isinstance(description, str) and description.strip():
+        if token:
+            description = description.replace(token, "[redacted]")
+        description = "".join(character if character.isprintable() else " " for character in description)
+        message += " " + " ".join(description.split())[:240]
+    replacement = parameters.get("migrate_to_chat_id")
+    if type(replacement) is int and replacement < 0:
+        message += f" Set ROOMRENT_TELEGRAM_CHAT_ID={replacement} in .env and recreate the container."
+
+    delay = None
+    if error.code == 429:
+        delay = parameters.get("retry_after")
+        if type(delay) is not int or delay < 0:
+            delay = 60
+    elif error.code >= 500:
+        delay = 60
+    return TelegramError(message, retry_after=delay)
+
+
 def telegram_call(method, fields):
-    url = f"https://api.telegram.org/bot{bot_token()}/{method}"
+    token = bot_token()
+    url = f"https://api.telegram.org/bot{token}/{method}"
     request = Request(url, json.dumps(fields).encode(), {"Content-Type": "application/json"}, method="POST")
     try:
         with urlopen(request, timeout=8) as response:
             reply = json.load(response)
     except HTTPError as error:
-        delay = None
-        if error.code == 429:
-            try:
-                delay = int(json.load(error).get("parameters", {}).get("retry_after", 60))
-            except (ValueError, TypeError):
-                delay = 60
-        elif error.code >= 500:
-            delay = 60
-        raise TelegramError(f"Telegram returned HTTP {error.code}.", retry_after=delay) from None
+        raise telegram_http_error(error, token) from None
     except (URLError, TimeoutError, OSError):
         raise TelegramError("RoomRent could not reach Telegram.", retry_after=60) from None
     except ValueError:
@@ -231,6 +257,7 @@ def main():
             chat_id = telegram_target()
             if not chat_id:
                 raise SystemExit("Set ROOMRENT_TELEGRAM_CHAT_ID to the numeric staff group ID, then recreate the container.")
+            print(f"Testing Telegram chat {chat_id}.")
             telegram_call("sendMessage", {"chat_id": chat_id, "text": "RoomRent test message. Staff task alerts are connected."})
             print(f"Test message sent to Telegram chat {chat_id}.")
             return

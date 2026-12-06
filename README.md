@@ -105,7 +105,7 @@ Enter a staff member's Telegram `@username` in **Assign to** to mention them in 
 
 To verify the bot connection, run `docker compose --env-file .env exec app python -m roomrent.tasks --check`. The command prints the bot username or an error with the HTTP status when Telegram provides one. If you change the token, run `docker compose --env-file .env up -d` before checking again.
 
-Run `docker compose --env-file .env exec app python -m roomrent.tasks --test-message` to send a test alert to the configured group. A new task's delivery status appears in the owner's **Open tasks** list. If it shows **Failed**, run `docker compose --env-file .env logs app` to see the error.
+Run `docker compose --env-file .env exec app python -m roomrent.tasks --test-message` to send a test alert to the configured group. If Telegram reports the group has a new ID, put the printed `ROOMRENT_TELEGRAM_CHAT_ID` value in `.env` and run `docker compose --env-file .env up -d` before testing again. A new task's delivery status appears in the owner's **Open tasks** list. If it shows **Failed**, run `docker compose --env-file .env logs app` to see the error.
 
 ## Tests
 
