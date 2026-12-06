@@ -5,7 +5,8 @@ const modal = document.querySelector("#dialog");
 const toast = document.querySelector("#toast");
 const state = {session: null, overview: null, page: "", floor: "", meterFloor: "", excel: null, meterImport: null,
   tenantImport: null, billSearch: "", billFilter: "", billFrom: "", billTo: "", roomSearch: "", roomFilter: "",
-  accountingMonth: "", accounting: null, tenantDetails: false, billReportMonth: "", billReportYear: "", billReportPeriod: "month"};
+  accountingMonth: "", accounting: null, tenantDetails: false, billReportMonth: "", billReportYear: "", billReportPeriod: "month",
+  readingMonth: "", monthlyReadings: null};
 const icons = {
   house: '<path d="M3 10 12 3l9 7v10H3z"/><path d="M9 20v-7h6v7"/>',
   grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
@@ -122,6 +123,8 @@ function showLogin() {
   state.billReportMonth = "";
   state.billReportYear = "";
   state.billReportPeriod = "month";
+  state.readingMonth = "";
+  state.monthlyReadings = null;
   root.innerHTML = `<main class="login"><section class="login-card"><div class="login-heading"><span class="mark">${icon("house")}</span>${languageControl()}</div>
   <h1>RoomRent</h1><p class="muted">${tx("Sign in to manage rooms and readings.")}</p>
   <form id="login-form">
@@ -149,7 +152,8 @@ window.addEventListener("hashchange", () => { if (state.session) render().catch(
 
 function pageLink(id, current) {
   const [name, glyph] = pages[id];
-  return `<a href="#${id}" ${current === id ? 'aria-current="page"' : ""}>${icon(glyph)}<span>${tx(name)}</span></a>`;
+  const title = id === "overview" && !owner() ? "Monthly readings" : name;
+  return `<a href="#${id}" ${current === id ? 'aria-current="page"' : ""}>${icon(glyph)}<span>${tx(title)}</span></a>`;
 }
 function shell(page, body) {
   const primary = mainPages.filter(id => owner() || id !== "billing");
@@ -170,16 +174,20 @@ async function render() {
   const page = pages[wanted] && (owner() || ["overview", "rooms", "meters", "tasks"].includes(wanted)) ? wanted : "overview";
   state.page = page;
   const month = state.accountingMonth || currentDay().slice(0, 7);
+  const readingMonth = state.readingMonth || currentDay().slice(0, 7);
+  const staffHome = page === "overview" && !owner();
   const urls = {rooms: "/api/agreements", tenants: "/api/tenants", billing: "/api/invoices?include_move_in=true",
     settings: "/api/settings", tasks: "/api/tasks", accounting: `/api/accounting?month=${encodeURIComponent(month)}`};
   const [overview, content] = await Promise.all([
     api(page === "overview" && owner() ? "/api/overview?include_actions=true" : "/api/overview"),
-    urls[page] && (owner() || page === "tasks") ? api(urls[page]) : Promise.resolve(null),
+    staffHome ? api(`/api/monthly-readings?month=${encodeURIComponent(readingMonth)}`) :
+      urls[page] && (owner() || page === "tasks") ? api(urls[page]) : null,
   ]);
   if (state.page !== page || !state.session || (page === "accounting" && month !== (state.accountingMonth || currentDay().slice(0, 7)))) return;
+  if (staffHome && readingMonth !== (state.readingMonth || currentDay().slice(0, 7))) return;
   state.overview = overview;
   const views = {
-    overview: overviewView, rooms: roomsView, tenants: tenantsView, meters: metersView,
+    overview: staffHome ? monthlyReadingsView : overviewView, rooms: roomsView, tenants: tenantsView, meters: metersView,
     billing: billingView, excel: excelView, settings: settingsView, tasks: tasksView, "tenant-import": tenantImportView,
     accounting: accountingView,
   };
@@ -214,6 +222,32 @@ function floorGroups(rooms) {
 function metric(title, value) {
   return `<article class="metric"><span>${tx(title)}</span><strong>${value}</strong></article>`;
 }
+function monthlyReadingsView(board) {
+  state.monthlyReadings = board;
+  const complete = row => row.meters.every(meter => meter.value !== null);
+  const due = board.rooms.filter(row => row.on_date <= currentDay() && !complete(row));
+  const upcoming = board.rooms.filter(row => row.on_date > currentDay());
+  const recorded = board.rooms.filter(complete);
+  const cards = rooms => rooms.map(row => `<article class="staff-task"><div>
+    <strong>${tx("Room {room}", {room: row.room})} · ${esc(label(row.floor || "unknown"))}</strong>
+    <small>${tx("Reading date")} · ${esc(row.on_date)}</small></div>
+    <div class="actions">${row.meters.map(meter => {
+      const name = esc(label(meter.kind));
+      if (meter.value !== null) return `<span class="status paid">${name} · ${esc(meter.value)} ${unit(meter.kind)}</span>`;
+      if (row.on_date > currentDay()) return `<span class="status draft">${name}</span>`;
+      if (!meter.id) return `<span class="status draft">${name} · ${tx("Meter unavailable")}</span>`;
+      return action(meter.kind === "water" ? "Record water" : "Record electricity", "monthly-reading", {
+        id: `${row.lease}:${row.on_date}:${meter.kind}`, classes: "primary small",
+      });
+    }).join("")}</div></article>`).join("");
+  return head("Monthly readings", "Record water and electricity on each room’s billing cutoff date.") +
+    `<div class="filters">${input("Reading month", "reading_month", board.month,
+      'id="reading-month" type="month" min="2000-01" max="2100-12" placeholder="YYYY-MM" required')}</div>` +
+    panel("Due readings", cards(due) || empty("No monthly readings are due.")) +
+    (upcoming.length ? panel("Upcoming readings", cards(upcoming)) : "") +
+    (recorded.length ? panel("Recorded this month", cards(recorded)) : "");
+}
+
 function overviewView() {
   const {rooms, meters, counts} = state.overview;
   const occupied = rooms.filter(room => room.state === "active").length;
@@ -835,6 +869,7 @@ function openReading(id, day = currentDay(), context = null) {
         meter: meter.id, value: values.value, on_date: context ? day : values.on_date, photo: meterImage(),
       });
       await done(saved.complete ? "Both readings saved and task completed." : "Meter reading saved.");
+      if (context?.monthly) return;
       if (context?.task) {
         if (!saved.complete) await openTaskReadings(context.task);
       } else if (context) {
@@ -901,6 +936,14 @@ async function openTaskReading(key) {
   const meter = request.meters.find(item => item.kind === kind);
   if (!meter?.id || meter.value !== null) return openTaskReadings(task);
   openReading(meter.id, request.due_on, {task, meter});
+}
+
+function openMonthlyReading(key) {
+  const [lease, day, kind] = key.split(":");
+  const row = state.monthlyReadings.rooms.find(item => String(item.lease) === lease && item.on_date === day);
+  const meter = row?.meters.find(item => item.kind === kind);
+  if (!meter?.id || meter.value !== null || day > currentDay()) return;
+  openReading(meter.id, day, {monthly: true, task: row.task, meter: {...meter, room: row.room}});
 }
 
 async function openInvoiceReading(key) {
@@ -1520,6 +1563,7 @@ const handlers = {
   "refund-advance": openAdvanceRefund,
   meter: openMeter,
   reading: id => openReading(id),
+  "monthly-reading": (_, key) => openMonthlyReading(key),
   sticker: openSticker,
   location: openLocation,
   "replace-meter": openReplacement,
@@ -1641,6 +1685,12 @@ root.addEventListener("change", event => {
   if (field.id === "accounting-month") {
     if (field.value && !field.validity.valid) return;
     state.accountingMonth = field.value;
+    render().catch(error => message(error.message));
+    return;
+  }
+  if (field.id === "reading-month") {
+    if (!field.validity.valid) return;
+    state.readingMonth = field.value;
     render().catch(error => message(error.message));
     return;
   }

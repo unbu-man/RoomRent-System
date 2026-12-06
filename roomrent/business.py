@@ -378,6 +378,39 @@ def periods(lease, through):
         start = stop
 
 
+def monthly_readings(db, month):
+    first = calendar_date(f"{month}-01", "Reading month", future=True)
+    last = first.replace(day=calendar.monthrange(first.year, first.month)[1])
+    month_bounds = (first.isoformat(), last.isoformat())
+    open_tasks = {(item["lease"], item["due_on"]): item["id"] for item in many(db, """
+        SELECT t.id,t.due_on,r.lease FROM staff_tasks t JOIN meter_requests r ON r.task=t.id
+        JOIN invoices i ON i.id=r.invoice
+        WHERE t.state='open' AND i.status='draft' AND t.due_on BETWEEN ? AND ?
+    """, month_bounds)}
+    result = []
+    for lease in many(db, """
+        SELECT l.id,l.room,l.billing_day,l.billing_start_on,l.end_on,r.floor FROM leases l
+        JOIN rooms r ON r.id=l.room WHERE l.state IN ('active','closed')
+        AND l.billing_start_on<=? AND (l.end_on IS NULL OR l.end_on>?)
+        ORDER BY l.room,l.id
+    """, (month_bounds[1], month_bounds[0])):
+        for _, end in periods(lease, last):
+            day = end.isoformat()
+            if end < first or day == lease["end_on"]:
+                continue
+            meters = []
+            for kind in UTILITIES:
+                saved = daily_boundary(db, lease["room"], kind, day)
+                if saved:
+                    meters.append({"id": saved["meter"], "kind": kind, "value": saved["value"]})
+                else:
+                    meter = lease_meter(db, lease["room"], kind, end, required=False)
+                    meters.append({"id": meter["id"] if meter else None, "kind": kind, "value": None})
+            result.append({"lease": lease["id"], "room": lease["room"], "floor": lease["floor"], "on_date": day,
+                           "task": open_tasks.get((lease["id"], day)), "meters": meters})
+    return {"month": month, "rooms": sorted(result, key=lambda item: (item["on_date"], item["room"]))}
+
+
 def cancel_booking(db, lease_id):
     lease = lease_by_id(db, lease_id)
     if lease["state"] != "reserved":

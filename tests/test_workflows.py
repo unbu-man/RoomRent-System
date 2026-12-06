@@ -124,6 +124,40 @@ class RentWorkflow(unittest.TestCase):
         self.login("staff")
         self.write(path, prices, "PUT", expected=403)
 
+    def test_staff_monthly_readings_show_cutoffs_and_saved_meter_values(self):
+        path = "/api/monthly-readings?month=2025-02"
+        self.setup_property()
+        lease = self.book("Monthly reading example", "001", "2025-01-01")
+        self.move(lease, "move-in", "2025-01-01", "10", "20")
+        second = self.book("End of month example", "012", "2025-01-31")
+        self.move(second, "move-in", "2025-01-31", "100", "200")
+        self.book("Reserved room example", "002", "2025-01-12")
+        board = self.read(path)["rooms"]
+        self.assertEqual([(row["room"], row["floor"], row["on_date"]) for row in board], [
+            ("001", "ground", "2025-02-01"), ("012", "upper", "2025-02-28"),
+        ])
+        self.assertIsNone(board[0]["task"])
+        self.assertEqual(self.read("/api/monthly-readings?month=2025-01")["rooms"], [])
+        self.assertEqual(self.client.get("/api/monthly-readings?month=2025-13").status_code, 422)
+        self.write("/api/invoices/generate", {})
+        invoices = self.read(f"/api/agreements/{lease}")["invoices"]
+        invoice = next(row["id"] for row in invoices if row["period_end"] == "2025-02-01")
+        task = self.write(f"/api/invoices/{invoice}/request-readings", {})["id"]
+        self.login("staff")
+        room = self.read(path)["rooms"][0]
+        self.assertEqual(set(room), {"lease", "room", "floor", "on_date", "task", "meters"})
+        self.assertEqual(room["task"], task)
+        for meter, value in zip(room["meters"], ("25", "35")):
+            self.write(f"/api/tasks/{task}/readings", {"meter": meter["id"], "value": value})
+        observed, second_room = self.read(path)["rooms"]
+        self.assertEqual([meter["value"] for meter in observed["meters"]], ["25", "35"])
+        self.assertIsNone(observed["task"])
+        self.write("/api/readings", {"meter": second_room["meters"][0]["id"], "value": "110",
+                                     "on_date": second_room["on_date"]})
+        self.assertEqual([meter["value"] for meter in self.read(path)["rooms"][1]["meters"]], ["110", None])
+        self.login("owner")
+        self.assertFalse(self.read(f"/api/invoices/{invoice}")["issues"])
+
     def test_signed_agreement_stays_with_lease_and_requires_owner(self):
         self.setup_property()
         old = self.book("Previous tenant", "001", "2025-01-01")

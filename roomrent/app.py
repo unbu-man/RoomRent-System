@@ -463,6 +463,13 @@ def meter_history(meter_id: int, user=Depends(session)):
         return {"meter": meter, "readings": readings}
 
 
+@app.get("/api/monthly-readings")
+def monthly_meter_readings(month: str | None = None, user=Depends(session)):
+    with database() as db:
+        db.execute("BEGIN")
+        return ledger.monthly_readings(db, month if month is not None else today().isoformat()[:7])
+
+
 @app.put("/api/meters/{meter_id}")
 def edit_meter(meter_id: int, body: dict, user=Depends(owner)):
     with database(write=True) as db:
