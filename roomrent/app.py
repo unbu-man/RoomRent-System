@@ -226,7 +226,7 @@ def overview(include_actions: bool = False, user=Depends(session)):
                 if any(balance.values()) and item["due_on"] < day:
                     counts["overdue"] += 1
                     overdue.append({key: item[key] for key in ("id", "number", "room", "due_on")} | {"balance": balance})
-            result.update(totals=totals, counts=counts)
+            result.update(totals=totals, counts=counts, floor_rents=ledger.floor_rents_on(db, day))
             if include_actions:
                 result["actions"] = ledger.owner_actions(db, day, overdue)
         return result
@@ -639,6 +639,9 @@ def get_settings(user=Depends(owner)):
         settings = one(db, "SELECT * FROM configuration WHERE id=1")
         settings["rates"] = [dict(sheet, rates=json.loads(sheet["rates"]))
                              for sheet in many(db, "SELECT * FROM rate_sheets ORDER BY effective_on DESC")]
+        settings["floor_rent_sheets"] = [dict(sheet, rents=json.loads(sheet["rents"]))
+                                         for sheet in many(db, "SELECT * FROM floor_rent_sheets ORDER BY effective_on DESC")]
+        settings["default_floor_rents"] = ledger.DEFAULT_FLOOR_RENTS
         return settings
 
 
@@ -666,6 +669,13 @@ def settings(body: dict, user=Depends(owner)):
 def rates(body: dict, user=Depends(owner)):
     with database(write=True) as db:
         ledger.save_rates(db, body)
+    return {"ok": True}
+
+
+@app.put("/api/floor-rents")
+def floor_rents(body: dict, user=Depends(owner)):
+    with database(write=True) as db:
+        ledger.save_floor_rents(db, body)
     return {"ok": True}
 
 

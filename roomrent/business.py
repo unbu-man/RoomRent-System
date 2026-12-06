@@ -10,6 +10,32 @@ from .store import (
     payload, require, rounded_minor, save_photo, today, utc_now,
 )
 
+DEFAULT_FLOOR_RENTS = {
+    "ground": {"rate": "50", "currency": "USD"},
+    "upper": {"rate": "40", "currency": "USD"},
+}
+
+
+def floor_rents_on(db, on):
+    sheet = one(db, """
+        SELECT rents FROM floor_rent_sheets WHERE effective_on<=? ORDER BY effective_on DESC LIMIT 1
+    """, (on,))
+    return json.loads(sheet["rents"]) if sheet else DEFAULT_FLOOR_RENTS
+
+
+def save_floor_rents(db, data):
+    when = calendar_date(data.get("effective_on"), "Effective date", future=True)
+    rents = {}
+    for floor, title in (("ground", "Ground floor"), ("upper", "First floor")):
+        entry = payload(data.get(floor))
+        currency = choice(entry.get("currency"), CURRENCIES, "Rent currency")
+        amount = minor_units(entry.get("rate"), currency, f"{title} monthly rent")
+        rents[floor] = {"rate": as_text(Decimal(amount) / CURRENCIES[currency]), "currency": currency}
+    db.execute("""
+        INSERT INTO floor_rent_sheets(effective_on,rents) VALUES (?,?)
+        ON CONFLICT(effective_on) DO UPDATE SET rents=excluded.rents
+    """, (when.isoformat(), encode(rents)))
+
 
 def owner_actions(db, day, overdue):
     missing_readings = []
@@ -229,10 +255,11 @@ def move_in(db, lease_id, data, user):
         raise FormError("The move-in date cannot precede the booking date.")
     if one(db, "SELECT id FROM leases WHERE room=? AND state='closed' AND end_on>?", (lease["room"], start.isoformat())):
         raise FormError("The move-in date overlaps a previous agreement.")
-    rent = data.get("rent")
-    currency = choice(data.get("rent_currency") or ("USD" if lease["floor"] == "ground" else ""), CURRENCIES, "Rent currency")
-    if rent in ("", None) and lease["floor"] == "ground":
-        rent, currency = "50", "USD"
+    default = floor_rents_on(db, start.isoformat()).get(lease["floor"], {})
+    rent, currency = data.get("rent"), data.get("rent_currency")
+    if rent in ("", None) and default:
+        rent, currency = default["rate"], default["currency"]
+    currency = choice(currency or default.get("currency", ""), CURRENCIES, "Rent currency")
     rent = minor_units(rent, currency, "Monthly rent")
     config = one(db, "SELECT billing_day FROM configuration WHERE id=1")
     billing = integer(data.get("billing_day"), "Billing day", 1, 31, optional=True)

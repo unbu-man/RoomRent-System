@@ -34,7 +34,7 @@ The default database is `data/roomrent.sqlite3`. For staff access from phones, r
 1. In **Rooms**, confirm which 11 room numbers are downstairs. The remaining 10 go upstairs.
 2. In **Settings**, enter the property information, payment due days, partial-month rule, electricity and water unit rates, Wi-Fi and trash fees, and the optional owner payment QR. Rates use the schedule in effect at the opening of a billing period. Bills use Cambodia dates, and a billing day beyond the end of a short month uses that month's last day.
 3. In **Tenants**, add a test tenant or go to **Excel records** to download the import template. Keep room, phone, and ID cells as text. Import the **Meter Readings** tab with **Import meter history** first, then preview and apply the **Rooms** and **Tenants** tabs through **Import tenant records**. For current tenants whose historical move-in readings are unavailable, use `billing_start_on` and import both readings from that date.
-4. In **Rooms**, book a room and complete move-in with both opening readings. **Settings → Utility and fixed fees** lists the base rent by floor. Ground-floor rent defaults to 50 USD. Enter the agreed rent for first-floor rooms, using 40 USD as the base rate.
+4. In **Rooms**, book a room and complete move-in with both opening readings. The move-in form suggests the floor rent in effect on that date. Confirm or edit the agreed rent before saving.
 5. In **Meters**, open a meter to set its physical location and download its QR sticker. From **Home → Record reading**, choose the room and meter. Enter the number or open **Scan QR or meter photo** to use the camera. Choose **Save & add another** to continue to the other meter when it still needs a reading.
 6. In **Bills**, open the draft to see its opening meter readings. Use **Record electricity** and **Record water** in the draft to fill in missing cutoff readings for that room and billing date. Issue the bill after both readings are saved, then use **Print Khmer bill** for two copies on one A4 page. Open **Details** to download the PDF, check unit prices, or record payments in the currency received.
 7. At move-out, record both closing readings and issue the final invoice. Settle the refundable booking deposit and download the Khmer refund receipt. Use the **Rooms** page to book the room for the next tenant.
@@ -120,6 +120,8 @@ RoomRent-System is a phone-friendly rental management app for a 21-room property
 | Ground floor | 11 | **50 USD** |
 | First floor | 10 | **40 USD** |
 | **Total** | **21** | |
+
+These are the initial base rents. In **Settings → Utility and fixed fees → Base rent by floor**, choose an effective date, set both amounts and currencies, and select **Save base rents**. The history lists the saved prices. New move-ins use the rate in effect on their move-in date as a suggestion. Each agreement bills the rent agreed at move-in.
 
 Every monthly bill includes room rent, metered electricity, metered water, a fixed Wi-Fi fee, and a fixed trash fee. The owner configures the utility rates and fee amounts, their currencies, and when price changes take effect. Each rental agreement stores the tenant's agreed rent and billing schedule. The owner confirms which room numbers belong to each floor during setup.
 

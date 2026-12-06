@@ -90,6 +90,40 @@ class RentWorkflow(unittest.TestCase):
             "readings": {"electricity": {"value": electric}, "water": {"value": water}},
         })
 
+    def test_floor_rent_schedule_suggests_rent_by_move_in_date(self):
+        self.setup_property()
+        path = "/api/floor-rents"
+        self.assertEqual(self.read("/api/settings")["default_floor_rents"], {
+            "ground": {"rate": "50", "currency": "USD"}, "upper": {"rate": "40", "currency": "USD"},
+        })
+        prices = {
+            "effective_on": "2025-07-01",
+            "ground": {"rate": "220000", "currency": "KHR"},
+            "upper": {"rate": "43.50", "currency": "USD"},
+        }
+        self.write(path, prices, "PUT")
+        self.write(path, {**prices, "ground": {"rate": "220000.50", "currency": "KHR"}}, "PUT", expected=422)
+        self.assertEqual(self.read("/api/settings")["floor_rent_sheets"], [{
+            "effective_on": prices["effective_on"],
+            "rents": {"ground": prices["ground"], "upper": {"rate": "43.5", "currency": "USD"}},
+        }])
+        for room, start, expected in (("012", "2025-06-30", (4000, "USD")),
+                                      ("001", "2025-07-01", (220000, "KHR")),
+                                      ("013", "2025-07-02", (4350, "USD"))):
+            agreement = self.book(f"Tenant {room}", room, start)
+            self.move(agreement, "move-in", start, "10", "20")
+            rent = self.read(f"/api/agreements/{agreement}")
+            self.assertEqual((rent["rent"], rent["rent_currency"]), expected)
+        agreement = self.book("Negotiated rent", "014", "2025-07-02")
+        self.write(f"/api/agreements/{agreement}/move-in", {
+            "start_on": "2025-07-02", "rent": "45", "rent_currency": "USD",
+            "readings": {"electricity": {"value": "1"}, "water": {"value": "2"}},
+        })
+        self.write(path, {**prices, "upper": {"rate": "46", "currency": "USD"}}, "PUT")
+        self.assertEqual(self.read(f"/api/agreements/{agreement}")["rent"], 4500)
+        self.login("staff")
+        self.write(path, prices, "PUT", expected=403)
+
     def test_signed_agreement_stays_with_lease_and_requires_owner(self):
         self.setup_property()
         old = self.book("Previous tenant", "001", "2025-01-01")

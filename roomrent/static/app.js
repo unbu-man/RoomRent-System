@@ -53,6 +53,7 @@ const labels = {
 };
 const utilityKeys = ["electricity", "water"];
 const charges = [...utilityKeys, "wifi", "trash"];
+const rentalFloors = ["ground", "upper"];
 const currencies = [["USD", "USD"], ["KHR", "KHR"]];
 const owner = () => state.session?.role === "owner";
 const currentDay = () => state.session.today;
@@ -183,6 +184,7 @@ async function render() {
     accounting: accountingView,
   };
   shell(page, views[page](content));
+  if (page === "settings") bindFloorRentDate(content);
   if (page === "billing") filterBills();
   if (page === "rooms") filterRoomCards();
 }
@@ -661,11 +663,12 @@ async function openRoom(roomId) {
   const registered = owner() && room.registered_tenant;
   const contact = registered ? await api(`/api/tenants/${registered}`) : null;
   const meters = state.overview.meters.filter(item => item.room === roomId);
+  const baseRent = state.overview.floor_rents?.[room.floor];
   dialog(tr("Room {room}", {room: room.id}), detail([
     ["Floor", esc(label(room.floor || "unknown"))],
     ["Occupancy", chip(roomStatus(room))],
     ...(contact ? [["Tenant", esc(contact.name)], ["Phone", esc(contact.phone || "—")], ["Reported move-in", esc(room.reported_move_in || "—")]] : []),
-    ...(owner() && room.floor === "ground" ? [["Base rent", tx("{amount} per month", {amount: "$50.00"})]] : []),
+    ...(baseRent ? [["Base rent", tx("{amount} per month", {amount: `${baseRent.rate} ${baseRent.currency}`})]] : []),
   ]) + (contact ? `<p class="muted">${tx("Finish the agreement to confirm occupancy and start billing.")}</p>` : "") + `<div class="actions">
    ${owner() ? action(registered ? "Set up agreement" : "Book room", "book", {id: room.id, classes: "primary"}) : ""}
    ${registered ? action("Tenant details", "tenant", {id: room.registered_tenant}) : ""}
@@ -1105,10 +1108,34 @@ async function requestOpeningReadings(id) {
     });
 }
 
+function floorRentsOn(settings, day) {
+  return settings.floor_rent_sheets.find(sheet => sheet.effective_on <= day)?.rents || settings.default_floor_rents;
+}
+
+function bindFloorRentDate(settings) {
+  const form = root.querySelector("#floor-rent-settings");
+  const edited = new Set();
+  form.addEventListener("input", ({target}) => {
+    if (target.name !== "effective_on") edited.add(target.name.split("_")[0]);
+  });
+  byName(form, "effective_on").addEventListener("change", ({target}) => {
+    if (!target.validity.valid) return;
+    const rents = floorRentsOn(settings, target.value);
+    for (const floor of rentalFloors.filter(floor => !edited.has(floor))) {
+      byName(form, floor).value = rents[floor].rate;
+      byName(form, `${floor}_currency`).value = rents[floor].currency;
+    }
+  });
+}
+
 async function openHandover(id, movingIn) {
-  const agreement = await api(`/api/agreements/${id}`);
-  const rent = movingIn ? row(input("Monthly rent", "rent", agreement.floor === "ground" ? "50" : "", decimalFormat),
-    select("Rent currency", "rent_currency", currencies, "USD")) +
+  const [agreement, settings] = await Promise.all([
+    api(`/api/agreements/${id}`), movingIn ? api("/api/settings") : null,
+  ]);
+  const day = (movingIn && agreement.opening_task?.due_on) || currentDay();
+  const baseRent = movingIn ? floorRentsOn(settings, day)[agreement.floor] : null;
+  const rent = movingIn ? row(input("Monthly rent", "rent", baseRent?.rate, decimalFormat),
+    select("Rent currency", "rent_currency", currencies, baseRent?.currency || "USD")) +
     input("Billing day", "billing_day", "", `type="number" min="1" max="31" placeholder="${tx("Use property setting or move-in day")}"`) : "";
   const advance = fields("Rent paid at move-in",
     row(input("Rent received", "rent_received", "", 'inputmode="decimal"'),
@@ -1119,7 +1146,7 @@ async function openHandover(id, movingIn) {
   const task = `<label class="inline"><input type="checkbox" name="staff_handover" checked> ${tx("Add a staff task to hand over keys and check the room")}</label>`;
   const form = formDialog(`${tr(movingIn ? "Move in" : "Move out")} · ${tr("Room {room}", {room: agreement.room})}`,
     input(movingIn ? "Move-in date" : "Move-out date", movingIn ? "start_on" : "end_on",
-      (movingIn && agreement.opening_task?.due_on) || currentDay(), dateFormat) + rent +
+      day, dateFormat) + rent +
     utilityKeys.map(kind => {
       const meter = tr(kind);
       return scanBox(tr("Photograph {meter} display", {meter}), kind) +
@@ -1136,6 +1163,19 @@ async function openHandover(id, movingIn) {
       await done(movingIn ? "Move-in bill is ready to print." : "Agreement closed. Review the final invoice and deposit.");
       await openAgreement(id);
     });
+  if (movingIn) {
+    const rentField = byName(form, "rent");
+    const currencyField = byName(form, "rent_currency");
+    let rentEdited = false;
+    rentField.addEventListener("input", () => { rentEdited = true; });
+    currencyField.addEventListener("change", () => { rentEdited = true; });
+    byName(form, "start_on").addEventListener("change", event => {
+      if (rentEdited || !event.target.validity.valid) return;
+      const suggested = floorRentsOn(settings, event.target.value)[agreement.floor];
+      rentField.value = suggested?.rate || "";
+      currencyField.value = suggested?.currency || "USD";
+    });
+  }
   const captures = Object.fromEntries(utilityKeys.map(kind => [kind,
     capture(form, kind, async (photo, current) => {
       const result = await api("/api/scan/meter", {photo});
@@ -1420,10 +1460,18 @@ function settingsView(settings) {
     ${qr ? `<label class="inline"><input name="remove_qr" type="checkbox"> ${tx("Remove QR from future invoices")}</label>` : ""}
     <p class="form-error" role="alert"></p>
     <div><button type="submit" class="btn primary">${tx("Save property settings")}</button></div></form>`;
-  const baseRent = `<h3>${tx("Base rent by floor")}</h3>` + detail([
-    ["Ground floor", tx("{amount} per month", {amount: "$50.00"})],
-    ["First floor", tx("{amount} per month", {amount: "$40.00"})],
-  ]) + `<p class="muted">${tx("Use these rates as a guide when entering the agreed rent at move-in.")}</p>`;
+  const floorRents = floorRentsOn(settings, currentDay());
+  const baseRent = `<h3>${tx("Base rent by floor")}</h3><form id="floor-rent-settings">
+    ${input("Effective date", "effective_on", currentDay(), dateFormat)}
+    ${rentalFloors.map(floor => row(input(tr("{floor} rent per month", {floor: label(floor)}), floor,
+      floorRents[floor].rate, decimalFormat),
+      select("Currency", `${floor}_currency`, currencies, floorRents[floor].currency))).join("")}
+    <p class="muted">${tx("The move-in date selects the suggested rent. Each agreement uses its agreed rent.")}</p>
+    <p class="form-error" role="alert"></p>
+    <div><button type="submit" class="btn primary">${tx("Save base rents")}</button></div></form>` +
+    (settings.floor_rent_sheets.length ? table(["From", "Ground floor", "First floor"],
+      settings.floor_rent_sheets.map(sheet => [esc(sheet.effective_on), ...rentalFloors.map(floor =>
+        esc(`${sheet.rents[floor].rate} ${sheet.rents[floor].currency}`))]), "") : "");
   const last = settings.rates.find(rate => rate.effective_on <= currentDay())?.rates || {};
   const prices = baseRent + `<hr class="divider"><form id="rates-settings">
     ${input("Effective date", "effective_on", currentDay(), dateFormat)}
@@ -1613,7 +1661,7 @@ root.addEventListener("input", event => {
 });
 root.addEventListener("submit", async event => {
   const form = event.target;
-  if (!["property-settings", "rates-settings", "excel-import", "excel-export", "meter-import", "tenant-workbook-import"].includes(form.id)) return;
+  if (!["property-settings", "floor-rent-settings", "rates-settings", "excel-import", "excel-export", "meter-import", "tenant-workbook-import"].includes(form.id)) return;
   event.preventDefault();
   const values = formValues(form);
   const errorLine = form.querySelector(".form-error");
@@ -1626,6 +1674,11 @@ root.addEventListener("submit", async event => {
       values.remove_qr = byName(form, "remove_qr")?.checked === true;
       await put("/api/settings", values);
       await done("Property settings saved.");
+    } else if (form.id === "floor-rent-settings") {
+      const rents = Object.fromEntries(rentalFloors.map(floor =>
+        [floor, {rate: values[floor], currency: values[`${floor}_currency`]}]));
+      await put("/api/floor-rents", {effective_on: values.effective_on, ...rents});
+      await done("Base rents saved.");
     } else if (form.id === "rates-settings") {
       const fields = Object.fromEntries(charges.map(key => [key, {rate: values[key], currency: values[`${key}_currency`]}]));
       await put("/api/rates", {effective_on: values.effective_on, ...fields});

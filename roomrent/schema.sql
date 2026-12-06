@@ -85,6 +85,10 @@ CREATE TABLE IF NOT EXISTS rate_sheets (
     effective_on TEXT PRIMARY KEY,
     rates TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS floor_rent_sheets (
+    effective_on TEXT PRIMARY KEY,
+    rents TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS agreement_fixed_fees (
     lease INTEGER NOT NULL REFERENCES leases,
     effective_on TEXT NOT NULL,
