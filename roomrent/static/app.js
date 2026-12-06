@@ -287,7 +287,7 @@ function ownerActionList({overdue, readings, refunds, staff}) {
         `${tx(item.meter_request === "opening" ? "Move-in readings" :
           item.meter_request === "cutoff" ? "Invoice cutoff readings" : taskTypes[item.kind])}
           ${item.instructions ? `<small class="expense-note">${esc(item.instructions)}</small>` : ""}`,
-        esc(item.assignee || "—"), esc(item.due_on), item.meter_request
+        esc(item.assignee || "—"), esc(item.due_on), item.kind === "meter" && item.room
           ? open("task-readings", item.id) : action("Mark done", "task-complete", {id: item.id, classes: "small"})])],
   ];
   const actions = sections.filter(([, , rows]) => rows.length).map(([title, headings, rows]) =>
@@ -600,7 +600,7 @@ function tasksView(board) {
     <small>${task.assignee ? esc(task.assignee) + " · " : ""}<span class="${task.due_on < currentDay() ? "task-overdue" : ""}">${tx("Due {date}", {date: task.due_on})}</span></small>
     ${task.instructions ? `<p>${esc(task.instructions)}</p>` : ""}
     ${task.telegram?.assigned ? `<small>Telegram · ${tx(notices[task.telegram.assigned])}</small>` : ""}</div>
-    <div class="actions">${task.meter_request ? action("Record meter readings", "task-readings", {id: task.id, classes: "primary small"}) :
+    <div class="actions">${task.kind === "meter" && task.room ? action("Record meter readings", "task-readings", {id: task.id, classes: "primary small"}) :
       action("Mark done", "task-complete", {id: task.id, classes: "primary small"})}
     ${owner() ? action("Cancel", "task-cancel", {id: task.id, classes: "small"}) : ""}</div></article>`);
   const historyTable = table(["Task", "Room", "Staff", "Due", "Status"], history.map(task => [
@@ -618,10 +618,11 @@ async function openTask() {
   const rooms = [["", "Property-wide"], ...state.overview.rooms.map(room => [room.id, tr("Room {room}", {room: room.id})])];
   formDialog("Add staff task",
     row(select("Task", "kind", Object.entries(taskTypes), "clean"), select("Room", "room", rooms, "")) +
-    row(input("Assign to", "assignee", "", `maxlength="80" placeholder="${tx("Staff name, optional")}"`),
+    row(input("Assign to", "assignee", "", `maxlength="80" placeholder="${tx("Staff name or @username")}"`),
       input("Due date", "due_on", currentDay(), dateFormat)) +
     `<label>${tx("Instructions")}<textarea name="instructions" maxlength="400"></textarea></label>` +
-    (board.telegram_ready ? `<label class="inline"><input type="checkbox" name="notify" checked> ${tx("Notify staff in Telegram")}</label>` : ""),
+    (board.telegram_ready ? `<label class="inline"><input type="checkbox" name="notify" checked> ${tx("Notify staff in Telegram")}</label>` :
+      `<p class="muted">${tx("Set up the Telegram bot and staff group to send alerts.")}</p>`),
     "Save task", async (form, values) => {
       values.notify = Boolean(byName(form, "notify")?.checked);
       await api("/api/tasks", values);

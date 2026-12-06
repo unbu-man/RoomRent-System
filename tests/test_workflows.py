@@ -43,6 +43,7 @@ class RentWorkflow(unittest.TestCase):
             "ROOMRENT_STAFF_PASSWORD": self.passwords["staff"],
             "ROOMRENT_SECURE_COOKIE": "0",
             "ROOMRENT_TELEGRAM_TOKEN": "",
+            "ROOMRENT_TELEGRAM_STAFF_USERNAME": "",
         })
         self.env.start()
         self.addCleanup(self.env.stop)
@@ -632,6 +633,7 @@ class RentWorkflow(unittest.TestCase):
             self.assertIn("Room 003", payload["text"])
             self.assertIn(due, payload["text"])
             self.assertNotIn("Private tenant", payload["text"])
+            self.assertNotIn("entities", payload)
             self.assertEqual(self.read("/api/tasks")["tasks"][0]["telegram"], {"assigned": "sent", "due": "pending"})
 
             self.login("staff")
@@ -644,6 +646,29 @@ class RentWorkflow(unittest.TestCase):
             telegram.assert_called_once()
             self.assertEqual(self.read("/api/tasks")["tasks"][0]["state"], "done")
             self.assertEqual(self.client.get("/print/move-in/1").status_code, 403)
+
+    def test_manual_room_meter_task_sends_alert_and_requires_both_readings(self):
+        token = f"{1000 + secrets.randbelow(9000)}:{secrets.token_urlsafe(18)}"
+        with patch.dict(os.environ, {"ROOMRENT_TELEGRAM_TOKEN": token, "ROOMRENT_TELEGRAM_CHAT_ID": "-9000001"}), \
+                patch.object(tasks, "telegram_call") as telegram:
+            task_id = self.write("/api/tasks", {
+                "kind": "meter", "room": "002", "due_on": self.now, "notify": True, "assignee": "@meter_staff",
+            })["id"]
+            tasks.deliver_notifications()
+            telegram.assert_called_once()
+            payload = telegram.call_args.args[1]
+            self.assertTrue(payload["text"].startswith("@meter_staff\n"))
+            self.assertIn("Room 002", payload["text"])
+            self.assertIn("Please record the water and electricity readings.", payload["text"])
+            self.assertEqual(payload["entities"], [{"type": "mention", "offset": 0, "length": len("@meter_staff")}])
+            self.assertEqual(self.read("/api/tasks")["tasks"][0]["telegram"], {"assigned": "sent"})
+        self.login("staff")
+        path = f"/api/tasks/{task_id}/readings"
+        meters = {row["kind"]: row["id"] for row in self.read(path)["meters"]}
+        self.write(f"/api/tasks/{task_id}/complete", {}, expected=422)
+        self.assertFalse(self.write(path, {"meter": meters["electricity"], "value": "590"})["complete"])
+        self.assertTrue(self.write(path, {"meter": meters["water"], "value": "76"})["complete"])
+        self.assertEqual(self.read("/api/tasks")["tasks"][0]["state"], "done")
 
     def test_contact_import_links_rooms_without_creating_agreements(self):
         self.setup_property()
@@ -798,13 +823,15 @@ class RentWorkflow(unittest.TestCase):
         start, end = "2025-01-01", "2025-02-01"
         opening = f"/api/agreements/{lease}/opening-readings/request"
         token = f"{1000 + secrets.randbelow(9000)}:{secrets.token_urlsafe(18)}"
-        with patch.dict(os.environ, {"ROOMRENT_TELEGRAM_TOKEN": token, "ROOMRENT_TELEGRAM_CHAT_ID": "-9000001"}), \
+        with patch.dict(os.environ, {"ROOMRENT_TELEGRAM_TOKEN": token, "ROOMRENT_TELEGRAM_CHAT_ID": "-9000001",
+                                     "ROOMRENT_TELEGRAM_STAFF_USERNAME": "@default_staff"}), \
                 patch.object(tasks, "telegram_call") as telegram:
             identifier = self.write(opening, {"on_date": start})["id"]
             self.assertEqual(self.write(opening, {"on_date": start})["id"], identifier)
             tasks.deliver_notifications()
             telegram.assert_called_once()
             self.assertIn("Room 001", telegram.call_args.args[1]["text"])
+            self.assertTrue(telegram.call_args.args[1]["text"].startswith("@default_staff\n"))
             self.assertNotIn("Meter workflow tenant", telegram.call_args.args[1]["text"])
             self.assertEqual(self.client.get(f"/print/move-in/{lease}").status_code, 422)
             self.login("staff")

@@ -409,8 +409,8 @@ def new_staff_task(body: dict, user=Depends(owner)):
 
 def meter_request(db, task_id, *, open_only=True):
     task = require(one(db, """
-        SELECT t.room,t.due_on,t.state FROM meter_requests r JOIN staff_tasks t ON t.id=r.task
-        WHERE t.id=? AND (?=0 OR t.state='open')
+        SELECT room,due_on,state FROM staff_tasks
+        WHERE id=? AND kind='meter' AND room IS NOT NULL AND (?=0 OR state='open')
     """, (task_id, open_only)), "Meter task is closed or missing.")
     day = calendar_date(task["due_on"], future=True)
     task["meters"] = []
@@ -447,7 +447,9 @@ def update_staff_task(task_id: int, action: str, body: dict, user=Depends(sessio
     if action == "cancel" and user["role"] != "owner":
         raise AccessError("Owner access is required.", 403)
     with database(write=True) as db:
-        if action == "complete" and one(db, "SELECT task FROM meter_requests WHERE task=?", (task_id,)):
+        if action == "complete" and one(db, """
+            SELECT id FROM staff_tasks WHERE id=? AND kind='meter' AND room IS NOT NULL
+        """, (task_id,)):
             request = meter_request(db, task_id, open_only=False)
             if request["state"] == "open" and any(meter["value"] is None for meter in request["meters"]):
                 raise FormError("Save both water and electricity readings for the task date first.")

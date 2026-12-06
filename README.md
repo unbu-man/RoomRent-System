@@ -58,7 +58,7 @@ In **Rooms**, open the agreement and complete **Move in**. Select **Print move-i
 
 Fill in **Rent paid at move-in** only when money has been received. The app applies it to rent on the following invoices and shows the deduction. Any unused rent credit stays available until applied or recorded as returned after move-out and final billing.
 
-Owners can add tasks for cleaning, repairs, meter readings, inspections, or key handover. Assign a staff name and due date as needed. Turn on the handover task during move-in to add it automatically. Staff sign in with the existing **Meter staff** account and mark tasks done in **Tasks**.
+Owners can add tasks for cleaning, repairs, meter readings, inspections, or key handover. Assign a staff name and due date as needed. Turn on the handover task during move-in to add it automatically. Staff sign in with the existing **Meter staff** account and open **Tasks**. For a room-specific meter task, choose **Record meter readings** and save water and electricity for the task date. Both readings are required to complete it.
 
 ## Property expenses
 
@@ -101,7 +101,11 @@ The restore command creates a new database and verifies its source before copyin
 3. Add the staff group's numeric ID as `ROOMRENT_TELEGRAM_CHAT_ID` in `.env`, then run `docker compose --env-file .env up -d` again.
 4. Choose **Notify staff in Telegram** when adding tasks. While RoomRent is running, the bot sends an assignment alert and sends an 8 a.m. Cambodia-time reminder for tasks created for a later date that are still open when due. The alert includes the task type, room, and due date. Staff open RoomRent for the instructions and to mark the task done.
 
+Enter a staff member's Telegram `@username` in **Assign to** to mention them in the group. For automatic meter tasks and tasks without an assignee, you can set `ROOMRENT_TELEGRAM_STAFF_USERNAME=@username` in `.env` and recreate the container. Use the username of a staff member in the group.
+
 To verify the bot connection, run `docker compose --env-file .env exec app python -m roomrent.tasks --check`. The command prints the bot username or an error with the HTTP status when Telegram provides one. If you change the token, run `docker compose --env-file .env up -d` before checking again.
+
+Run `docker compose --env-file .env exec app python -m roomrent.tasks --test-message` to send a test alert to the configured group. A new task's delivery status appears in the owner's **Open tasks** list. If it shows **Failed**, run `docker compose --env-file .env logs app` to see the error.
 
 ## Tests
 

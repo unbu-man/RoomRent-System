@@ -1,5 +1,6 @@
 import argparse
 import json
+import logging
 import os
 import re
 import time
@@ -8,6 +9,8 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from .store import CAMBODIA, FormError, add, calendar_date, choice, clean, database, many, one, require, today, utc_now
+
+LOGGER = logging.getLogger("uvicorn.error")
 
 TASK_KINDS = {
     "handover": "Hand over keys and check room",
@@ -155,7 +158,7 @@ def claim_notice():
     current = int(time.time())
     with database(write=True) as db:
         row = one(db, """
-            SELECT n.id, n.kind AS notice_kind, n.attempts, t.id AS task_id, t.kind, t.room, t.due_on,
+            SELECT n.id, n.kind AS notice_kind, n.attempts, t.id AS task_id, t.kind, t.room, t.due_on, t.assignee,
                    CASE WHEN r.task IS NULL THEN NULL
                         WHEN r.invoice IS NULL THEN 'opening' ELSE 'cutoff' END AS meter_request
             FROM task_notices n JOIN staff_tasks t ON t.id=n.task
@@ -172,29 +175,38 @@ def deliver_notifications():
     target = telegram_target()
     if not target:
         return
+    default_staff = os.getenv("ROOMRENT_TELEGRAM_STAFF_USERNAME", "").strip()
     for _ in range(5):
         notice = claim_notice()
         if not notice:
             return
         header = "Task reminder" if notice["notice_kind"] == "due" else "New staff task"
         location = f"Room {notice['room']}\n" if notice["room"] else ""
-        purpose = {"opening": "Record opening water and electricity readings for move-in",
-                   "cutoff": "Record water and electricity readings for the monthly invoice"}
-        instruction = purpose.get(notice["meter_request"], TASK_KINDS[notice["kind"]])
-        message = (
+        meter_instructions = {"opening": "Please record the opening water and electricity readings for move-in.",
+                              "cutoff": "Please record the water and electricity readings for the monthly invoice."}
+        instruction = TASK_KINDS[notice["kind"]]
+        if notice["kind"] == "meter":
+            instruction = meter_instructions.get(notice["meter_request"], "Please record the water and electricity readings.")
+        payload = {"chat_id": target, "text": (
             f"RoomRent · {header} #{notice['task_id']}\n"
             f"{location}{instruction}\nDue: {notice['due_on']}\nOpen Tasks in RoomRent."
-        )
+        )}
+        assignee = notice["assignee"] or default_staff
+        if re.fullmatch(r"@[A-Za-z0-9_]{1,32}", assignee):
+            payload["text"] = f"{assignee}\n{payload['text']}"
+            payload["entities"] = [{"type": "mention", "offset": 0, "length": len(assignee)}]
         next_attempt = int(time.time())
         attempts = notice["attempts"] + 1
         try:
-            telegram_call("sendMessage", {"chat_id": target, "text": message})
+            telegram_call("sendMessage", payload)
             state = "sent"
         except TelegramError as error:
             retry = error.retry_after is not None and attempts < 5
             state = "pending" if retry else "failed"
             if retry:
                 next_attempt += max(error.retry_after, 2 ** attempts * 30)
+            else:
+                LOGGER.warning("Telegram alert for staff task #%s failed. %s", notice["task_id"], error)
         with database(write=True) as db:
             db.execute("""
                 UPDATE task_notices SET state=?, attempts=?, next_attempt=?
@@ -203,8 +215,10 @@ def deliver_notifications():
 
 
 def main():
-    parser = argparse.ArgumentParser(description="List Telegram staff groups or check the bot connection.")
-    parser.add_argument("--check", action="store_true", help="Verify the bot token and print the bot username.")
+    parser = argparse.ArgumentParser(description="List Telegram staff groups or test the bot and group connection.")
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument("--check", action="store_true", help="Verify the bot token and print the bot username.")
+    options.add_argument("--test-message", action="store_true", help="Send a test message to the configured staff group.")
     args = parser.parse_args()
     if not bot_token():
         raise SystemExit("ROOMRENT_TELEGRAM_TOKEN is missing or has the wrong format. Check your .env file.")
@@ -212,6 +226,13 @@ def main():
         if args.check:
             bot = telegram_call("getMe", {})
             print(f"Connected as @{bot['username']}")
+            return
+        if args.test_message:
+            chat_id = telegram_target()
+            if not chat_id:
+                raise SystemExit("Set ROOMRENT_TELEGRAM_CHAT_ID to the numeric staff group ID, then recreate the container.")
+            telegram_call("sendMessage", {"chat_id": chat_id, "text": "RoomRent test message. Staff task alerts are connected."})
+            print(f"Test message sent to Telegram chat {chat_id}.")
             return
         updates = telegram_call("getUpdates", {"allowed_updates": ["message", "my_chat_member"]})
     except TelegramError as error:
