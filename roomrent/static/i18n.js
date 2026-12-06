@@ -211,6 +211,8 @@ const khmer = {
   "Floor assignments saved.": "បានរក្សាទុកជាន់បន្ទប់។",
   "Occupancy": "ស្ថានភាពជួល",
   "Base rent": "ថ្លៃជួលគោល",
+  "Base rent by floor": "ថ្លៃជួលគោលតាមជាន់",
+  "Use these rates as a guide when entering the agreed rent at move-in.": "ប្រើតម្លៃទាំងនេះជាគោលពេលបញ្ចូលថ្លៃជួលដែលបានព្រមព្រៀងនៅថ្ងៃចូលស្នាក់នៅ។",
   "Room rent": "ថ្លៃជួលបន្ទប់",
   "No rooms match this filter.": "គ្មានបន្ទប់ត្រូវនឹងលក្ខខណ្ឌដែលបានជ្រើសរើស។",
   "Manage availability, bookings, and rental agreements.": "គ្រប់គ្រងបន្ទប់ទំនេរ ការកក់ និងកិច្ចសន្យាជួល។",

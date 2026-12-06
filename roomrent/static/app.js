@@ -1420,8 +1420,12 @@ function settingsView(settings) {
     ${qr ? `<label class="inline"><input name="remove_qr" type="checkbox"> ${tx("Remove QR from future invoices")}</label>` : ""}
     <p class="form-error" role="alert"></p>
     <div><button type="submit" class="btn primary">${tx("Save property settings")}</button></div></form>`;
+  const baseRent = `<h3>${tx("Base rent by floor")}</h3>` + detail([
+    ["Ground floor", tx("{amount} per month", {amount: "$50.00"})],
+    ["First floor", tx("{amount} per month", {amount: "$40.00"})],
+  ]) + `<p class="muted">${tx("Use these rates as a guide when entering the agreed rent at move-in.")}</p>`;
   const last = settings.rates.find(rate => rate.effective_on <= currentDay())?.rates || {};
-  const prices = `<form id="rates-settings">
+  const prices = baseRent + `<hr class="divider"><form id="rates-settings">
     ${input("Effective date", "effective_on", currentDay(), dateFormat)}
     ${charges.map(key => row(input(utilityKeys.includes(key) ? tr("{service} per {unit}", {service: label(key), unit: unit(key)}) :
       tr("{service} per month", {service: label(key)}), key, last[key]?.rate || "", decimalFormat),
