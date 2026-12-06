@@ -11,6 +11,42 @@ from .store import (
 )
 
 
+def owner_actions(db, day, overdue):
+    missing_readings = []
+    for item in many(db, """
+        SELECT i.id,i.lease,i.period_end,l.room,l.end_on FROM invoices i JOIN leases l ON l.id=i.lease
+        WHERE i.status='draft' AND i.period_end<=? ORDER BY i.period_end,l.room
+    """, (day,)):
+        missing = [kind for kind in UTILITIES if not (
+            handover(db, item["lease"], kind, "move_out") if item["period_end"] == item["end_on"]
+            else daily_boundary(db, item["room"], kind, item["period_end"])
+        )]
+        if missing:
+            missing_readings.append({key: item[key] for key in ("id", "room", "period_end")} | {"missing": missing})
+    deposits = many(db, """
+        SELECT l.id,l.room,l.deposit_currency AS currency,
+               l.deposit-COALESCE((SELECT SUM(amount) FROM settlements WHERE lease=l.id),0) AS amount
+        FROM leases l WHERE l.state IN ('closed','cancelled') AND l.deposit>0 ORDER BY l.room,l.id
+    """)
+    refunds = [item | {"kind": "deposit"} for item in deposits if item["amount"] > 0]
+    for bill in many(db, """
+        SELECT m.*,l.room,l.rent_currency AS currency FROM move_in_bills m JOIN leases l ON l.id=m.lease
+        WHERE l.state='closed' AND m.advance>m.refund
+        AND NOT EXISTS (SELECT 1 FROM invoices WHERE lease=l.id AND status='draft') ORDER BY l.room,l.id
+    """):
+        amount = advance_remaining(db, bill)
+        if amount > 0:
+            refunds.append({"id": bill["lease"], "room": bill["room"], "currency": bill["currency"],
+                            "amount": amount, "kind": "rent"})
+    staff = many(db, """
+        SELECT t.id,t.room,t.kind,t.assignee,t.instructions,t.due_on,
+               CASE WHEN r.task IS NULL THEN NULL WHEN r.invoice IS NULL THEN 'opening' ELSE 'cutoff' END AS meter_request
+        FROM staff_tasks t LEFT JOIN meter_requests r ON r.task=t.id
+        WHERE t.state='open' AND t.due_on<? ORDER BY t.due_on,t.id
+    """, (day,))
+    return {"overdue": overdue, "readings": missing_readings, "refunds": refunds, "staff": staff}
+
+
 def room_list(db):
     return many(db, """
         SELECT r.id, r.floor, COALESCE(l.state, 'vacant') AS state,

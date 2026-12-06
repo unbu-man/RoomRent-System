@@ -172,7 +172,8 @@ async function render() {
   const urls = {rooms: "/api/agreements", tenants: "/api/tenants", billing: "/api/invoices?include_move_in=true",
     settings: "/api/settings", tasks: "/api/tasks", accounting: `/api/accounting?month=${encodeURIComponent(month)}`};
   const [overview, content] = await Promise.all([
-    api("/api/overview"), urls[page] && (owner() || page === "tasks") ? api(urls[page]) : Promise.resolve(null),
+    api(page === "overview" && owner() ? "/api/overview?include_actions=true" : "/api/overview"),
+    urls[page] && (owner() || page === "tasks") ? api(urls[page]) : Promise.resolve(null),
   ]);
   if (state.page !== page || !state.session || (page === "accounting" && month !== (state.accountingMonth || currentDay().slice(0, 7)))) return;
   state.overview = overview;
@@ -229,7 +230,33 @@ function overviewView() {
     <div class="metrics">${metric("Occupied rooms", occupied)}${metric("Vacant rooms", vacant)}
     ${metric("Meters read today", `${completed} / ${meters.length}`)}
     ${owner() ? metric("Draft bills", counts.draft) : ""}</div>
-    ${setup}${panel("Rooms by floor", floorGroups(rooms), link("View rooms", "#rooms", "small"))}`;
+    ${setup}${owner() ? ownerActionList(state.overview.actions) : ""}
+    ${panel("Rooms by floor", floorGroups(rooms), link("View rooms", "#rooms", "small"))}`;
+}
+
+function ownerActionList({overdue, readings, refunds, staff}) {
+  const open = (kind, id) => action("Open", kind, {id, classes: "small"});
+  const sections = [
+    ["Overdue bills", ["Invoice", "Room", "Due date", "Remaining balance", ""],
+      overdue.map(item => [esc(invoiceReference(item)), esc(item.room), esc(item.due_on),
+        twoMoney(item.balance), open("invoice", item.id)])],
+    ["Missing cutoff readings", ["Room", "Billing cutoff", "Meter", ""],
+      readings.map(item => [esc(item.room), esc(item.period_end), esc(item.missing.map(label).join(", ")),
+        open("invoice", item.id)])],
+    ["Pending refunds", ["Room", "Details", "Amount", ""],
+      refunds.map(item => [esc(item.room), tx(item.kind === "deposit" ? "Deposit to settle" : "Unused rent"),
+        money(item.amount, item.currency), open("agreement", item.id)])],
+    ["Overdue staff tasks", ["Room", "Task", "Staff", "Due date", ""],
+      staff.map(item => [esc(item.room || "—"),
+        `${tx(item.meter_request === "opening" ? "Move-in readings" :
+          item.meter_request === "cutoff" ? "Invoice cutoff readings" : taskTypes[item.kind])}
+          ${item.instructions ? `<small class="expense-note">${esc(item.instructions)}</small>` : ""}`,
+        esc(item.assignee || "—"), esc(item.due_on), item.meter_request
+          ? open("task-readings", item.id) : action("Mark done", "task-complete", {id: item.id, classes: "small"})])],
+  ];
+  const actions = sections.filter(([, , rows]) => rows.length).map(([title, headings, rows]) =>
+    fields(`${tr(title)} (${rows.length})`, table(headings, rows, ""))).join("");
+  return panel("Owner action list", actions || empty("No owner actions are due."));
 }
 function roomsView(agreements) {
   const rooms = state.overview.rooms.filter(room => !state.floor || (room.floor || "unknown") === state.floor);
@@ -320,8 +347,18 @@ function accountingView(report) {
     money(item.amount, item.currency), money(item.covered_this_month, item.currency),
     item.paid_on ? esc(item.paid_on) : tx("Unpaid"), action("Edit", "edit-expense", {id: item.id, classes: "small"}),
   ]), "No expenses for this month.");
+  const cash = report.cash;
+  const cashReport = detail([
+    ["Tenant payments received", twoMoney(cash.received)],
+    ["Unused rent refunded", twoMoney(cash.rent_refunds)],
+    ["Deposits received", twoMoney(cash.deposits_received)],
+    ["Deposits refunded", twoMoney(cash.deposit_refunds)],
+    ["Property expenses paid", twoMoney(report.paid)],
+    ["Net cash movement", `<strong>${twoMoney(cash.net)}</strong>`],
+  ]);
   return head("Accounting", "Record property bills and track which months each payment covers.", tools) +
-    month + totals + panel("Property expenses", expenses);
+    month + panel("Monthly cash report", `<p class="muted">${tx("Cash and bank transfers by the date received or paid.")}</p>` +
+      cashReport) + panel("Property expenses", totals + expenses);
 }
 
 function openExpense(id) {
@@ -1257,8 +1294,10 @@ async function openInvoice(id) {
   const payments = (item.payments || []).map(item => [
     esc(item.on_date), money(item.amount, item.currency), esc(label(item.method)),
     esc(item.reversed_reason || item.reference || "—"),
-    !item.reversed_reason && item.method !== "deposit"
-      ? action("Reverse", "reverse-payment", {id: `${id}:${item.id}`, classes: "small"}) : "",
+    !item.reversed_reason && item.method !== "deposit" ? `<div class="actions">
+      ${action("Print payment receipt", "print-payment", {id: item.id, classes: "small"})}
+      ${link("Download PDF", `/print/payment/${item.id}?pdf=true`, "small")}
+      ${action("Reverse", "reverse-payment", {id: `${id}:${item.id}`, classes: "small"})}</div>` : "",
   ]);
   dialog(`${invoiceReference(item)} · ${tr("Room {room}", {room: item.room})}`, detail([
     ["Tenant", esc(item.tenant_name)], ["Status", chip(status)],
@@ -1395,7 +1434,9 @@ function settingsView(settings) {
       esc(sheet.effective_on), ...charges.map(key => `${esc(sheet.rates[key].rate)} ${esc(sheet.rates[key].currency)}`),
     ]), "No prices have been confirmed.")}`;
   return head("Settings", "Set property details, payment terms, and utility prices.") +
-    `<div class="split even">${panel("Property and payment terms", property)}${panel("Utility and fixed fees", prices)}</div>`;
+    `<div class="split even">${panel("Property and payment terms", property)}${panel("Utility and fixed fees", prices)}</div>` +
+    panel("Backups", `<p>${tx("Store the backup privately. It includes tenant records, photos and signed agreements.")}</p>`,
+      link("Download backup", "/api/backup", "small"));
 }
 
 const handlers = {
@@ -1408,6 +1449,7 @@ const handlers = {
   close: () => modal.close(),
   more: openMore,
   "add-expense": () => openExpense(),
+  "print-payment": id => printDocument("payment", id),
   "edit-expense": openExpense,
   floors: openFloors,
   room: (id, key) => openRoom(key),

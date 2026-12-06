@@ -12,7 +12,7 @@ RoomRent-System manages rooms, tenants, meter photos, Khmer invoices, payments, 
 
 Choose **English** or **ខ្មែរ** on the sign-in screen or in the sidebar. RoomRent remembers the selection in that browser. Invoices, move-in bills, and refund receipts are printed in Khmer.
 
-The Docker volume named `records` keeps the SQLite database and photos across restarts. Back up the private database with SQLite's online backup facility before upgrades or bulk imports.
+The Docker volume named `records` keeps the SQLite database and photos across restarts. Use **Settings → Backups → Download backup** before upgrades or bulk imports.
 
 ### With Python
 
@@ -62,6 +62,30 @@ Owners can add tasks for cleaning, repairs, meter readings, inspections, or key 
 ## Property expenses
 
 Open **Accounting** as the owner and choose the reporting month. Select **Add expense** to record a property bill. Enter its total, currency, first month covered, and number of months. Enter the date paid when you pay the bill. To record a nine-month Wi-Fi bill, enter it once with nine months of coverage. The monthly cost reflects the portion covered, while the month of payment shows the full outgoing payment. USD and KHR totals are shown separately. Use **Edit** to correct an entry or record its payment date later.
+
+The **Monthly cash report** uses actual receipt and payment dates. It includes cash and bank payments on invoices, rent received in advance, rent returned, deposits received and refunded, and paid expenses. Deposit deductions and credits from prepaid rent are internal transfers. Reversed payment records are omitted. **Bill report** still groups charges by invoice issue date.
+
+### Owner follow-up and receipts
+
+The **Owner action list** on Home links to overdue invoices, bills missing cutoff readings, deposits to settle, unused rent to return, and overdue staff tasks. Open an invoice's **Payment history** to print or download a Khmer receipt for an active cash or bank payment. Each partial payment gets its own receipt.
+
+### Verify or restore a backup
+
+**Settings → Backups → Download backup** includes the SQLite records, including photos and agreements. Keep the file private. To verify or restore it with a Python installation of RoomRent, run:
+
+```sh
+python -m roomrent.backup verify roomrent-2026-12-06.sqlite3
+python -m roomrent.backup restore roomrent-2026-12-06.sqlite3 data/restored.sqlite3
+```
+
+For Docker, place the downloaded file in the project folder, substituting its actual name in the following command:
+
+```sh
+docker compose run --rm --no-deps -v "$PWD/roomrent-2026-12-06.sqlite3:/restore.sqlite3:ro" app \
+  python -m roomrent.backup restore /restore.sqlite3 /var/lib/roomrent/restored.sqlite3
+```
+
+The restore command creates a new database and verifies its source before copying. To use the restored database with Docker, add `ROOMRENT_DB_FILENAME=restored.sqlite3` to `.env` and recreate the app. For a Python installation, set `ROOMRENT_DB=data/restored.sqlite3` before launching the app. The previous database remains available at its original path. Sign in again after switching.
 
 ## Old meter readings and tenant service fees
 

@@ -3,6 +3,7 @@ import io
 import os
 import secrets
 import shutil
+import sqlite3
 import tempfile
 import unittest
 from datetime import date, timedelta
@@ -13,7 +14,7 @@ from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 from PIL import Image, ImageDraw, ImageFont
 
-from roomrent import business, media, tasks
+from roomrent import backup, business, media, tasks
 from roomrent.app import app
 from roomrent.store import database, today
 
@@ -119,6 +120,91 @@ class RentWorkflow(unittest.TestCase):
         self.login("staff")
         self.assertEqual(self.client.get(path).status_code, 403)
         self.write(path, {"file": data_url(pdf, "application/pdf")}, "PUT", expected=403)
+
+    def test_owner_backup_restores_a_standalone_database(self):
+        self.setup_property()
+        agreement = self.book("Backup example", "001", "2025-01-01")
+        self.write(f"/api/agreements/{agreement}/document", {"file": display_photo("Signed")}, "PUT")
+        document = self.client.get(f"/api/agreements/{agreement}/document").content
+        response = self.client.get("/api/backup")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["Content-Disposition"], f'attachment; filename="roomrent-{self.now}.sqlite3"')
+        source = Path(self.directory.name) / "download.sqlite3"
+        source.write_bytes(response.content)
+        backup.restore(source)
+        restored = source.with_name("restored.sqlite3")
+        backup.restore(source, restored)
+        with sqlite3.connect(restored) as db:
+            self.assertEqual(db.execute("SELECT name FROM tenants").fetchone()[0], "Backup example")
+            photo = db.execute("SELECT COUNT(*) FROM photos").fetchone()[0]
+            self.assertEqual(photo, 1)
+            self.assertEqual(db.execute("SELECT content FROM agreement_documents").fetchone()[0], document)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0], 0)
+        with self.assertRaises(FileExistsError):
+            backup.restore(source, restored)
+        invalid = source.with_name("invalid.sqlite3")
+        invalid.write_bytes(b"not a database")
+        with self.assertRaises(sqlite3.Error):
+            backup.restore(invalid, source.with_name("invalid-restored.sqlite3"))
+        self.assertEqual(self.read("/api/session")["role"], "owner")
+        self.login("staff")
+        self.assertEqual(self.client.get("/api/backup").status_code, 403)
+
+    def test_owner_actions_cash_by_payment_date_and_receipts(self):
+        self.setup_property()
+        lease = self.book("Receipt example", "001", "2025-01-01")
+        self.move(lease, "move-in", "2025-01-01", "100", "20")
+        self.write("/api/invoices/generate", {})
+        invoices = self.read(f"/api/agreements/{lease}")["invoices"]
+        invoice = next(row["id"] for row in invoices if row["period_end"] == "2025-02-01")
+        later = next(row["id"] for row in invoices if row["period_end"] == "2025-03-01")
+        for meter in self.read("/api/overview")["meters"]:
+            if meter["room"] == "001":
+                self.write("/api/readings", {"meter": meter["id"], "on_date": "2025-02-01", "value": "200"})
+        with patch("roomrent.business.today", return_value=date(2025, 2, 1)):
+            self.write(f"/api/invoices/{invoice}/issue", {})
+        payment = self.write(f"/api/invoices/{invoice}/pay", {
+            "currency": "USD", "amount": "25", "on_date": "2025-03-05", "method": "bank", "reference": "Demo <bank>",
+        })["id"]
+        second = self.write(f"/api/invoices/{invoice}/pay", {
+            "currency": "KHR", "amount": "800", "on_date": "2025-03-05", "method": "cash",
+        })["id"]
+        path = f"/print/payment/{payment}"
+        html = self.client.get(path)
+        self.assertEqual(html.status_code, 200)
+        for snippet in ("បង្កាន់ដៃទទួលប្រាក់", "វិក្កយបត្រលេខ៖ 001", "25.00 USD", "05/03/2025", "Demo &lt;bank&gt;"):
+            self.assertIn(snippet, html.text)
+        self.assertIn("800 រៀល", self.client.get(f"/print/payment/{second}").text)
+        booking = self.book("Refund example", "002", "2025-03-01")
+        self.write(f"/api/agreements/{booking}/cancel", {})
+        self.write(f"/api/agreements/{booking}/settle", {
+            "kind": "refund", "amount": "10", "on_date": "2025-03-05", "method": "cash",
+        })
+        task = self.write("/api/tasks", {"kind": "repair", "room": "002", "due_on": "2025-03-04"})["id"]
+        self.write("/api/accounting/expenses", {"description": "Supplies", "amount": "500", "currency": "KHR",
+                                                 "starts_in": "2025-03", "months": 1, "paid_on": "2025-03-06"})
+        self.assertEqual(self.read("/api/accounting?month=2025-02")["cash"]["received"], {"USD": 0, "KHR": 0})
+        self.assertEqual(self.read("/api/accounting?month=2025-03")["cash"], {
+            "received": {"USD": 2500, "KHR": 800}, "rent_refunds": {"USD": 0, "KHR": 0},
+            "deposits_received": {"USD": 5000, "KHR": 0}, "deposit_refunds": {"USD": 1000, "KHR": 0},
+            "net": {"USD": 6500, "KHR": 300},
+        })
+        with patch("roomrent.app.today", return_value=date(2025, 3, 6)):
+            actions = self.read("/api/overview?include_actions=true")["actions"]
+        self.assertEqual([item["id"] for item in actions["overdue"]], [invoice])
+        self.assertEqual(actions["readings"], [
+            {"id": later, "room": "001", "period_end": "2025-03-01", "missing": ["electricity", "water"]},
+        ])
+        self.assertEqual(actions["refunds"], [
+            {"id": booking, "room": "002", "amount": 4000, "currency": "USD", "kind": "deposit"},
+        ])
+        self.assertIn(task, [item["id"] for item in actions["staff"]])
+        self.write(f"/api/payments/{second}/reverse", {"reason": "Duplicate entry"})
+        self.assertEqual(self.client.get(f"/print/payment/{second}").status_code, 422)
+        self.assertEqual(self.read("/api/accounting?month=2025-03")["cash"]["net"]["KHR"], -500)
+        self.login("staff")
+        self.assertNotIn("actions", self.read("/api/overview?include_actions=true"))
+        self.assertEqual(self.client.get(path).status_code, 403)
 
     def test_monthly_invoice_payment_handover_and_refund(self):
         self.setup_property()
@@ -446,9 +532,15 @@ class RentWorkflow(unittest.TestCase):
         self.assertEqual(invoice["advance_credit"], {"amount": 2177, "currency": "USD"})
         self.assertEqual(invoice["balance"]["USD"], 0)
         self.assertEqual(self.read(f"/api/agreements/{lease}")["held"], 2500)
+        report = self.read("/api/accounting?month=2025-01")["cash"]
+        self.assertEqual(report["received"]["USD"], 4500)
+        self.assertEqual(report["deposits_received"]["USD"], 2500)
+        self.assertIn({"id": lease, "room": "003", "currency": "USD", "amount": 2323, "kind": "rent"},
+                      self.read("/api/overview?include_actions=true")["actions"]["refunds"])
         self.write(f"/api/agreements/{lease}/refund-advance", {"method": "cash"})
         self.assertEqual(self.read(f"/api/agreements/{lease}")["move_in_bill"],
                          {"advance": 4500, "remaining": 0, "refund": 2323})
+        self.assertEqual(self.read(f"/api/accounting?month={self.now[:7]}")["cash"]["rent_refunds"]["USD"], 2323)
         self.write(f"/api/agreements/{lease}/refund-advance", {"method": "cash"}, expected=422)
 
     def test_staff_tasks_queue_telegram_assignments_and_reminders(self):

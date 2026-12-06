@@ -11,11 +11,12 @@ from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Request, Response
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 
 from . import business as ledger
-from . import accounting, media, tasks, workbook
+from . import accounting, backup, media, tasks, workbook
 from .store import UTILITIES, FormError, calendar_date, choice, clean, database, initialize, many, one, photo_mime_type, require, today
 
 LOGGER = logging.getLogger(__name__)
@@ -197,8 +198,9 @@ def logout(response: Response, user=Depends(session)):
 
 
 @app.get("/api/overview")
-def overview(user=Depends(session)):
+def overview(include_actions: bool = False, user=Depends(session)):
     with database() as db:
+        db.execute("BEGIN")
         rooms = ledger.room_list(db)
         result = {"rooms": rooms, "meters": ledger.meter_list(db)}
         if user["role"] == "staff":
@@ -209,15 +211,24 @@ def overview(user=Depends(session)):
         else:
             totals = {"USD": 0, "KHR": 0}
             counts = {"draft": 0, "overdue": 0}
-            for item in many(db, "SELECT id,status,snapshot,due_on FROM invoices WHERE status<>'void'"):
+            overdue = []
+            day = today().isoformat()
+            for item in many(db, """
+                SELECT i.id,i.number,i.status,i.snapshot,i.due_on,l.room FROM invoices i
+                JOIN leases l ON l.id=i.lease WHERE i.status<>'void' ORDER BY i.due_on,i.id
+            """):
                 if item["status"] == "draft":
                     counts["draft"] += 1
                     continue
                 _, balance = ledger.payment_summary(db, item["id"], json.loads(item["snapshot"])["totals"])
                 for currency, amount in balance.items():
                     totals[currency] += amount
-                counts["overdue"] += int(any(balance.values()) and item["due_on"] < today().isoformat())
+                if any(balance.values()) and item["due_on"] < day:
+                    counts["overdue"] += 1
+                    overdue.append({key: item[key] for key in ("id", "number", "room", "due_on")} | {"balance": balance})
             result.update(totals=totals, counts=counts)
+            if include_actions:
+                result["actions"] = ledger.owner_actions(db, day, overdue)
         return result
 
 
@@ -607,6 +618,13 @@ def print_refund(refund_id: int, pdf: bool = False, user=Depends(owner)):
     return printed(html, f"refund-RF-{refund_id:05}", pdf)
 
 
+@app.get("/print/payment/{payment_id}")
+def print_payment(payment_id: int, pdf: bool = False, user=Depends(owner)):
+    with database() as db:
+        html = media.payment_document(db, payment_id)
+    return printed(html, f"payment-PR-{payment_id:05}", pdf)
+
+
 @app.get("/print/move-in/{lease_id}")
 def print_move_in(lease_id: int, pdf: bool = False, user=Depends(owner)):
     with database() as db:
@@ -702,7 +720,15 @@ def health():
 @app.get("/api/accounting")
 def monthly_expenses(month: str | None = None, user=Depends(owner)):
     with database() as db:
+        db.execute("BEGIN")
         return accounting.expenses_for_month(db, month if month is not None else today().isoformat()[:7])
+
+
+@app.get("/api/backup")
+def download_backup(user=Depends(owner)):
+    file = backup.create_backup()
+    return FileResponse(file, media_type="application/vnd.sqlite3", filename=f"roomrent-{today()}.sqlite3",
+                        background=BackgroundTask(file.unlink, missing_ok=True))
 
 
 @app.post("/api/accounting/expenses")

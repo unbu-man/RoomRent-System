@@ -31,7 +31,37 @@ def expenses_for_month(db, month):
         row["paid_this_month"] = amount if row["paid_on"] and row["paid_on"][:7] == month else 0
         covered[currency] += row["covered_this_month"]
         paid[currency] += row["paid_this_month"]
-    return {"month": month, "covered": covered, "paid": paid, "expenses": rows}
+    return {"month": month, "covered": covered, "paid": paid, "expenses": rows,
+            "cash": cash_for_month(db, month, month_text(index + 1), paid)}
+
+
+def cash_for_month(db, month, next_month, expenses):
+    totals = {key: dict.fromkeys(CURRENCIES, 0) for key in
+              ("received", "rent_refunds", "deposits_received", "deposit_refunds")}
+    rows = many(db, """
+        WITH movements(kind, currency, amount, on_date) AS (
+            SELECT 'received', p.currency, p.amount, p.on_date FROM payments p
+            JOIN invoices i ON i.id=p.invoice
+            WHERE p.method IN ('cash','bank') AND p.reversed_reason IS NULL AND i.status='issued'
+            UNION ALL SELECT 'received', l.rent_currency, m.advance, m.received_on
+            FROM move_in_bills m JOIN leases l ON l.id=m.lease
+            UNION ALL SELECT 'rent_refunds', l.rent_currency, m.refund, m.refunded_on
+            FROM move_in_bills m JOIN leases l ON l.id=m.lease
+            UNION ALL SELECT 'deposits_received', deposit_currency, deposit, deposit_on FROM leases
+            UNION ALL SELECT 'deposit_refunds', l.deposit_currency, s.amount, s.on_date
+            FROM settlements s JOIN leases l ON l.id=s.lease WHERE s.kind='refund'
+        )
+        SELECT kind,currency,SUM(amount) AS amount FROM movements
+        WHERE on_date>=? AND on_date<? AND amount>0 GROUP BY kind,currency
+    """, (f"{month}-01", f"{next_month}-01"))
+    for row in rows:
+        totals[row["kind"]][row["currency"]] = row["amount"]
+    totals["net"] = {
+        currency: totals["received"][currency] - totals["rent_refunds"][currency] - expenses[currency]
+        + totals["deposits_received"][currency] - totals["deposit_refunds"][currency]
+        for currency in CURRENCIES
+    }
+    return totals
 
 
 def save_expense(db, data, expense_id=None):

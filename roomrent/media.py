@@ -1,6 +1,7 @@
 import base64
 import binascii
 import io
+import json
 import os
 import re
 import shutil
@@ -425,6 +426,28 @@ def refund_document(db, refund_id):
 <p>លេខយោង {escape(refund['reference'])}</p>
 <div class="sign"><span>អ្នកទទួលប្រាក់ __________________</span><span>អ្នកសងប្រាក់ __________________</span></div></section>"""
     return document(title, body)
+
+
+def payment_document(db, payment_id):
+    payment = require(one(db, """
+        SELECT p.*,i.number,i.snapshot,l.room FROM payments p
+        JOIN invoices i ON i.id=p.invoice JOIN leases l ON l.id=i.lease
+        WHERE p.id=? AND p.method IN ('cash','bank') AND p.reversed_reason IS NULL AND i.status='issued'
+    """, (payment_id,)), "Payment receipt is unavailable.")
+    bill = json.loads(payment["snapshot"])
+    business = bill["business"]
+    title = f"បង្កាន់ដៃទទួលប្រាក់ PR-{payment_id:05}"
+    method = "សាច់ប្រាក់" if payment["method"] == "cash" else "ផ្ទេរតាមធនាគារ"
+    reference = f"<p>លេខយោង៖ {escape(payment['reference'])}</p>" if payment["reference"] else ""
+    body = f"""<section class="receipt"><h1>{escape(business['business_name'])}</h1>
+<p>{escape(business['address'])} · {escape(business['phone'])}</p>
+<h2>{title}</h2>
+<p>អ្នកជួល៖ {escape(bill['tenant_name'])} · បន្ទប់លេខ {escape(payment['room'])}</p>
+<p>វិក្កយបត្រលេខ៖ {(payment['number'] or payment['invoice']):03}</p>
+<p>ប្រាក់បានទទួល៖ <strong>{bill_amount(payment['amount'], payment['currency'])}</strong> · {method}</p>
+<p>ថ្ងៃទទួលប្រាក់៖ {bill_date(payment['on_date'])}</p>{reference}
+<div class="sign"><span>អ្នកបង់ប្រាក់ __________________</span><span>អ្នកទទួលប្រាក់ __________________</span></div></section>"""
+    return document(title, body, printing_tools=True)
 
 
 def pdf_bytes(html):
