@@ -1,3 +1,4 @@
+import argparse
 import json
 import os
 import re
@@ -19,7 +20,8 @@ TASK_KINDS = {
 
 
 class TelegramError(Exception):
-    def __init__(self, retry_after=None):
+    def __init__(self, message, retry_after=None):
+        super().__init__(message)
         self.retry_after = retry_after
 
 
@@ -50,11 +52,13 @@ def telegram_call(method, fields):
                 delay = 60
         elif error.code >= 500:
             delay = 60
-        raise TelegramError(delay) from None
-    except (URLError, TimeoutError, OSError, ValueError):
-        raise TelegramError(60) from None
+        raise TelegramError(f"Telegram returned HTTP {error.code}.", retry_after=delay) from None
+    except (URLError, TimeoutError, OSError):
+        raise TelegramError("RoomRent could not reach Telegram.", retry_after=60) from None
+    except ValueError:
+        raise TelegramError("Telegram returned an unreadable response.", retry_after=60) from None
     if not isinstance(reply, dict) or not reply.get("ok") or "result" not in reply:
-        raise TelegramError()
+        raise TelegramError("Telegram returned an unexpected response.")
     return reply["result"]
 
 
@@ -198,13 +202,20 @@ def deliver_notifications():
             """, (state, attempts, next_attempt, notice["id"]))
 
 
-if __name__ == "__main__":
+def main():
+    parser = argparse.ArgumentParser(description="List Telegram staff groups or check the bot connection.")
+    parser.add_argument("--check", action="store_true", help="Verify the bot token and print the bot username.")
+    args = parser.parse_args()
     if not bot_token():
-        raise SystemExit("Set ROOMRENT_TELEGRAM_TOKEN first.")
+        raise SystemExit("ROOMRENT_TELEGRAM_TOKEN is missing or has the wrong format. Check your .env file.")
     try:
+        if args.check:
+            bot = telegram_call("getMe", {})
+            print(f"Connected as @{bot['username']}")
+            return
         updates = telegram_call("getUpdates", {"allowed_updates": ["message", "my_chat_member"]})
-    except TelegramError:
-        raise SystemExit("Telegram did not return updates. Check the token and that this bot is not being used by another app.") from None
+    except TelegramError as error:
+        raise SystemExit(str(error)) from None
     chats = {}
     for update in updates:
         entry = update.get("message") or update.get("my_chat_member") or {}
@@ -215,3 +226,7 @@ if __name__ == "__main__":
         raise SystemExit("Add the bot to a staff group, send it a command there, then try again.")
     for identifier, title in chats.items():
         print(f"{identifier}  {title}")
+
+
+if __name__ == "__main__":
+    main()

@@ -101,6 +101,8 @@ The restore command creates a new database and verifies its source before copyin
 3. Add the staff group's numeric ID as `ROOMRENT_TELEGRAM_CHAT_ID` in `.env`, then run `docker compose --env-file .env up -d` again.
 4. Choose **Notify staff in Telegram** when adding tasks. While RoomRent is running, the bot sends an assignment alert and sends an 8 a.m. Cambodia-time reminder for tasks created for a later date that are still open when due. The alert includes the task type, room, and due date. Staff open RoomRent for the instructions and to mark the task done.
 
+To verify the bot connection, run `docker compose --env-file .env exec app python -m roomrent.tasks --check`. The command prints the bot username or an error with the HTTP status when Telegram provides one. If you change the token, run `docker compose --env-file .env up -d` before checking again.
+
 ## Tests
 
 ```sh
