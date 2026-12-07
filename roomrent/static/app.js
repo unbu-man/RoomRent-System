@@ -753,21 +753,38 @@ function dataUrl(file) {
     reader.readAsDataURL(file);
   });
 }
+const photoFormats = ["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif", "image/heic-sequence", "image/heif-sequence"];
 async function pictureUrl(file) {
   if (!file || file.size > 20_000_000) throw Error("Choose a photo up to 20 MB.");
-  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) throw Error("Choose a JPEG, PNG, or WebP photo.");
-  const image = await createImageBitmap(file);
+  if (!photoFormats.includes(file.type) && !(!file.type && /\.(jpe?g|png|webp|heic|heif)$/i.test(file.name)))
+    throw Error("Choose a JPEG, PNG, WebP, or HEIC photo.");
+  let image;
+  let objectUrl;
   try {
-    const scale = Math.min(1, 2150 / Math.max(image.width, image.height));
+    try {
+      image = await createImageBitmap(file);
+    } catch {
+      objectUrl = URL.createObjectURL(file);
+      image = new Image();
+      image.src = objectUrl;
+      try { await image.decode(); }
+      catch { throw Error("RoomRent could not open this photo. Take it again or upload a JPEG."); }
+    }
+    const width = image.naturalWidth || image.width;
+    const height = image.naturalHeight || image.height;
+    const scale = Math.min(1, 2150 / Math.max(width, height));
     const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(image.width * scale));
-    canvas.height = Math.max(1, Math.round(image.height * scale));
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
     const context = canvas.getContext("2d", {alpha: false});
     context.fillStyle = "#ffffff";
     context.fillRect(0, 0, canvas.width, canvas.height);
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
     return canvas.toDataURL("image/jpeg", 0.9);
-  } finally { image.close(); }
+  } finally {
+    image?.close?.();
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
 }
 function scanBox(title, key, note = "") {
   return `<div class="scan-zone" data-scan-box="${esc(key)}">
@@ -777,11 +794,15 @@ function scanBox(title, key, note = "") {
 }
 function meterPhotoBox() {
   const picker = (title, captureMode = "") => `<label class="btn photo-picker">${tx(title)}
-    <input type="file" accept="image/jpeg,image/png,image/webp" ${captureMode} data-picture></label>`;
+    <input type="file" accept="${photoFormats.join(",")},.heic,.heif" ${captureMode} data-picture></label>`;
   return `<div class="scan-zone" data-scan-box="display">
     <div class="actions photo-actions">${picker("Take photo", 'capture="environment"')}${picker("Upload photo")}
       <button type="button" class="btn small" data-remove-picture hidden>${tx("Remove photo")}</button></div>
     <small aria-live="polite" data-scan-note>${tx("Photo optional. Include the decimal digits.")}</small>
+    <div class="meter-detection" data-meter-detection hidden>
+      <strong>${tx("Detected reading")}</strong>
+      <div class="actions" data-meter-values></div>
+    </div>
     <img class="photo-preview" hidden alt="${tx("Selected photo")}" data-scan-image></div>`;
 }
 function capture(form, key, apply, clearSuggestion) {
@@ -838,10 +859,10 @@ function capture(form, key, apply, clearSuggestion) {
     return data;
   };
 }
-function fillSuggestions(form, field, result, suffix = "", prefill = true) {
+function fillSuggestions(form, field, result, suffix = "") {
   const values = result.suggestions || [];
   const input = byName(form, field);
-  if (prefill && values.length && !input.value) input.value = values[0];
+  if (values.length && !input.value) input.value = values[0];
   if (result.message) return result.message;
   if (!values.length) return "The number could not be read. Enter it from the display.";
   return tr("Detected {values}. Confirm the correct value before saving.", {values: values.slice(0, 5).join(", ") + suffix});
@@ -973,13 +994,31 @@ function openReading(id, day = currentDay(), context = null) {
     return tr("Room {room} · {meter} selected.", {room: hit.room, meter: label(hit.kind)});
   });
   const readingInput = byName(form, "value");
+  const detection = form.querySelector("[data-meter-detection]");
+  const meterValues = detection.querySelector("[data-meter-values]");
   let readingEdited = false;
   readingInput.addEventListener("input", () => { readingEdited = true; });
+  meterValues.addEventListener("click", event => {
+    const button = event.target.closest("[data-meter-value]");
+    if (!button) return;
+    readingInput.value = button.dataset.meterValue;
+    readingEdited = true;
+    readingInput.focus();
+  });
   const meterImage = capture(form, "display", async (photo, current) => {
     const result = await api("/api/scan/meter", {photo});
     if (!current()) return "";
-    return fillSuggestions(form, "value", result, selected() ? ` ${unit(selected().kind)}` : "", !readingEdited);
+    const values = (result.suggestions || []).slice(0, 5);
+    if (!values.length) return result.message || "No number detected. Take a close-up or enter the reading.";
+    if (values.length === 1 && !readingEdited && !readingInput.value) readingInput.value = values[0];
+    meterValues.innerHTML = values.map(value => `<button class="btn meter-value" type="button"
+      data-meter-value="${esc(value)}" aria-label="${tx("Use reading {value}", {value})}">${esc(value)}</button>`).join("");
+    detection.hidden = false;
+    return values.length === 1 ? "Check the detected number against the meter before saving."
+      : "Tap the number shown on the meter, or enter it yourself.";
   }, () => {
+    detection.hidden = true;
+    meterValues.replaceChildren();
     if (!readingEdited) readingInput.value = "";
   });
 }

@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 import unicodedata
 from datetime import date, timedelta
 from html import escape
@@ -71,32 +72,45 @@ def ocr(value, kind):
     executable = shutil.which("tesseract")
     if not executable:
         return {"suggestions": [], "message": "Text scanning is unavailable on this server. Enter the details manually."}
-    command = [executable, "stdin", "stdout", "--psm", "11" if kind == "identity" else "6"]
-    if kind == "identity":
-        command += ["-l", "khm+eng"]
-    else:
-        command += ["-l", "eng", "-c", "tessedit_char_whitelist=0123456789.,"]
-    try:
-        result = subprocess.run(command, input=output.getvalue(), capture_output=True, timeout=12)
-    except (OSError, subprocess.TimeoutExpired):
-        return {"suggestions": [], "message": "Text scanning timed out. Enter the details manually."}
-    if result.returncode:
-        return {"suggestions": [], "message": "The OCR language is unavailable. Enter the details manually."}
-    raw = unicodedata.normalize("NFC", result.stdout.decode("utf-8", errors="replace")).strip().translate(KHMER_DIGITS)
-    if kind == "identity":
-        lines = [line.strip() for line in raw.splitlines() if line.strip()]
-        ids = list(dict.fromkeys(re.findall(r"(?<!\d)\d{8,12}(?!\d)", raw)))
-        labeled = re.search(r"(?:full\s*name|name|ឈ្មោះ)\s*[:：]?\s+([^\n\d]+)", raw, re.I)
-        plausible = [
-            line for line in lines if re.fullmatch(r"[A-Z][A-Z '\u2019-]{4,}", line)
-            and " " in line and not any(word in line for word in ("CAMBODIA", "IDENTITY", "KINGDOM", "NATIONAL"))
-        ]
-        name = labeled.group(1).strip() if labeled else (plausible[0] if plausible else "")
-        return {"identity_number": ids[0] if ids else "", "name": name, "suggestions": ids, "text": raw[:3000]}
-    # A comma between thousands groups is a separator. A decimal point is preserved.
+    options = ["-l", "khm+eng"] if kind == "identity" else ["-l", "eng", "-c", "tessedit_char_whitelist=0123456789.,"]
+    modes = ("11",) if kind == "identity" else ("6", "7")
+    deadline = time.monotonic() + 12
+    for mode in modes:
+        try:
+            result = subprocess.run([executable, "stdin", "stdout", "--psm", mode, *options],
+                                    input=output.getvalue(), capture_output=True,
+                                    timeout=max(0.01, deadline - time.monotonic()))
+        except (OSError, subprocess.TimeoutExpired):
+            return {"suggestions": [], "message": "Text scanning timed out. Enter the details manually."}
+        if result.returncode:
+            return {"suggestions": [], "message": "The OCR language is unavailable. Enter the details manually."}
+        raw = unicodedata.normalize("NFC", result.stdout.decode("utf-8", errors="replace")).strip().translate(KHMER_DIGITS)
+        if kind == "identity":
+            return identity_suggestions(raw)
+        detected = meter_suggestions(raw)
+        if detected["suggestions"]:
+            break
+    return detected
+
+
+def meter_suggestions(raw):
+    # Preserve the existing thousands separator convention and recognize decimal commas.
     raw = re.sub(r"(?<=\d),(\d{3})(?=\D|$)", r"\1", raw)
+    raw = re.sub(r"(?<=\d),(?=\d)", ".", raw)
     suggestions = list(dict.fromkeys(re.findall(r"(?<![\d.])\d{1,12}(?:\.\d{1,6})?(?![\d.])", raw)))
     return {"suggestions": suggestions[:12], "text": raw[:1500]}
+
+
+def identity_suggestions(raw):
+    lines = [line.strip() for line in raw.splitlines() if line.strip()]
+    ids = list(dict.fromkeys(re.findall(r"(?<!\d)\d{8,12}(?!\d)", raw)))
+    labeled = re.search(r"(?:full\s*name|name|ឈ្មោះ)\s*[:：]?\s+([^\n\d]+)", raw, re.I)
+    plausible = [
+        line for line in lines if re.fullmatch(r"[A-Z][A-Z '\u2019-]{4,}", line)
+        and " " in line and not any(word in line for word in ("CAMBODIA", "IDENTITY", "KINGDOM", "NATIONAL"))
+    ]
+    name = labeled.group(1).strip() if labeled else (plausible[0] if plausible else "")
+    return {"identity_number": ids[0] if ids else "", "name": name, "suggestions": ids, "text": raw[:3000]}
 
 
 def invoice_font():

@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.error import HTTPError
 
@@ -599,6 +600,16 @@ class RentWorkflow(unittest.TestCase):
         self.write("/api/readings", {"meter": meter["id"], "on_date": self.now, "value": "139.6", "photo": photo})
         reading = self.read(f"/api/meters/{meter['id']}/history")["readings"][0]
         self.assertEqual(self.client.get(f"/api/photos/{reading['photo']}").headers["Content-Type"], "image/jpeg")
+
+    def test_meter_scan_retries_single_line_and_reads_a_decimal_comma(self):
+        self.login("staff")
+        photo = display_photo("00139,6")
+        passes = [SimpleNamespace(returncode=0, stdout=b""), SimpleNamespace(returncode=0, stdout=b"00139,6\n")]
+        with patch.object(media.shutil, "which", return_value="/usr/bin/tesseract"), \
+                patch.object(media.subprocess, "run", side_effect=passes) as run:
+            result = self.write("/api/scan/meter", {"photo": photo})
+        self.assertEqual(result["suggestions"], ["00139.6"])
+        self.assertEqual([call.args[0][4] for call in run.call_args_list], ["6", "7"])
 
     def test_move_in_bill_keeps_deposit_separate_and_credits_paid_rent(self):
         self.setup_property()
