@@ -67,6 +67,10 @@ def initialize():
         if "number" not in {column["name"] for column in db.execute("PRAGMA table_info(invoices)")}:
             db.execute("ALTER TABLE invoices ADD COLUMN number INTEGER CHECK (number > 0)")
             db.execute("UPDATE invoices SET number=id WHERE status IN ('issued','void')")
+        if "account_id" not in {column["name"] for column in db.execute("PRAGMA table_info(sessions)")}:
+            db.execute("DELETE FROM sessions")
+            db.execute("ALTER TABLE sessions ADD COLUMN account_id INTEGER REFERENCES accounts")
+        db.execute("CREATE INDEX IF NOT EXISTS sessions_by_account ON sessions(account_id)")
         db.execute("CREATE UNIQUE INDEX IF NOT EXISTS issued_invoice_number ON invoices(number)")
         db.executemany(
             "INSERT OR IGNORE INTO rooms(id) VALUES (?)",

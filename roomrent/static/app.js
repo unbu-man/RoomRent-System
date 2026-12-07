@@ -35,6 +35,7 @@ const pages = {
   overview: ["Home", "house"], rooms: ["Rooms", "room"], tenants: ["Tenants", "users"],
   meters: ["Meters", "meter"], billing: ["Bills", "bill"], tasks: ["Tasks", "tasks"], excel: ["Excel records", "sheet"],
   settings: ["Settings", "gear"], "tenant-import": ["Excel import", "sheet"], accounting: ["Accounting", "wallet"],
+  account: ["My account", "users"],
 };
 const mainPages = ["overview", "rooms", "meters", "tasks", "billing"];
 const adminPages = ["tenants", "accounting", "excel", "settings"];
@@ -85,6 +86,11 @@ const row = (...parts) => `<div class="row">${parts.join("")}</div>`;
 const phoneFormat = 'autocomplete="tel" maxlength="50"';
 const decimalFormat = 'inputmode="decimal" required';
 const dateFormat = 'type="date" required';
+const usernameFormat = 'required maxlength="40" autocomplete="username" autocapitalize="none" spellcheck="false"';
+const passwordFormat = 'type="password" required maxlength="512"';
+const currentPassword = () => input("Current password", "current_password", "", `${passwordFormat} autocomplete="current-password"`);
+const newPasswords = () => ["New password", "Confirm new password"].map((title, index) =>
+  input(title, index ? "confirm_password" : "new_password", "", `${passwordFormat} minlength="12" autocomplete="new-password"`)).join("");
 
 let toastTimer;
 function message(text) {
@@ -114,7 +120,7 @@ function languageControl() {
     ${options([["en", "English"], ["km", "ខ្មែរ"]], uiLanguage)}</select>`;
 }
 
-function showLogin() {
+function showLogin(recovery = false, previous = {}) {
   if (modal.open) modal.close();
   state.meterImport = null;
   state.tenantImport = null;
@@ -126,20 +132,37 @@ function showLogin() {
   state.readingMonth = "";
   state.monthlyReadings = null;
   root.innerHTML = `<main class="login"><section class="login-card"><div class="login-heading"><span class="mark">${icon("house")}</span>${languageControl()}</div>
-  <h1>RoomRent</h1><p class="muted">${tx("Sign in to manage rooms and readings.")}</p>
+  <h1>${recovery ? tx("Set a new password") : "RoomRent"}</h1>
+  <p class="muted">${tx(recovery ? "Use your saved code or ask a RoomRent owner for one." : "Sign in to manage rooms and readings.")}</p>
   <form id="login-form">
-    ${select("Account", "role", [["owner", "Owner"], ["staff", "Meter staff"]], "owner")}
-    ${input("Password", "password", "", 'type="password" required autocomplete="current-password"')}
-    <button class="btn primary" type="submit">${tx("Sign in")}</button><p class="form-error" role="alert"></p>
+    ${input("Username", "username", previous.username, usernameFormat)}
+    ${recovery
+      ? input("Recovery or setup code", "code", previous.code, 'required maxlength="64" autocapitalize="none" autocomplete="off" spellcheck="false"') + newPasswords()
+      : input("Password", "password", "", `${passwordFormat} autocomplete="current-password"`)}
+    <button class="btn primary" type="submit">${tx(recovery ? "Save new password" : "Sign in")}</button>
+    ${action(recovery ? "Back to sign in" : "Forgot password or have a setup code?", recovery ? "back-to-login" : "forgot-password")}
+    <p class="form-error" role="alert"></p>
   </form></section></main>`;
-  root.querySelector("form").addEventListener("submit", async event => {
+  const form = root.querySelector("#login-form");
+  if (recovery) form.dataset.recovery = "true";
+  for (const field of ["password", "new_password", "confirm_password"]) {
+    if (byName(form, field) && previous[field]) byName(form, field).value = previous[field];
+  }
+  form.addEventListener("submit", async event => {
     event.preventDefault();
-    const form = event.currentTarget;
-    const button = form.querySelector("button");
+    const button = form.querySelector('[type="submit"]');
+    const values = formValues(form);
     button.disabled = true;
+    form.querySelector(".form-error").textContent = "";
     try {
-      await api("/api/login", formValues(form));
-      await openSession();
+      if (recovery) {
+        await api("/api/password/reset", values);
+        showLogin(false, {username: values.username});
+        message("Password saved. Sign in with your new password.");
+      } else {
+        await api("/api/login", values);
+        await openSession();
+      }
     } catch (error) { form.querySelector(".form-error").textContent = localizeIssue(error.message); }
     finally { button.disabled = false; }
   });
@@ -165,19 +188,20 @@ function shell(page, body) {
     <nav class="desktop-nav" aria-label="${tx("Main navigation")}">${nav}
       ${owner() ? '<hr>' + adminPages.map(id => pageLink(id, page)).join("") : ""}</nav>
     <footer><div><small>${tx(owner() ? "Owner" : "Meter staff")}</small>${languageControl()}</div>
+    <a class="account-link" href="#account" ${page === "account" ? 'aria-current="page"' : ""} aria-label="${tx("My account")}" title="${tx("My account")}">${icon("users")}</a>
     <button type="button" data-action="logout" aria-label="${tx("Sign out")}" title="${tx("Sign out")}">${icon("out")}</button></footer>
     </aside><main class="workspace" id="content">${body}</main>
     <nav class="mobile-nav" aria-label="${tx("Main navigation")}">${phoneNav}${more}</nav></div>`;
 }
 async function render() {
   const wanted = location.hash.slice(1);
-  const page = pages[wanted] && (owner() || ["overview", "rooms", "meters", "tasks"].includes(wanted)) ? wanted : "overview";
+  const page = pages[wanted] && (owner() || ["overview", "rooms", "meters", "tasks", "account"].includes(wanted)) ? wanted : "overview";
   state.page = page;
   const month = state.accountingMonth || currentDay().slice(0, 7);
   const readingMonth = state.readingMonth || currentDay().slice(0, 7);
   const staffHome = page === "overview" && !owner();
   const urls = {rooms: "/api/agreements", tenants: "/api/tenants", billing: "/api/invoices?include_move_in=true",
-    settings: "/api/settings", tasks: "/api/tasks", accounting: `/api/accounting?month=${encodeURIComponent(month)}`};
+    settings: "/api/settings", tasks: "/api/tasks", account: "/api/accounts", accounting: `/api/accounting?month=${encodeURIComponent(month)}`};
   const [overview, content] = await Promise.all([
     api(page === "overview" && owner() ? "/api/overview?include_actions=true" : "/api/overview"),
     staffHome ? api(`/api/monthly-readings?month=${encodeURIComponent(readingMonth)}`) :
@@ -189,7 +213,7 @@ async function render() {
   const views = {
     overview: staffHome ? monthlyReadingsView : overviewView, rooms: roomsView, tenants: tenantsView, meters: metersView,
     billing: billingView, excel: excelView, settings: settingsView, tasks: tasksView, "tenant-import": tenantImportView,
-    accounting: accountingView,
+    accounting: accountingView, account: accountView,
   };
   shell(page, views[page](content));
   if (page === "settings") bindFloorRentDate(content);
@@ -1529,13 +1553,94 @@ function settingsView(settings) {
     ${table(["From", ...charges.map(label)], settings.rates.map(sheet => [
       esc(sheet.effective_on), ...charges.map(key => `${esc(sheet.rates[key].rate)} ${esc(sheet.rates[key].currency)}`),
     ]), "No prices have been confirmed.")}`;
-  return head("Settings", "Set property details, payment terms, and utility prices.") +
+  return head("Settings", "Set property details, payment terms, and utility prices.", link("Manage accounts", "#account")) +
     `<div class="split even">${panel("Property and payment terms", property)}${panel("Utility and fixed fees", prices)}</div>` +
     panel("Backups", `<p>${tx("Store the backup privately. It includes tenant records, photos and signed agreements.")}</p>`,
       link("Download backup", "/api/backup", "small"));
 }
 
+function accountView(accounts) {
+  const {account_id, name, username, role} = state.session;
+  const roleName = role => role === "owner" ? "Owner" : "Meter staff";
+  const profile = detail([["Name", esc(name)], ["Username", esc(username)], ["Role", tx(roleName(role))]]) +
+    `<div class="actions">${action("Change password", "change-password")}${action("Generate personal recovery code", "personal-code")}</div>`;
+  const rows = accounts?.map(account => [
+    esc(account.name), esc(account.username), tx(roleName(account.role)),
+    tx(!account.active ? "Disabled" : account.password_set ? "Active" : "Setup pending"),
+    account.id === account_id ? tx("Your account") : `<div class="actions">${account.active
+      ? action("Issue recovery code", "account-code", {id: account.id, classes: "small"}) : ""}
+      ${action(account.active ? "Disable" : "Enable", account.active ? "disable-account" : "enable-account",
+        {id: account.id, classes: "small"})}</div>`,
+  ]);
+  return head("My account") + panel("Sign-in details", profile) + (rows
+    ? panel("Owner and staff accounts", table(["Name", "Username", "Role", "Status", "Action"], rows, ""),
+      action("Add account", "add-account", {classes: "primary small", icon: "plus"}))
+    : "");
+}
+
+function showAccountCode(result, title, instructions) {
+  const content = dialog(title, `<p>${tx(instructions)}</p>${input("Username", "username", result.username, "readonly")}
+    ${input("Recovery or setup code", "code", result.code, 'readonly spellcheck="false"')}`);
+  modal.addEventListener("close", () => {
+    content.querySelector('[name="code"]').value = "";
+    content.querySelector('[name="code"]').setAttribute("value", "");
+  }, {once: true});
+}
+
+function addAccount() {
+  formDialog("Add account",
+    input("Name", "name", "", 'required maxlength="80" autocomplete="off"') +
+    input("Username", "username", "", 'required minlength="3" maxlength="40" autocapitalize="none" spellcheck="false"') +
+    select("Role", "role", [["staff", "Meter staff"], ["owner", "Owner"]], "staff") + currentPassword(),
+    "Create account", async (_, values) => {
+      const result = await api("/api/accounts", values);
+      showAccountCode(result, "Setup code", "Share this code privately with the new account holder. It expires in 24 hours.");
+      await render();
+    });
+}
+
+function changePassword() {
+  formDialog("Change password", currentPassword() + newPasswords(), "Save new password", async (_, values) => {
+    await api("/api/account/password", values);
+    const {username} = state.session;
+    state.session = null;
+    showLogin(false, {username});
+    message("Password saved. Sign in with your new password.");
+  });
+}
+
+function issueRecoveryCode(id) {
+  const personal = id == null;
+  const path = personal ? "/api/account/recovery-code" : `/api/accounts/${id}/recovery-code`;
+  const title = personal ? "Generate personal recovery code" : "Issue recovery code";
+  formDialog(title, `<p>${tx("A new code replaces any unused code for this account.")}</p>` + currentPassword(),
+    "Generate code", async (_, values) => {
+      const result = await api(path, values);
+      showAccountCode(result, "Recovery code", personal
+        ? "Save this code somewhere private. You can use it once within one year."
+        : "Share this code privately with the account holder. It expires in 30 minutes.");
+    });
+}
+
+function setAccountActive(id, active) {
+  const caption = active ? "Enable account" : "Disable account";
+  const text = active ? "This account can sign in again after it has a password."
+    : "This signs the account out on all devices and cancels any unused code.";
+  formDialog(caption, `<p>${tx(text)}</p>` + currentPassword(), caption, async (_, values) => {
+    await put(`/api/accounts/${id}/status`, {...values, active});
+    await done(active ? "Account enabled." : "Account disabled.");
+  });
+}
+
 const handlers = {
+  "forgot-password": () => showLogin(true, {username: formValues(root.querySelector("#login-form")).username}),
+  "back-to-login": () => showLogin(false, {username: formValues(root.querySelector("#login-form")).username}),
+  "add-account": addAccount,
+  "change-password": changePassword,
+  "personal-code": () => issueRecoveryCode(),
+  "account-code": issueRecoveryCode,
+  "disable-account": id => setAccountActive(id, false),
+  "enable-account": id => setAccountActive(id, true),
   logout: async () => {
     await api("/api/logout", {});
     Object.assign(state, {session: null, excel: null, meterImport: null, tenantImport: null,
@@ -1654,11 +1759,8 @@ root.addEventListener("change", event => {
     if (state.session) {
       render().then(() => root.querySelector("#language-select")?.focus()).catch(error => message(error.message));
     } else {
-      const previous = formValues(root.querySelector("#login-form"));
-      showLogin();
       const form = root.querySelector("#login-form");
-      byName(form, "role").value = previous.role;
-      byName(form, "password").value = previous.password;
+      showLogin(form.dataset.recovery === "true", formValues(form));
       root.querySelector("#language-select")?.focus();
     }
     return;

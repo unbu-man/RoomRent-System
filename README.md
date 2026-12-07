@@ -6,9 +6,9 @@ RoomRent-System manages rooms, tenants, meter photos, Khmer invoices, payments, 
 
 ### With Docker
 
-1. Copy `.env.example` to `.env`. Set an owner password of at least 12 characters. Set a separate staff password if someone else will record meter readings.
+1. Copy `.env.example` to `.env`. Set `ROOMRENT_OWNER_PASSWORD` to a password of at least 12 characters for the first sign-in.
 2. Run `docker compose up --build`.
-3. Open [http://127.0.0.1:8000](http://127.0.0.1:8000) and sign in as Owner.
+3. Open [http://127.0.0.1:8000](http://127.0.0.1:8000) and sign in with the username `owner`.
 
 Choose **English** or **ខ្មែរ** on the sign-in screen or in the sidebar. RoomRent remembers the selection in that browser. Invoices, move-in bills, and refund receipts are printed in Khmer.
 
@@ -28,6 +28,17 @@ python -m uvicorn roomrent.app:app --host 127.0.0.1 --port 8000
 ```
 
 The default database is `data/roomrent.sqlite3`. For staff access from phones, run the app behind an HTTPS reverse proxy and set `ROOMRENT_SECURE_COOKIE=1` in that deployment. Keep the app running to generate drafts automatically. The **Bills** screen can also catch up on any due drafts.
+
+### Owner and staff accounts
+
+- On the first startup with account support, RoomRent creates `owner` and, if `ROOMRENT_STAFF_PASSWORD` is set, `staff` using the passwords already in `.env`. Existing users sign in again with those usernames. Keep your existing `.env` for the upgrade. Account passwords are stored as hashes in the database. After the initial setup, edit passwords through **My account**.
+- As an owner, open **Settings → Manage accounts → Add account**, choose **Owner** or **Meter staff**, and confirm with your own password. Share the username and one-time setup code privately. The new user chooses **Forgot password or have a setup code?** on the sign-in screen and sets a password within 24 hours.
+- Under **My account**, each user can change their password and save a personal recovery code for use within one year. Owners can issue a 30-minute recovery code for another account or disable an account. A password change, reset, or account disable signs the affected user out on all devices.
+- If no owner can sign in, the person with access to the RoomRent server can generate a 30-minute recovery code. Replace `owner` with the username to recover if needed. Use the code on the sign-in screen to choose a new password.
+
+  ```sh
+  docker compose --env-file .env exec app python -m roomrent.accounts recovery-code owner
+  ```
 
 ## First billing cycle
 

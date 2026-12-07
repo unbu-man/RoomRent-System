@@ -1,5 +1,4 @@
 import asyncio
-import hashlib
 import hmac
 import json
 import logging
@@ -9,6 +8,7 @@ import sqlite3
 import time
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
+from threading import Lock
 
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
 from . import business as ledger
-from . import accounting, backup, media, tasks, workbook
+from . import accounting, accounts, backup, media, tasks, workbook
 from .store import UTILITIES, FormError, calendar_date, choice, clean, database, initialize, many, one, photo_mime_type, require, today
 
 LOGGER = logging.getLogger(__name__)
@@ -25,10 +25,6 @@ COOKIE = "roomrent_session"
 SESSION_SECONDS = 12 * 60 * 60
 MAX_BODY = 12_000_000
 EXCEL_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-
-
-def password_hash(password, salt):
-    return hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1)
 
 
 def secure_cookie():
@@ -60,18 +56,10 @@ async def telegram_loop():
 
 @asynccontextmanager
 async def lifespan(app):
-    credentials = {}
-    for role, variable in (("owner", "ROOMRENT_OWNER_PASSWORD"), ("staff", "ROOMRENT_STAFF_PASSWORD")):
-        password = os.getenv(variable)
-        if not password and role == "staff":
-            continue
-        if not password or len(password) < 12:
-            raise RuntimeError(f"Set {variable} to a password of at least 12 characters.")
-        salt = secrets.token_bytes(16)
-        credentials[role] = (salt, password_hash(password, salt))
-    app.state.credentials = credentials
-    app.state.attempts = {}
     initialize()
+    accounts.bootstrap()
+    app.state.attempts = {}
+    app.state.attempts_lock = Lock()
     workers = [asyncio.create_task(billing_loop())]
     if tasks.telegram_target():
         workers.append(asyncio.create_task(telegram_loop()))
@@ -127,14 +115,17 @@ async def privacy_headers(request, call_next):
     return response
 
 
-def digest(value):
-    return hashlib.sha256(value.encode()).hexdigest()
+def session_record(db, token):
+    return one(db, """
+        SELECT s.*,a.username,a.name FROM sessions s JOIN accounts a ON a.id=s.account_id
+        WHERE s.token=? AND s.expires_at>? AND a.active=1
+    """, (token, int(time.time())))
 
 
 def session(request: Request):
     token = request.cookies.get(COOKIE, "")
     with database() as db:
-        current = one(db, "SELECT * FROM sessions WHERE token=? AND expires_at>?", (digest(token), int(time.time())))
+        current = session_record(db, accounts.digest(token))
     if current is None:
         raise AccessError("Sign in to continue.", 401)
     if request.method not in ("GET", "HEAD"):
@@ -150,43 +141,59 @@ def owner(user=Depends(session)):
     return user
 
 
-@app.post("/api/login")
-def login(request: Request, response: Response, body: dict):
-    role = body.get("role")
-    secret = body.get("password")
-    if not isinstance(role, str) or not isinstance(secret, str) or len(secret) > 512:
-        raise AccessError("Check the role and password.", 401)
+def limit_account_attempts(request, operation):
     site = request.client.host if request.client else "local"
+    key = (operation, site)
     now = time.monotonic()
     attempts = request.app.state.attempts
-    if len(attempts) > 128:
-        for key in [key for key, value in attempts.items() if value[0] + 60 < now]:
-            attempts.pop(key, None)
-    window, count = attempts.get(site, (now, 0))
-    if window + 60 < now:
-        window, count = now, 0
-    if count >= 12:
-        raise AccessError("Too many attempts. Try again in one minute.", 429)
-    attempts[site] = (window, count + 1)
-    selected = request.app.state.credentials.get(role)
-    if not selected or not hmac.compare_digest(password_hash(secret, selected[0]), selected[1]):
-        raise AccessError("Check the role and password.", 401)
-    attempts.pop(site, None)
+    with request.app.state.attempts_lock:
+        if len(attempts) > 128:
+            for stale in [item for item, value in attempts.items() if value[0] + 60 < now]:
+                attempts.pop(stale, None)
+        window, count = attempts.get(key, (now, 0))
+        if window + 60 < now:
+            window, count = now, 0
+        if count >= 12:
+            raise AccessError("Too many attempts. Try again in one minute.", 429)
+        attempts[key] = (window, count + 1)
+
+
+def confirm_current_password(db, user, body):
+    if not session_record(db, user["token"]):
+        raise AccessError("Sign in to continue.", 401)
+    account = one(db, "SELECT * FROM accounts WHERE id=?", (user["account_id"],))
+    if not accounts.matches_password(account, body.get("current_password")):
+        raise FormError("Check your current password.")
+
+
+@app.post("/api/login")
+def login(request: Request, response: Response, body: dict):
+    limit_account_attempts(request, "login")
+    legacy_role = body.get("role") if "username" not in body else None
+    handle = accounts.username(body.get("username", legacy_role))
+    secret = body.get("password")
+    with database() as db:
+        account = one(db, "SELECT * FROM accounts WHERE username=?", (handle,))
+    if not accounts.matches_password(account, secret) or (legacy_role is not None and account["role"] != legacy_role):
+        raise AccessError("Check the username and password.", 401)
     token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(24)
     with database(write=True) as db:
+        if not one(db, "SELECT id FROM accounts WHERE id=? AND active=1 AND password_hash=?",
+                   (account["id"], account["password_hash"])):
+            raise AccessError("Check the username and password.", 401)
         current = int(time.time())
-        old_token = digest(request.cookies.get(COOKIE, ""))
+        old_token = accounts.digest(request.cookies.get(COOKIE, ""))
         db.execute("DELETE FROM sessions WHERE expires_at<=? OR token=?", (current, old_token))
-        db.execute("INSERT INTO sessions(token,role,csrf,expires_at) VALUES (?,?,?,?)",
-                   (digest(token), role, csrf, current + SESSION_SECONDS))
+        db.execute("INSERT INTO sessions(token,role,csrf,expires_at,account_id) VALUES (?,?,?,?,?)",
+                   (accounts.digest(token), account["role"], csrf, current + SESSION_SECONDS, account["id"]))
     response.set_cookie(COOKIE, token, max_age=SESSION_SECONDS, httponly=True,
                         secure=secure_cookie(), samesite="strict")
-    return {"role": role, "csrf": csrf}
+    return {"role": account["role"], "csrf": csrf}
 
 
 @app.get("/api/session")
 def get_session(user=Depends(session)):
-    return {"role": user["role"], "csrf": user["csrf"], "today": today().isoformat()}
+    return {key: user[key] for key in ("role", "csrf", "account_id", "username", "name")} | {"today": today().isoformat()}
 
 
 @app.post("/api/logout")
@@ -194,6 +201,65 @@ def logout(response: Response, user=Depends(session)):
     with database(write=True) as db:
         db.execute("DELETE FROM sessions WHERE token=?", (user["token"],))
     response.delete_cookie(COOKIE)
+    return {"ok": True}
+
+
+@app.post("/api/password/reset")
+def recover_password(request: Request, body: dict):
+    limit_account_attempts(request, "recover")
+    with database(write=True) as db:
+        accounts.recover(db, body)
+    return {"ok": True}
+
+
+@app.post("/api/account/password")
+def change_password(request: Request, response: Response, body: dict, user=Depends(session)):
+    limit_account_attempts(request, "confirm")
+    with database(write=True) as db:
+        confirm_current_password(db, user, body)
+        accounts.replace_password(db, user["account_id"], accounts.confirmed_password(body))
+    response.delete_cookie(COOKIE)
+    return {"ok": True}
+
+
+@app.post("/api/account/recovery-code")
+def personal_recovery_code(request: Request, body: dict, user=Depends(session)):
+    limit_account_attempts(request, "confirm")
+    with database(write=True) as db:
+        confirm_current_password(db, user, body)
+        return accounts.issue_code(db, user["account_id"], accounts.PERSONAL_RECOVERY_SECONDS)
+
+
+@app.get("/api/accounts")
+def list_accounts(user=Depends(owner)):
+    with database() as db:
+        return accounts.list_accounts(db)
+
+
+@app.post("/api/accounts")
+def create_account(request: Request, body: dict, user=Depends(owner)):
+    limit_account_attempts(request, "confirm")
+    with database(write=True) as db:
+        confirm_current_password(db, user, body)
+        return accounts.create_account(db, body)
+
+
+@app.post("/api/accounts/{account_id}/recovery-code")
+def account_recovery_code(account_id: int, request: Request, body: dict, user=Depends(owner)):
+    limit_account_attempts(request, "confirm")
+    with database(write=True) as db:
+        confirm_current_password(db, user, body)
+        return accounts.issue_code(db, account_id, accounts.RESET_SECONDS)
+
+
+@app.put("/api/accounts/{account_id}/status")
+def change_account_status(account_id: int, request: Request, body: dict, user=Depends(owner)):
+    if account_id == user["account_id"]:
+        raise FormError("You cannot disable your own account.")
+    limit_account_attempts(request, "confirm")
+    with database(write=True) as db:
+        confirm_current_password(db, user, body)
+        accounts.set_active(db, account_id, body.get("active"))
     return {"ok": True}
 
 
@@ -361,14 +427,14 @@ def save_agreement_services(lease_id: int, body: dict, user=Depends(owner)):
 def agreement_action(lease_id: int, action: str, body: dict, user=Depends(owner)):
     with database(write=True) as db:
         if action == "move-in":
-            ledger.move_in(db, lease_id, body, user["role"])
+            ledger.move_in(db, lease_id, body, user["username"])
             if body.get("staff_handover") is True:
                 lease = ledger.lease_by_id(db, lease_id)
                 tasks.create_task(db, {
                     "kind": "handover", "room": lease["room"], "due_on": today().isoformat(),
                 })
         elif action == "move-out":
-            ledger.move_out(db, lease_id, body, user["role"])
+            ledger.move_out(db, lease_id, body, user["username"])
         elif action == "cancel":
             ledger.cancel_booking(db, lease_id)
         elif action == "settle":
@@ -434,10 +500,10 @@ def save_task_reading(task_id: int, body: dict, user=Depends(session)):
         request = meter_request(db, task_id)
         if not any(meter["id"] is not None and meter["id"] == body.get("meter") for meter in request["meters"]):
             raise FormError("This meter does not belong to the task room and date.")
-        ledger.save_daily(db, {**body, "on_date": request["due_on"]}, user["role"])
+        ledger.save_daily(db, {**body, "on_date": request["due_on"]}, user["username"])
         complete = all(meter["value"] is not None for meter in meter_request(db, task_id)["meters"])
         if complete:
-            tasks.change_task(db, task_id, "complete", user["role"])
+            tasks.change_task(db, task_id, "complete", user["username"])
         return {"complete": complete}
 
 
@@ -453,7 +519,7 @@ def update_staff_task(task_id: int, action: str, body: dict, user=Depends(sessio
             request = meter_request(db, task_id, open_only=False)
             if request["state"] == "open" and any(meter["value"] is None for meter in request["meters"]):
                 raise FormError("Save both water and electricity readings for the task date first.")
-        tasks.change_task(db, task_id, action, user["role"])
+        tasks.change_task(db, task_id, action, user["username"])
     return {"ok": True}
 
 
@@ -485,7 +551,7 @@ def edit_meter(meter_id: int, body: dict, user=Depends(owner)):
 @app.post("/api/meters/{meter_id}/replace")
 def replace_meter(meter_id: int, body: dict, user=Depends(owner)):
     with database(write=True) as db:
-        return {"id": ledger.change_meter(db, meter_id, body, user["role"])}
+        return {"id": ledger.change_meter(db, meter_id, body, user["username"])}
 
 
 @app.get("/api/meters/{meter_id}/sticker")
@@ -498,13 +564,13 @@ def meter_sticker(meter_id: int, user=Depends(session)):
 @app.post("/api/readings")
 def save_reading(body: dict, user=Depends(session)):
     with database(write=True) as db:
-        return {"id": ledger.save_daily(db, body, user["role"])}
+        return {"id": ledger.save_daily(db, body, user["username"])}
 
 
 @app.put("/api/readings/{reading_id}")
 def correct_reading(reading_id: int, body: dict, user=Depends(owner)):
     with database(write=True) as db:
-        ledger.update_reading(db, reading_id, body, user["role"])
+        ledger.update_reading(db, reading_id, body, user["username"])
     return {"ok": True}
 
 
@@ -700,7 +766,7 @@ def excel(floor: str = "", status: str = "", moved_after: str = "", full: bool =
 @app.post("/api/excel")
 def import_excel(body: dict, user=Depends(owner)):
     with database(write=True) as db:
-        return workbook.import_register(db, body.get("file"), user["role"], body.get("apply") is True,
+        return workbook.import_register(db, body.get("file"), user["username"], body.get("apply") is True,
                                         contacts_only=body.get("contacts_only") is True)
 
 
@@ -728,7 +794,7 @@ def meter_history_template(user=Depends(owner)):
 @app.post("/api/excel/meter-history")
 def import_meter_history(body: dict, user=Depends(owner)):
     with database(write=True) as db:
-        return workbook.import_meter_history(db, body.get("file"), user["role"], body.get("apply") is True)
+        return workbook.import_meter_history(db, body.get("file"), user["username"], body.get("apply") is True)
 
 
 @app.get("/health")

@@ -31,7 +31,9 @@ small,.muted { color: var(--muted) }
 .sidebar nav hr { border: 0; border-top: 1px solid #416454; width: calc(100% - 16px); margin: 10px 8px }
 .sidebar footer { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 14px 7px 0; border-top: 1px solid #355145 }
 .sidebar footer small { color: #c2d4c7 }
-.sidebar footer button { color: #eff8f1; border: 0; background: none; padding: 10px }
+.sidebar footer button,.sidebar .account-link { color: #eff8f1; border: 0; background: none; padding: 10px }
+.sidebar .account-link { border-radius: 9px; text-decoration: none }
+.sidebar .account-link:hover,.sidebar .account-link[aria-current=page] { background: #294a3d }
 .language-select { width: auto; max-width: 100%; font-size: 13px }
 .sidebar .language-select { display: block; margin-top: 4px; color: #eff8f1; background: #294a3d; border-color: #567665 }
 .login-heading { display: flex; align-items: start; justify-content: space-between; gap: 8px }
@@ -156,6 +158,7 @@ dt { color: var(--muted) } dd { margin: 0; overflow-wrap: anywhere }
 .login-card { width: min(430px,100%); background: white; padding: 30px; border: 1px solid var(--line); border-radius: 17px }
 .login-card .mark { margin-bottom: 20px; width: 49px; height: 49px }
 .login-card .btn { width: 100% }
+.login-card .btn + .btn { margin-top: 8px; white-space: normal }
 :lang(km) h1,:lang(km) h2,:lang(km) h3 { letter-spacing: normal; line-height: 1.6 }
 :lang(km) .sidebar nav a,:lang(km) .btn { white-space: normal }
 :lang(km) .btn { max-width: 100% }
