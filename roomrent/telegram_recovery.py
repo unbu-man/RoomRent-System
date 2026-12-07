@@ -8,6 +8,7 @@ from .store import FormError, database, one
 CODE_SECONDS = 10 * 60
 REQUEST_WAIT = 60
 RECOVER_BUTTON = "Recover RoomRent password"
+COUNT_BUTTON = "Account count"
 CREATE_BUTTONS = {"Create staff account": "staff", "Create owner account": "owner"}
 CONFIRM_BUTTON = "Confirm account"
 CANCEL_BUTTON = "Cancel"
@@ -95,7 +96,22 @@ def keyboard(rows):
 
 
 def account_keyboard(role):
-    return keyboard([list(CREATE_BUTTONS)] if role == accounts.DEVELOPER else [[RECOVER_BUTTON]])
+    return keyboard([list(CREATE_BUTTONS), [COUNT_BUTTON]] if role == accounts.DEVELOPER else [[RECOVER_BUTTON]])
+
+
+def account_count_reply(db):
+    counts = one(db, """
+        SELECT COUNT(*) AS total,
+               COUNT(CASE WHEN role='developer' THEN 1 END) AS developers,
+               COUNT(CASE WHEN role='owner' THEN 1 END) AS owners,
+               COUNT(CASE WHEN role='staff' THEN 1 END) AS staff,
+               COUNT(CASE WHEN active=1 AND password_hash IS NOT NULL THEN 1 END) AS ready,
+               COUNT(CASE WHEN active=1 AND password_hash IS NULL THEN 1 END) AS pending,
+               COUNT(CASE WHEN active=0 THEN 1 END) AS disabled
+        FROM accounts
+    """)
+    return ("RoomRent accounts: {total}\nDeveloper: {developers}\nOwner: {owners}\nStaff: {staff}\n\n"
+            "Active: {ready}\nSetup pending: {pending}\nDisabled: {disabled}").format(**counts)
 
 
 def creation_reply(db, account, text, now):
@@ -158,11 +174,15 @@ def private_reply(db, bot_key, chat_id, text, now):
     if not account:
         reply = ("In RoomRent, sign in and open My account → Link Telegram. "
                  "If you are already locked out, ask the RoomRent Developer for a recovery code."
-                 if text in ("/start", "/recover", RECOVER_BUTTON, *CREATE_BUTTONS) else None)
+                 if text in ("/start", "/recover", RECOVER_BUTTON, "/count", COUNT_BUTTON, *CREATE_BUTTONS) else None)
         return reply, None, None
     if match or text == "/start":
         db.execute("DELETE FROM telegram_account_creation WHERE account_id=?", (account["account_id"],))
         return PAIR_SUCCESS + " Choose an action below.", None, account_keyboard(account["role"])
+    if text in ("/count", COUNT_BUTTON):
+        if account["role"] != accounts.DEVELOPER:
+            return "Only the RoomRent Developer can view account counts.", None, account_keyboard(account["role"])
+        return account_count_reply(db), None, None
     if text in ("/recover", RECOVER_BUTTON):
         db.execute("DELETE FROM telegram_account_creation WHERE account_id=?", (account["account_id"],))
         reply, code_hash = recovery_reply(db, account, now)

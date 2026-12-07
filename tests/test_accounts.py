@@ -276,6 +276,10 @@ class AccountWorkflows(unittest.TestCase):
         receive("/start")
         buttons = telegram.call_args.args[1]["reply_markup"]["keyboard"]
         self.assertEqual([entry["text"] for entry in buttons[0]], list(telegram_recovery.CREATE_BUTTONS))
+        self.assertEqual(buttons[1], [{"text": "Account count"}])
+        receive("Account count")
+        self.assertEqual(telegram.call_args.args[1]["text"],
+                         "RoomRent accounts: 3\nDeveloper: 1\nOwner: 1\nStaff: 1\n\nActive: 3\nSetup pending: 0\nDisabled: 0")
         receive("/recover")
         self.assertIn("RoomRent server terminal", telegram.call_args.args[1]["text"])
         with database() as db:
@@ -286,9 +290,12 @@ class AccountWorkflows(unittest.TestCase):
                              [[{"text": telegram_recovery.RECOVER_BUTTON}]])
             receive("Create owner account", chat_id)
             self.assertIn("Only the RoomRent Developer", telegram.call_args.args[1]["text"])
+            receive("/count", chat_id)
+            self.assertEqual(telegram.call_args.args[1]["text"], "Only the RoomRent Developer can view account counts.")
         telegram.reset_mock()
         receive("rogue.staff No creation", 12346)
         receive("Create owner account", -98765, "group")
+        receive("/count", -98765, "group")
         telegram.assert_not_called()
 
         new_password = secrets.token_urlsafe()
@@ -305,6 +312,8 @@ class AccountWorkflows(unittest.TestCase):
             self.assertEqual((method, payload["chat_id"]), ("sendMessage", 12345))
             self.assertIn(f"{role} account created", payload["text"])
             setup_code = payload["text"].splitlines()[4]
+            receive("/count")
+            self.assertIn("Setup pending: 1", telegram.call_args.args[1]["text"])
             self.reset(client, handle, setup_code, new_password)
             self.sign_in(client, handle, new_password)
             self.assertEqual(client.get("/api/session").json()["role"], role)
@@ -312,3 +321,6 @@ class AccountWorkflows(unittest.TestCase):
         with database() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM accounts").fetchone()[0], 5)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM telegram_staff_groups").fetchone()[0], 0)
+        receive("/count")
+        self.assertEqual(telegram.call_args.args[1]["text"],
+                         "RoomRent accounts: 5\nDeveloper: 1\nOwner: 2\nStaff: 2\n\nActive: 5\nSetup pending: 0\nDisabled: 0")
