@@ -146,9 +146,23 @@ def set_active(db, account_id, active):
     db.execute("UPDATE accounts SET active=? WHERE id=?", (active, account_id))
     if not active:
         db.execute("UPDATE accounts SET recovery_hash=NULL,recovery_expires=NULL WHERE id=?", (account_id,))
-        db.execute("DELETE FROM sessions WHERE account_id=?", (account_id,))
-        db.execute("DELETE FROM telegram_account_pairings WHERE account_id=?", (account_id,))
-        db.execute("DELETE FROM telegram_account_links WHERE account_id=?", (account_id,))
+        revoke_account_access(db, account_id)
+
+
+def revoke_account_access(db, account_id):
+    db.execute("DELETE FROM sessions WHERE account_id=?", (account_id,))
+    db.execute("DELETE FROM telegram_account_pairings WHERE account_id=?", (account_id,))
+    db.execute("DELETE FROM telegram_account_links WHERE account_id=?", (account_id,))
+
+
+def delete_account(db, account_id, confirmation):
+    target = require(one(db, "SELECT username,role FROM accounts WHERE id=?", (account_id,)), "Account not found.")
+    if target["role"] not in ROLES:
+        raise FormError("Only Owner and Staff accounts can be deleted.")
+    if username(confirmation) != target["username"]:
+        raise FormError("Type the username of the account you want to delete.")
+    revoke_account_access(db, account_id)
+    db.execute("DELETE FROM accounts WHERE id=?", (account_id,))
 
 
 def setup_developer(db, handle, password):

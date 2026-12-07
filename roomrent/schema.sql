@@ -149,7 +149,7 @@ CREATE TABLE IF NOT EXISTS settlements (
 CREATE UNIQUE INDEX IF NOT EXISTS refund_bank_reference ON settlements(reference)
     WHERE reference <> '' AND kind = 'refund' AND method = 'bank';
 CREATE TABLE IF NOT EXISTS accounts (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     username TEXT NOT NULL UNIQUE,
     name TEXT NOT NULL,
     role TEXT NOT NULL CHECK (role IN ('owner', 'staff', 'developer')),

@@ -125,7 +125,7 @@ async def write_conflict(request, error):
 
 @app.middleware("http")
 async def privacy_headers(request, call_next):
-    if request.method in ("POST", "PUT", "PATCH"):
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
         declared = request.headers.get("content-length")
         if not declared or not declared.isdigit() or int(declared) > MAX_BODY:
             return JSONResponse({"error": "The request is too large or has an unknown size."}, status_code=413)
@@ -325,6 +325,15 @@ def change_account_status(account_id: int, request: Request, body: dict, user=De
     with database(write=True) as db:
         confirm_current_password(db, user, body)
         accounts.set_active(db, account_id, body.get("active"))
+    return {"ok": True}
+
+
+@app.delete("/api/accounts/{account_id}")
+def delete_account(account_id: int, request: Request, body: dict, user=Depends(developer)):
+    limit_account_attempts(request, "confirm")
+    with database(write=True) as db:
+        confirm_current_password(db, user, body)
+        accounts.delete_account(db, account_id, body.get("username"))
     return {"ok": True}
 
 

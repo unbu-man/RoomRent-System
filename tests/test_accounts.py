@@ -136,6 +136,7 @@ class AccountWorkflows(unittest.TestCase):
 
     def test_developer_migration_preserves_existing_accounts_and_links(self):
         schema = (Path(__file__).resolve().parents[1] / "roomrent" / "schema.sql").read_text()
+        schema = schema.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "INTEGER PRIMARY KEY")
         with database() as db:
             db.executescript(schema.replace("('owner', 'staff', 'developer')", "('owner', 'staff')", 1))
         accounts.bootstrap()
@@ -157,6 +158,74 @@ class AccountWorkflows(unittest.TestCase):
                 accounts.setup_developer(db, "other.developer", self.password)
         self.sign_in(client, "developer", self.password)
         self.assertEqual(client.get("/api/accounts").status_code, 200)
+
+    def test_delete_account_removes_sign_in_access_and_preserves_property_history(self):
+        schema = (Path(__file__).resolve().parents[1] / "roomrent" / "schema.sql").read_text()
+        with database() as db:
+            db.executescript(schema.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "INTEGER PRIMARY KEY"))
+        developer = self.enterContext(TestClient(app))
+        owner = TestClient(app)
+        staff = TestClient(app)
+        self.addCleanup(owner.close)
+        self.addCleanup(staff.close)
+        with database(write=True) as db:
+            accounts.setup_developer(db, "developer", self.password)
+        developer_csrf = self.sign_in(developer, "developer", self.password)
+        owner_csrf = self.sign_in(owner, "owner", self.password)
+        handle = "temporary.staff"
+        details = {"username": handle, "name": "Temporary Staff", "role": "staff", "current_password": self.password}
+        setup = developer.post("/api/accounts", headers=developer_csrf, json=details)
+        self.assertEqual(setup.status_code, 200, setup.text)
+        self.reset(staff, handle, setup.json()["code"], self.password)
+        staff_csrf = self.sign_in(staff, handle, self.password)
+        account_id = staff.get("/api/session").json()["account_id"]
+        path = f"/api/accounts/{account_id}"
+        confirmation = {"username": handle, "current_password": self.password}
+
+        with database(write=True) as db:
+            old_code = accounts.issue_code(db, account_id, accounts.RESET_SECONDS)["code"]
+            db.execute("INSERT INTO telegram_account_links(account_id,bot_key,chat_id) VALUES (?, 'configured', 12345)",
+                       (account_id,))
+            db.execute("""
+                INSERT INTO telegram_account_pairings(account_id,bot_key,token_hash,expires_at)
+                VALUES (?, 'configured', 'test-token', ?)
+            """, (account_id, int(time.time()) + 60))
+            db.execute("""
+                INSERT INTO readings(meter,on_date,value,cumulative,purpose,recorded_by,saved_at)
+                VALUES (1,'2025-01-01','20','20','daily',?,'2025-01-01T00:00:00+00:00')
+            """, (handle,))
+        self.assertEqual(owner.request("DELETE", path, headers=owner_csrf, json=confirmation).status_code, 403)
+        self.assertEqual(staff.request("DELETE", path, headers=staff_csrf, json=confirmation).status_code, 403)
+        self.assertEqual(developer.request("DELETE", path, headers=developer_csrf, json={
+            **confirmation, "username": "wrong.user",
+        }).status_code, 422)
+        self.assertEqual(developer.request("DELETE", path, headers=developer_csrf, json={
+            **confirmation, "current_password": "wrong passphrase",
+        }).status_code, 422)
+        own_id = developer.get("/api/session").json()["account_id"]
+        self.assertEqual(developer.request("DELETE", f"/api/accounts/{own_id}", headers=developer_csrf, json={
+            **confirmation, "username": "developer",
+        }).status_code, 422)
+
+        result = developer.request("DELETE", path, headers=developer_csrf, json=confirmation)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(staff.get("/api/session").status_code, 401)
+        self.sign_in(staff, handle, self.password, 401)
+        self.reset(staff, handle, old_code, self.password, 422)
+        with database() as db:
+            self.assertIsNone(db.execute("PRAGMA foreign_key_check").fetchone())
+            self.assertIsNone(db.execute("SELECT id FROM accounts WHERE id=?", (account_id,)).fetchone())
+            self.assertIsNone(db.execute("SELECT account_id FROM telegram_account_links WHERE account_id=?", (account_id,)).fetchone())
+            self.assertIsNone(db.execute("SELECT account_id FROM telegram_account_pairings WHERE account_id=?", (account_id,)).fetchone())
+            self.assertEqual(db.execute("SELECT recorded_by FROM readings WHERE meter=1").fetchone()[0], handle)
+
+        result = developer.post("/api/accounts", headers=developer_csrf, json={**details, "role": "owner"})
+        self.assertEqual(result.status_code, 200, result.text)
+        new_account = next(row for row in developer.get("/api/accounts").json() if row["username"] == handle)
+        self.assertGreater(new_account["id"], account_id)
+        self.assertEqual(developer.request("DELETE", path, headers=developer_csrf, json=confirmation).status_code, 422)
+        new_path = f"/api/accounts/{new_account['id']}"
+        self.assertEqual(developer.request("DELETE", new_path, headers=developer_csrf, json=confirmation).status_code, 200)
 
     def test_existing_database_migrates_and_owner_can_recover_using_saved_code_or_cli(self):
         legacy_cookie = secrets.token_urlsafe()

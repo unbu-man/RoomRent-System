@@ -54,17 +54,20 @@ def database(write=False):
         db.close()
 
 
-def migrate_account_roles(db):
+def migrate_accounts(db):
     account_schema = "SELECT sql FROM sqlite_schema WHERE name='accounts' AND type='table'"
-    if "'developer'" in db.execute(account_schema).fetchone()["sql"]:
+    required = ("'developer'", "AUTOINCREMENT")
+    definition = db.execute(account_schema).fetchone()["sql"]
+    if all(term in definition for term in required):
         return
     db.execute("PRAGMA foreign_keys = OFF")
     try:
         db.execute("BEGIN IMMEDIATE")
-        if "'developer'" not in db.execute(account_schema).fetchone()["sql"]:
+        definition = db.execute(account_schema).fetchone()["sql"]
+        if not all(term in definition for term in required):
             db.execute("""
                 CREATE TABLE accounts_new (
-                    id INTEGER PRIMARY KEY,
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
                     username TEXT NOT NULL UNIQUE,
                     name TEXT NOT NULL,
                     role TEXT NOT NULL CHECK (role IN ('owner', 'staff', 'developer')),
@@ -96,7 +99,7 @@ def initialize():
         os.chmod(db_path(), 0o600)
         db.execute("PRAGMA journal_mode = WAL")
         db.executescript(Path(__file__).with_name("schema.sql").read_text())
-        migrate_account_roles(db)
+        migrate_accounts(db)
         db.execute("BEGIN IMMEDIATE")
         if "gender" not in {column["name"] for column in db.execute("PRAGMA table_info(tenants)")}:
             db.execute("ALTER TABLE tenants ADD COLUMN gender TEXT NOT NULL DEFAULT ''")

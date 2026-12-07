@@ -1578,7 +1578,8 @@ function accountView(accounts, telegram) {
     account.id === account_id ? tx("Your account") : `<div class="actions">${account.active
       ? action("Issue recovery code", "account-code", {id: account.id, classes: "small"}) : ""}
       ${action(account.active ? "Disable" : "Enable", account.active ? "disable-account" : "enable-account",
-        {id: account.id, classes: "small"})}</div>`,
+        {id: account.id, classes: "small"})}
+      ${action("Delete account", "delete-account", {id: `${account.id}:${account.username}`, classes: "small negative"})}</div>`,
   ]);
   const telegramNote = developer()
     ? (telegram.linked ? "Send /start in your private bot chat to create staff or owner accounts."
@@ -1674,6 +1675,18 @@ function setAccountActive(id, active) {
   });
 }
 
+function deleteAccount(key) {
+  const [id, username] = key.split(":");
+  const body = `<p>${tx("Permanently delete {username}? Their sessions and recovery codes will end. Property records stay in RoomRent.", {username})}</p>` +
+    input("Confirm username", "username", "", 'required maxlength="40" autocomplete="off" autocapitalize="none" spellcheck="false"') +
+    currentPassword();
+  const form = formDialog("Delete account", body, "Delete account", async (_, values) => {
+    await api(`/api/accounts/${id}`, values, "DELETE");
+    await done("Account deleted.");
+  });
+  form.querySelector('[type="submit"]').classList.replace("primary", "negative");
+}
+
 const handlers = {
   "forgot-password": () => showLogin(true, {username: formValues(root.querySelector("#login-form")).username}),
   "back-to-login": () => showLogin(false, {username: formValues(root.querySelector("#login-form")).username}),
@@ -1686,6 +1699,7 @@ const handlers = {
   "unlink-telegram": unlinkTelegram,
   "disable-account": id => setAccountActive(id, false),
   "enable-account": id => setAccountActive(id, true),
+  "delete-account": (_, key) => deleteAccount(key),
   logout: async () => {
     await api("/api/logout", {});
     Object.assign(state, {session: null, excel: null, meterImport: null, tenantImport: null,
