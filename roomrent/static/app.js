@@ -134,6 +134,7 @@ function showLogin(recovery = false, previous = {}) {
   root.innerHTML = `<main class="login"><section class="login-card"><div class="login-heading"><span class="mark">${icon("house")}</span>${languageControl()}</div>
   <h1>${recovery ? tx("Set a new password") : "RoomRent"}</h1>
   <p class="muted">${tx(recovery ? "Use your saved code or ask a RoomRent owner for one." : "Sign in to manage rooms and readings.")}</p>
+  ${recovery ? `<p>${tx("If you linked Telegram, tap Recover RoomRent password in your private bot chat.")}</p>` : ""}
   <form id="login-form">
     ${input("Username", "username", previous.username, usernameFormat)}
     ${recovery
@@ -202,10 +203,11 @@ async function render() {
   const staffHome = page === "overview" && !owner();
   const urls = {rooms: "/api/agreements", tenants: "/api/tenants", billing: "/api/invoices?include_move_in=true",
     settings: "/api/settings", tasks: "/api/tasks", account: "/api/accounts", accounting: `/api/accounting?month=${encodeURIComponent(month)}`};
-  const [overview, content] = await Promise.all([
+  const [overview, content, telegram] = await Promise.all([
     api(page === "overview" && owner() ? "/api/overview?include_actions=true" : "/api/overview"),
     staffHome ? api(`/api/monthly-readings?month=${encodeURIComponent(readingMonth)}`) :
       urls[page] && (owner() || page === "tasks") ? api(urls[page]) : null,
+    page === "account" ? api("/api/account/telegram") : null,
   ]);
   if (state.page !== page || !state.session || (page === "accounting" && month !== (state.accountingMonth || currentDay().slice(0, 7)))) return;
   if (staffHome && readingMonth !== (state.readingMonth || currentDay().slice(0, 7))) return;
@@ -213,7 +215,7 @@ async function render() {
   const views = {
     overview: staffHome ? monthlyReadingsView : overviewView, rooms: roomsView, tenants: tenantsView, meters: metersView,
     billing: billingView, excel: excelView, settings: settingsView, tasks: tasksView, "tenant-import": tenantImportView,
-    accounting: accountingView, account: accountView,
+    accounting: accountingView, account: accounts => accountView(accounts, telegram),
   };
   shell(page, views[page](content));
   if (page === "settings") bindFloorRentDate(content);
@@ -1559,7 +1561,7 @@ function settingsView(settings) {
       link("Download backup", "/api/backup", "small"));
 }
 
-function accountView(accounts) {
+function accountView(accounts, telegram) {
   const {account_id, name, username, role} = state.session;
   const roleName = role => role === "owner" ? "Owner" : "Meter staff";
   const profile = detail([["Name", esc(name)], ["Username", esc(username)], ["Role", tx(roleName(role))]]) +
@@ -1572,7 +1574,11 @@ function accountView(accounts) {
       ${action(account.active ? "Disable" : "Enable", account.active ? "disable-account" : "enable-account",
         {id: account.id, classes: "small"})}</div>`,
   ]);
-  return head("My account") + panel("Sign-in details", profile) + (rows
+  const telegramPanel = telegram.available ? panel("Telegram recovery",
+    `<p>${tx(telegram.linked ? "Telegram is linked. Tap Recover RoomRent password in your private bot chat if you forget your password."
+      : "Link your Telegram so the bot can send you a code if you forget your password.")}</p>`,
+    telegram.linked ? action("Unlink Telegram", "unlink-telegram") : action("Link Telegram", "link-telegram")) : "";
+  return head("My account") + panel("Sign-in details", profile) + telegramPanel + (rows
     ? panel("Owner and staff accounts", table(["Name", "Username", "Role", "Status", "Action"], rows, ""),
       action("Add account", "add-account", {classes: "primary small", icon: "plus"}))
     : "");
@@ -1622,6 +1628,32 @@ function issueRecoveryCode(id) {
     });
 }
 
+function linkTelegram() {
+  formDialog("Link Telegram", currentPassword(), "Continue", async (_, values) => {
+    const {link: telegramLink} = await api("/api/account/telegram/link", values);
+    dialog("Link Telegram",
+      `<p>${tx("Open this link in your own Telegram and tap Start. The link expires in 10 minutes.")}</p>
+       <div class="actions"><a class="btn primary" target="_blank" rel="noopener noreferrer" href="${esc(telegramLink)}">${tx("Open Telegram")}</a>
+       ${action("Check connection", "check-telegram")}</div><p class="form-error" role="status" data-telegram-status></p>`);
+  });
+}
+
+async function checkTelegram() {
+  const status = await api("/api/account/telegram");
+  if (status.linked) await done("Telegram recovery is linked.");
+  else {
+    const line = modal.querySelector("[data-telegram-status]");
+    if (line) line.textContent = tr("Waiting for Telegram. Tap Start in the bot chat, then check again.");
+  }
+}
+
+function unlinkTelegram() {
+  formDialog("Unlink Telegram", currentPassword(), "Unlink Telegram", async (_, values) => {
+    await api("/api/account/telegram/unlink", values);
+    await done("Telegram recovery is unlinked.");
+  });
+}
+
 function setAccountActive(id, active) {
   const caption = active ? "Enable account" : "Disable account";
   const text = active ? "This account can sign in again after it has a password."
@@ -1639,6 +1671,9 @@ const handlers = {
   "change-password": changePassword,
   "personal-code": () => issueRecoveryCode(),
   "account-code": issueRecoveryCode,
+  "link-telegram": linkTelegram,
+  "check-telegram": checkTelegram,
+  "unlink-telegram": unlinkTelegram,
   "disable-account": id => setAccountActive(id, false),
   "enable-account": id => setAccountActive(id, true),
   logout: async () => {

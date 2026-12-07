@@ -3,12 +3,14 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from roomrent import tasks, telegram_recovery
 from roomrent.accounts import digest
 from roomrent.app import app
 from roomrent.store import database
@@ -129,3 +131,59 @@ class AccountWorkflows(unittest.TestCase):
             self.reset(client, "owner", recovery, self.password)
             self.sign_in(client, "owner", self.password)
             self.sign_in(client, "staff", self.password)
+
+    def test_telegram_recovery_is_private_single_use_and_unlink_revokes_codes(self):
+        client = self.enterContext(TestClient(app))
+        csrf = self.sign_in(client, "owner", self.password)
+        self.enterContext(patch.dict(os.environ, {"ROOMRENT_TELEGRAM_TOKEN": "12345678:" + "x" * 30}))
+        telegram = self.enterContext(patch.object(tasks, "telegram_call", return_value={"username": "RoomRentTestBot"}))
+        self.assertEqual(client.get("/api/account/telegram").json(), {"available": True, "linked": False})
+        self.assertEqual(client.post("/api/account/telegram/link", json={
+            "current_password": self.password,
+        }).status_code, 403)
+        link = client.post("/api/account/telegram/link", headers=csrf, json={"current_password": self.password})
+        self.assertEqual(link.status_code, 200, link.text)
+        self.assertTrue(link.json()["link"].startswith("https://t.me/RoomRentTestBot?start=rr_"))
+        command = "/start " + link.json()["link"].split("start=", 1)[1]
+        bot_key = tasks.telegram_bot_key()
+
+        def receive(text, chat_id=12345, kind="private", sender=12345):
+            telegram_recovery.process_update(bot_key, {"message": {
+                "chat": {"id": chat_id, "type": kind}, "from": {"id": sender},
+                "date": int(time.time()), "text": text,
+            }})
+
+        telegram.reset_mock()
+        receive(command, -45678, "supergroup")
+        receive(command, 12345, sender=12346)
+        telegram.assert_not_called()
+        self.assertFalse(client.get("/api/account/telegram").json()["linked"])
+        receive(command)
+        self.assertTrue(client.get("/api/account/telegram").json()["linked"])
+        self.assertEqual(telegram.call_args.args[1]["reply_markup"]["keyboard"][0][0]["text"],
+                         telegram_recovery.RECOVER_BUTTON)
+        telegram.reset_mock()
+        receive("/recover", -45678, "supergroup")
+        receive("/recover", 12346, sender=12346)
+        telegram.assert_not_called()
+        receive(telegram_recovery.RECOVER_BUTTON)
+        method, payload = telegram.call_args.args
+        self.assertEqual((method, payload["chat_id"]), ("sendMessage", 12345))
+        code = payload["text"].splitlines()[3]
+        with database() as db:
+            self.assertEqual(db.execute("SELECT code_hash FROM telegram_account_links").fetchone()[0], digest(code))
+        new_password = secrets.token_urlsafe()
+        self.reset(client, "staff", code, new_password, 422)
+        self.reset(client, "owner", code, new_password)
+        self.assertEqual(client.get("/api/session").status_code, 401)
+        self.reset(client, "owner", code, new_password, 422)
+        csrf = self.sign_in(client, "owner", new_password)
+
+        with database(write=True) as db:
+            db.execute("UPDATE telegram_account_links SET last_requested=0")
+        receive("/recover")
+        code = telegram.call_args.args[1]["text"].splitlines()[3]
+        response = client.post("/api/account/telegram/unlink", headers=csrf, json={"current_password": new_password})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertFalse(client.get("/api/account/telegram").json()["linked"])
+        self.reset(client, "owner", code, self.password, 422)

@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import json
 import logging
 import os
@@ -8,7 +9,7 @@ from datetime import datetime, time as hour
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from .store import CAMBODIA, FormError, add, calendar_date, choice, clean, database, many, one, require, today, utc_now
+from .store import CAMBODIA, FormError, add, calendar_date, choice, clean, database, db_path, many, one, require, today, utc_now
 
 LOGGER = logging.getLogger("uvicorn.error")
 
@@ -31,6 +32,11 @@ class TelegramError(Exception):
 def bot_token():
     token = os.environ.get("ROOMRENT_TELEGRAM_TOKEN", "").strip()
     return token if re.fullmatch(r"\d{4,20}:[A-Za-z0-9_-]{20,100}", token) else ""
+
+
+def telegram_bot_key():
+    token = bot_token()
+    return hashlib.sha256(token.encode()).hexdigest() if token else None
 
 
 def telegram_target():
@@ -260,6 +266,17 @@ def main():
             print(f"Testing Telegram chat {chat_id}.")
             telegram_call("sendMessage", {"chat_id": chat_id, "text": "RoomRent test message. Staff task alerts are connected."})
             print(f"Test message sent to Telegram chat {chat_id}.")
+            return
+        cached = {}
+        if db_path().is_file():
+            with database() as db:
+                if one(db, "SELECT 1 FROM sqlite_master WHERE name='telegram_staff_groups' AND type='table'"):
+                    cached = {group["chat_id"]: group["title"] for group in
+                              many(db, "SELECT chat_id,title FROM telegram_staff_groups WHERE bot_key=?",
+                                   (telegram_bot_key(),))}
+        if cached:
+            for identifier, title in cached.items():
+                print(f"{identifier}  {title}")
             return
         updates = telegram_call("getUpdates", {"allowed_updates": ["message", "my_chat_member"]})
     except TelegramError as error:

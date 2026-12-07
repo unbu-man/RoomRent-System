@@ -12,6 +12,7 @@ ROLES = ("owner", "staff")
 RESET_SECONDS = 30 * 60
 SETUP_SECONDS = 24 * 60 * 60
 PERSONAL_RECOVERY_SECONDS = 365 * SETUP_SECONDS
+CODE_PATTERN = r"[A-Za-z0-9_-]{32}"
 
 
 def username(value):
@@ -107,16 +108,27 @@ def replace_password(db, account_id, password):
         UPDATE accounts SET password_salt=?,password_hash=?,recovery_hash=NULL,recovery_expires=NULL WHERE id=?
     """, (*credentials(password), account_id))
     db.execute("DELETE FROM sessions WHERE account_id=?", (account_id,))
+    db.execute("DELETE FROM telegram_account_pairings WHERE account_id=?", (account_id,))
+    db.execute("UPDATE telegram_account_links SET code_hash=NULL,expires_at=NULL WHERE account_id=?", (account_id,))
 
 
-def recover(db, data):
+def recover(db, data, bot_key=None):
     handle = username(data.get("username"))
-    code = data.get("code")
+    value = data.get("code")
+    code = value.strip() if isinstance(value, str) else ""
+    if not re.fullmatch(CODE_PATTERN, code):
+        raise FormError("Check the username and use a valid, unused recovery code.")
+    now = int(time.time())
     account = one(db, """
-        SELECT id,recovery_hash FROM accounts WHERE username=? AND active=1 AND recovery_expires>?
-    """, (handle, int(time.time())))
-    if (not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32}", code.strip())
-            or not account or not hmac.compare_digest(digest(code.strip()), account["recovery_hash"])):
+        SELECT a.id,CASE WHEN a.recovery_expires>? THEN a.recovery_hash END AS manual_hash,
+            l.code_hash AS telegram_hash
+        FROM accounts a LEFT JOIN telegram_account_links l
+            ON l.account_id=a.id AND l.bot_key=? AND l.expires_at>?
+        WHERE a.username=? AND a.active=1
+    """, (now, bot_key, now, handle))
+    code_hash = digest(code)
+    if not account or not any(hmac.compare_digest(code_hash, account[key]) for key in
+                              ("manual_hash", "telegram_hash") if account[key]):
         raise FormError("Check the username and use a valid, unused recovery code.")
     replace_password(db, account["id"], confirmed_password(data))
 
@@ -129,6 +141,8 @@ def set_active(db, account_id, active):
     if not active:
         db.execute("UPDATE accounts SET recovery_hash=NULL,recovery_expires=NULL WHERE id=?", (account_id,))
         db.execute("DELETE FROM sessions WHERE account_id=?", (account_id,))
+        db.execute("DELETE FROM telegram_account_pairings WHERE account_id=?", (account_id,))
+        db.execute("DELETE FROM telegram_account_links WHERE account_id=?", (account_id,))
 
 
 def main():

@@ -159,6 +159,27 @@ CREATE TABLE IF NOT EXISTS accounts (
     recovery_hash TEXT,
     recovery_expires INTEGER
 );
+CREATE TABLE IF NOT EXISTS telegram_account_pairings (
+    account_id INTEGER PRIMARY KEY REFERENCES accounts,
+    bot_key TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS telegram_account_links (
+    account_id INTEGER PRIMARY KEY REFERENCES accounts,
+    bot_key TEXT NOT NULL,
+    chat_id INTEGER NOT NULL,
+    code_hash TEXT,
+    expires_at INTEGER,
+    last_requested INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(bot_key, chat_id)
+);
+CREATE TABLE IF NOT EXISTS telegram_staff_groups (
+    bot_key TEXT NOT NULL,
+    chat_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    PRIMARY KEY(bot_key, chat_id)
+);
 CREATE TABLE IF NOT EXISTS sessions (
     token TEXT PRIMARY KEY,
     role TEXT NOT NULL,

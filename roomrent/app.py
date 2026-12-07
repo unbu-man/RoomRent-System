@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
 from . import business as ledger
-from . import accounting, accounts, backup, media, tasks, workbook
+from . import accounting, accounts, backup, media, tasks, telegram_recovery, workbook
 from .store import UTILITIES, FormError, calendar_date, choice, clean, database, initialize, many, one, photo_mime_type, require, today
 
 LOGGER = logging.getLogger(__name__)
@@ -54,6 +54,26 @@ async def telegram_loop():
         await asyncio.sleep(15)
 
 
+async def telegram_recovery_loop(bot_key):
+    offset = None
+    last_update = time.monotonic()
+    while True:
+        if time.monotonic() - last_update > 24 * 60 * 60:
+            offset = None
+        delay = 2
+        try:
+            offset, received = await asyncio.to_thread(telegram_recovery.poll, bot_key, offset)
+            if received:
+                last_update = time.monotonic()
+        except tasks.TelegramError as error:
+            LOGGER.warning("Telegram recovery could not read bot updates.")
+            delay = max(10, error.retry_after or 60)
+        except sqlite3.Error:
+            LOGGER.exception("Telegram account recovery could not run.")
+            delay = 30
+        await asyncio.sleep(delay)
+
+
 @asynccontextmanager
 async def lifespan(app):
     initialize()
@@ -63,6 +83,8 @@ async def lifespan(app):
     workers = [asyncio.create_task(billing_loop())]
     if tasks.telegram_target():
         workers.append(asyncio.create_task(telegram_loop()))
+    if bot_key := tasks.telegram_bot_key():
+        workers.append(asyncio.create_task(telegram_recovery_loop(bot_key)))
     try:
         yield
     finally:
@@ -208,7 +230,7 @@ def logout(response: Response, user=Depends(session)):
 def recover_password(request: Request, body: dict):
     limit_account_attempts(request, "recover")
     with database(write=True) as db:
-        accounts.recover(db, body)
+        accounts.recover(db, body, tasks.telegram_bot_key())
     return {"ok": True}
 
 
@@ -228,6 +250,33 @@ def personal_recovery_code(request: Request, body: dict, user=Depends(session)):
     with database(write=True) as db:
         confirm_current_password(db, user, body)
         return accounts.issue_code(db, user["account_id"], accounts.PERSONAL_RECOVERY_SECONDS)
+
+
+@app.get("/api/account/telegram")
+def telegram_account(user=Depends(session)):
+    key = tasks.telegram_bot_key()
+    with database() as db:
+        link = one(db, "SELECT 1 FROM telegram_account_links WHERE account_id=? AND bot_key=?",
+                   (user["account_id"], key))
+    return {"available": key is not None, "linked": link is not None}
+
+
+@app.post("/api/account/telegram/link")
+def link_telegram_account(request: Request, body: dict, user=Depends(session)):
+    limit_account_attempts(request, "confirm")
+    name = telegram_recovery.bot_username()
+    with database(write=True) as db:
+        confirm_current_password(db, user, body)
+        return telegram_recovery.start_pairing(db, user["account_id"], name)
+
+
+@app.post("/api/account/telegram/unlink")
+def unlink_telegram_account(request: Request, body: dict, user=Depends(session)):
+    limit_account_attempts(request, "confirm")
+    with database(write=True) as db:
+        confirm_current_password(db, user, body)
+        telegram_recovery.unlink(db, user["account_id"])
+    return {"ok": True}
 
 
 @app.get("/api/accounts")

@@ -18,6 +18,10 @@ def snapshot(db, destination_dir=None):
             target.execute("PRAGMA journal_mode = DELETE").fetchone()
             target.execute("PRAGMA secure_delete = ON")
             target.execute("DELETE FROM sessions")
+            tables = {name for name, in target.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+            if "telegram_account_pairings" in tables:
+                target.execute("DELETE FROM telegram_account_pairings")
+                target.execute("UPDATE telegram_account_links SET code_hash=NULL,expires_at=NULL,last_requested=0")
             target.commit()
             target.execute("VACUUM")
         return path
