@@ -274,7 +274,8 @@ function monthlyReadingsView(board) {
         id: `${row.lease}:${row.on_date}:${meter.kind}`, classes: "primary small",
       });
     }).join("")}</div></article>`).join("");
-  return head("Monthly readings", "Record water and electricity on each room’s billing cutoff date.") +
+  return head("Monthly readings", "Record water and electricity on each room’s billing cutoff date.",
+    action("Quick reading", "reading", {classes: "primary", icon: "meter"})) +
     `<div class="filters">${input("Reading month", "reading_month", board.month,
       'id="reading-month" type="month" min="2000-01" max="2100-12" placeholder="YYYY-MM" required')}</div>` +
     panel("Due readings", cards(due) || empty("No monthly readings are due.")) +
@@ -774,27 +775,55 @@ function scanBox(title, key, note = "") {
   <small aria-live="polite" data-scan-note>${tx(note)}</small>
   <img class="photo-preview" hidden alt="${tx("Selected photo")}" data-scan-image></div>`;
 }
-function capture(form, key, apply) {
+function meterPhotoBox() {
+  const picker = (title, captureMode = "") => `<label class="btn photo-picker">${tx(title)}
+    <input type="file" accept="image/jpeg,image/png,image/webp" ${captureMode} data-picture></label>`;
+  return `<div class="scan-zone" data-scan-box="display">
+    <div class="actions photo-actions">${picker("Take photo", 'capture="environment"')}${picker("Upload photo")}
+      <button type="button" class="btn small" data-remove-picture hidden>${tx("Remove photo")}</button></div>
+    <small aria-live="polite" data-scan-note>${tx("Photo optional. Include the decimal digits.")}</small>
+    <img class="photo-preview" hidden alt="${tx("Selected photo")}" data-scan-image></div>`;
+}
+function capture(form, key, apply, clearSuggestion) {
   const box = form.querySelector(`[data-scan-box="${key}"]`);
-  const source = box.querySelector("[data-picture]");
+  const sources = Array.from(box.querySelectorAll("[data-picture]"));
   const note = box.querySelector("[data-scan-note]");
   const preview = box.querySelector("[data-scan-image]");
+  const remove = box.querySelector("[data-remove-picture]");
+  const initialNote = note.textContent;
   let data = null;
   let selection = 0;
   let pending = false;
-  source.addEventListener("change", async () => {
-    const next = ++selection;
+  const reset = () => {
+    selection++;
     data = null;
+    pending = false;
+    preview.removeAttribute("src");
     preview.hidden = true;
-    if (!source.files[0]) { pending = false; return; }
+    note.textContent = initialNote;
+    if (remove) remove.hidden = true;
+    clearSuggestion?.();
+  };
+  remove?.addEventListener("click", () => {
+    for (const source of sources) source.value = "";
+    reset();
+  });
+  for (const source of sources) source.addEventListener("change", async () => {
+    const file = source.files[0];
+    reset();
+    if (!file) return;
+    for (const other of sources) if (other !== source) other.value = "";
+    const next = selection;
     pending = true;
+    if (remove) remove.hidden = false;
     note.textContent = tr("Reading photo…");
     try {
-      const photo = await pictureUrl(source.files[0]);
+      const photo = await pictureUrl(file);
       if (next !== selection) return;
       data = photo;
       preview.src = photo;
       preview.hidden = false;
+      if (remove) note.textContent = tr("Photo ready. You can save a confirmed reading now.");
       const result = apply ? await apply(photo, () => next === selection) : "Photo ready to save.";
       if (next === selection) note.textContent = localizeIssue(result);
     } catch (error) {
@@ -803,15 +832,16 @@ function capture(form, key, apply) {
       if (next === selection) pending = false;
     }
   });
-  return () => {
-    if (pending) throw Error("Wait for the photo scan to finish.");
+  return (waitForScan = true) => {
+    if (pending && waitForScan) throw Error("Wait for the photo scan to finish.");
+    if (pending && !data) throw Error("Wait for the photo to be ready or remove it to save the reading.");
     return data;
   };
 }
-function fillSuggestions(form, field, result, suffix = "") {
+function fillSuggestions(form, field, result, suffix = "", prefill = true) {
   const values = result.suggestions || [];
   const input = byName(form, field);
-  if (values.length && !input.value) input.value = values[0];
+  if (prefill && values.length && !input.value) input.value = values[0];
   if (result.message) return result.message;
   if (!values.length) return "The number could not be read. Enter it from the display.";
   return tr("Detected {values}. Confirm the correct value before saving.", {values: values.slice(0, 5).join(", ") + suffix});
@@ -892,15 +922,14 @@ function openReading(id, day = currentDay(), context = null) {
       select("Meter", "kind", utilityKeys.map(kind => [kind, label(kind)]), readingMeter?.kind || "electricity", context ? "disabled" : "")) +
     '<p class="muted" data-last-reading></p>' +
     row(input("Confirmed reading", "value", "", decimalFormat), input("Reading date", "on_date", day, context ? 'type="date" readonly' : dateFormat)) +
-    fields("Scan QR or meter photo",
-    scanBox("Scan meter QR sticker", "qr", "The sticker selects the room and meter.") +
-    scanBox("Photograph meter display", "display", "Fill the frame with the reading, including decimal digits.")),
+    meterPhotoBox() +
+    fields("Scan meter QR sticker", scanBox("Scan meter QR sticker", "qr", "The sticker selects the room and meter.")),
     "Save reading", async (_, values, next) => {
       qrImage();
       const meter = selected();
       if (!meter) throw Error("Choose a room and meter.");
       const saved = await api(context?.task ? `/api/tasks/${context.task}/readings` : "/api/readings", {
-        meter: meter.id, value: values.value, on_date: context ? day : values.on_date, photo: meterImage(),
+        meter: meter.id, value: values.value, on_date: context ? day : values.on_date, photo: meterImage(false),
       });
       await done(saved.complete ? "Both readings saved and task completed." : "Meter reading saved.");
       if (context?.monthly) return;
@@ -943,11 +972,15 @@ function openReading(id, day = currentDay(), context = null) {
     summarize();
     return tr("Room {room} · {meter} selected.", {room: hit.room, meter: label(hit.kind)});
   });
+  const readingInput = byName(form, "value");
+  let readingEdited = false;
+  readingInput.addEventListener("input", () => { readingEdited = true; });
   const meterImage = capture(form, "display", async (photo, current) => {
-    qrImage();
     const result = await api("/api/scan/meter", {photo});
     if (!current()) return "";
-    return fillSuggestions(form, "value", result, selected() ? ` ${unit(selected().kind)}` : "");
+    return fillSuggestions(form, "value", result, selected() ? ` ${unit(selected().kind)}` : "", !readingEdited);
+  }, () => {
+    if (!readingEdited) readingInput.value = "";
   });
 }
 
