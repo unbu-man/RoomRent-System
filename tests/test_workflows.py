@@ -68,6 +68,7 @@ class RentWorkflow(unittest.TestCase):
             "ROOMRENT_STAFF_PASSWORD": self.passwords["staff"],
             "ROOMRENT_SECURE_COOKIE": "0",
             "ROOMRENT_TELEGRAM_TOKEN": "",
+            "ROOMRENT_TELEGRAM_TASK_ALERTS": "1",
             "ROOMRENT_TELEGRAM_STAFF_USERNAME": "",
         })
         self.env.start()

@@ -8,6 +8,10 @@ from .store import FormError, database, one
 CODE_SECONDS = 10 * 60
 REQUEST_WAIT = 60
 RECOVER_BUTTON = "Recover RoomRent password"
+CREATE_BUTTONS = {"Create staff account": "staff", "Create owner account": "owner"}
+CONFIRM_BUTTON = "Confirm account"
+CANCEL_BUTTON = "Cancel"
+PAIR_SUCCESS = "Telegram is linked to your RoomRent account."
 
 
 def bot_username():
@@ -56,30 +60,114 @@ def pair(db, bot_key, chat_id, token, now):
         ON CONFLICT(account_id) DO UPDATE SET bot_key=excluded.bot_key,chat_id=excluded.chat_id,
             code_hash=NULL,expires_at=NULL,last_requested=0
     """, (account_id, bot_key, chat_id))
+    db.execute("DELETE FROM telegram_account_creation WHERE account_id=?", (account_id,))
     db.execute("DELETE FROM telegram_account_pairings WHERE account_id=?", (account_id,))
-    return "Telegram recovery is linked. Send /recover here if you forget your RoomRent password."
+    return PAIR_SUCCESS
 
 
-def recovery_reply(db, bot_key, chat_id, now):
-    account = one(db, """
-        SELECT l.account_id,l.expires_at,l.last_requested,a.username
+def linked_account(db, bot_key, chat_id):
+    return one(db, """
+        SELECT l.account_id,l.expires_at,l.last_requested,a.username,a.role
         FROM telegram_account_links l JOIN accounts a ON a.id=l.account_id
         WHERE l.bot_key=? AND l.chat_id=? AND a.active=1 AND a.password_hash IS NOT NULL
     """, (bot_key, chat_id))
-    if not account:
-        return None, None
-    if account["last_requested"] + REQUEST_WAIT > now:
-        return None, None
-    db.execute("UPDATE telegram_account_links SET last_requested=? WHERE account_id=?",
-               (now, account["account_id"]))
+
+
+def recovery_reply(db, account, now):
     if account["expires_at"] and account["expires_at"] > now:
         return "Your previous RoomRent code is still valid. Use it on the Forgot password screen.", None
+    if account["last_requested"] + REQUEST_WAIT > now:
+        return "Wait one minute before requesting another recovery code.", None
+    db.execute("UPDATE telegram_account_links SET last_requested=? WHERE account_id=?",
+               (now, account["account_id"]))
     code = secrets.token_urlsafe(24)
     code_hash = accounts.digest(code)
     db.execute("UPDATE telegram_account_links SET code_hash=?,expires_at=? WHERE account_id=?",
                (code_hash, now + CODE_SECONDS, account["account_id"]))
     return (f"RoomRent username: {account['username']}\n\nPassword recovery code:\n{code}\n\n"
             "Use it once on the RoomRent Forgot password screen within 10 minutes.", code_hash)
+
+
+def keyboard(rows):
+    return {"keyboard": [[{"text": button} for button in row] for row in rows], "resize_keyboard": True}
+
+
+def account_keyboard(role):
+    rows = [[RECOVER_BUTTON]]
+    if role == "owner":
+        rows.append(list(CREATE_BUTTONS))
+    return keyboard(rows)
+
+
+def creation_reply(db, account, text, now):
+    if account["role"] != "owner":
+        return ("Only RoomRent owners can create accounts." if text in CREATE_BUTTONS else None), None
+    account_id = account["account_id"]
+    if text in CREATE_BUTTONS:
+        role = CREATE_BUTTONS[text]
+        db.execute("""
+            INSERT INTO telegram_account_creation(account_id,role,expires_at) VALUES (?,?,?)
+            ON CONFLICT(account_id) DO UPDATE SET role=excluded.role,expires_at=excluded.expires_at,
+                username=NULL,name=NULL
+        """, (account_id, role, now + CODE_SECONDS))
+        return (f"New {role} account. Send the username and full name in one message.\n\nExample: sokha Sokha Chan",
+                keyboard([[CANCEL_BUTTON]]))
+    if text in ("/cancel", CANCEL_BUTTON):
+        db.execute("DELETE FROM telegram_account_creation WHERE account_id=?", (account_id,))
+        return "Account creation cancelled.", account_keyboard(account["role"])
+    if text.startswith("/"):
+        return None, None
+    draft = one(db, """
+        SELECT role,expires_at,username,name FROM telegram_account_creation WHERE account_id=?
+    """, (account_id,))
+    if not draft:
+        return None, None
+    if draft["expires_at"] <= now:
+        db.execute("DELETE FROM telegram_account_creation WHERE account_id=?", (account_id,))
+        return "The setup prompt expired. Tap a create account button to start again.", account_keyboard(account["role"])
+    if text != CONFIRM_BUTTON:
+        parts = text.split(maxsplit=1)
+        if len(parts) != 2:
+            return "Send both the username and full name. Example: sokha Sokha Chan", None
+        handle, name = parts
+        if not accounts.username(handle) or len(name) > 80:
+            return "Use a username of 3 to 40 letters, numbers, periods, hyphens or underscores and a name up to 80 characters.", None
+        db.execute("UPDATE telegram_account_creation SET username=?,name=? WHERE account_id=?", (handle, name, account_id))
+        return (f"Create {draft['role']} account for {name} with username {accounts.username(handle)}?",
+                keyboard([[CONFIRM_BUTTON, CANCEL_BUTTON]]))
+    if not draft["username"]:
+        return "Send the username and full name first. Example: sokha Sokha Chan", None
+    try:
+        result = accounts.create_account(db, draft)
+    except FormError as error:
+        return f"{error} Send the username and name again, or tap Cancel.", keyboard([[CANCEL_BUTTON]])
+    db.execute("DELETE FROM telegram_account_creation WHERE account_id=?", (account_id,))
+    return (f"RoomRent {draft['role']} account created.\n\nUsername: {result['username']}\nSetup code:\n"
+            f"{result['code']}\n\nShare these privately with the new user. They use the code on RoomRent’s "
+            "Forgot password or have a setup code? screen within 24 hours.", account_keyboard(account["role"]))
+
+
+def private_reply(db, bot_key, chat_id, text, now):
+    match = re.fullmatch(r"/start rr_(" + accounts.CODE_PATTERN + r")", text)
+    if match:
+        reply = pair(db, bot_key, chat_id, match[1], now)
+        if reply != PAIR_SUCCESS:
+            return reply, None, None
+    account = linked_account(db, bot_key, chat_id)
+    if not account:
+        reply = ("In RoomRent, sign in and open My account → Link Telegram. "
+                 "If you are already locked out, ask a RoomRent owner for a recovery code."
+                 if text in ("/start", "/recover", RECOVER_BUTTON, *CREATE_BUTTONS) else None)
+        return reply, None, None
+    if match or text == "/start":
+        db.execute("DELETE FROM telegram_account_creation WHERE account_id=?", (account["account_id"],))
+        return PAIR_SUCCESS + " Choose an action below.", None, account_keyboard(account["role"])
+    if text in ("/recover", RECOVER_BUTTON):
+        db.execute("DELETE FROM telegram_account_creation WHERE account_id=?", (account["account_id"],))
+        reply, code_hash = recovery_reply(db, account, now)
+        return reply, code_hash, account_keyboard(account["role"])
+    reply, reply_keyboard = creation_reply(db, account, text, now)
+    return reply, None, reply_keyboard
 
 
 def process_update(bot_key, update):
@@ -89,32 +177,27 @@ def process_update(bot_key, update):
     if type(chat_id) is not int or not 0 < abs(chat_id) < 2**52:
         return
     if chat.get("type") in ("group", "supergroup") and chat_id < 0:
-        with database(write=True) as db:
-            db.execute("""
-                INSERT INTO telegram_staff_groups(bot_key,chat_id,title) VALUES (?,?,?)
-                ON CONFLICT(bot_key,chat_id) DO UPDATE SET title=excluded.title
-            """, (bot_key, chat_id, chat.get("title", "")))
+        if tasks.telegram_task_alerts_enabled():
+            with database(write=True) as db:
+                db.execute("""
+                    INSERT INTO telegram_staff_groups(bot_key,chat_id,title) VALUES (?,?,?)
+                    ON CONFLICT(bot_key,chat_id) DO UPDATE SET title=excluded.title
+                """, (bot_key, chat_id, chat.get("title", "")))
         return
     if chat.get("type") != "private" or chat_id <= 0 or entry.get("from", {}).get("id") != chat_id:
         return
     text = entry.get("text", "")
     date = entry.get("date")
     now = int(time.time())
-    if not isinstance(text, str) or type(date) is not int or not 0 <= now - date < CODE_SECONDS:
-        return
-    match = re.fullmatch(r"/start rr_(" + accounts.CODE_PATTERN + r")", text)
-    if not match and text not in ("/recover", RECOVER_BUTTON):
+    if not isinstance(text, str) or not (text := text.strip()) or type(date) is not int or not 0 <= now - date < CODE_SECONDS:
         return
     with database(write=True) as db:
-        if match:
-            reply, code_hash = pair(db, bot_key, chat_id, match[1], now), None
-        else:
-            reply, code_hash = recovery_reply(db, bot_key, chat_id, now)
+        reply, code_hash, keyboard = private_reply(db, bot_key, chat_id, text, now)
     if not reply:
         return
     payload = {"chat_id": chat_id, "text": reply}
-    if match and reply.startswith("Telegram recovery is linked."):
-        payload["reply_markup"] = {"keyboard": [[{"text": RECOVER_BUTTON}]], "resize_keyboard": True}
+    if keyboard:
+        payload["reply_markup"] = keyboard
     try:
         tasks.telegram_call("sendMessage", payload)
     except tasks.TelegramError:
@@ -134,7 +217,8 @@ def poll(bot_key, offset):
         """, (bot_key, bot_key, int(time.time())))
     if not enabled:
         return None, False
-    options = {"allowed_updates": ["message", "my_chat_member"], "timeout": 4}
+    options = {"allowed_updates": ["message", "my_chat_member"] if tasks.telegram_task_alerts_enabled() else ["message"],
+               "timeout": 5}
     if offset is not None:
         options["offset"] = offset
     updates = tasks.telegram_call("getUpdates", options)

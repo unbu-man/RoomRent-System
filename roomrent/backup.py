@@ -22,6 +22,8 @@ def snapshot(db, destination_dir=None):
             if "telegram_account_pairings" in tables:
                 target.execute("DELETE FROM telegram_account_pairings")
                 target.execute("UPDATE telegram_account_links SET code_hash=NULL,expires_at=NULL,last_requested=0")
+            if "telegram_account_creation" in tables:
+                target.execute("DELETE FROM telegram_account_creation")
             target.commit()
             target.execute("VACUUM")
         return path

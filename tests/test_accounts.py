@@ -164,12 +164,16 @@ class AccountWorkflows(unittest.TestCase):
                          telegram_recovery.RECOVER_BUTTON)
         telegram.reset_mock()
         receive("/recover", -45678, "supergroup")
-        receive("/recover", 12346, sender=12346)
         telegram.assert_not_called()
+        receive("/recover", 12346, sender=12346)
+        self.assertIn("Link Telegram", telegram.call_args.args[1]["text"])
+        telegram.reset_mock()
         receive(telegram_recovery.RECOVER_BUTTON)
         method, payload = telegram.call_args.args
         self.assertEqual((method, payload["chat_id"]), ("sendMessage", 12345))
         code = payload["text"].splitlines()[3]
+        receive("/recover")
+        self.assertIn("previous RoomRent code", telegram.call_args.args[1]["text"])
         with database() as db:
             self.assertEqual(db.execute("SELECT code_hash FROM telegram_account_links").fetchone()[0], digest(code))
         new_password = secrets.token_urlsafe()
@@ -187,3 +191,62 @@ class AccountWorkflows(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertFalse(client.get("/api/account/telegram").json()["linked"])
         self.reset(client, "owner", code, self.password, 422)
+
+    def test_linked_owner_can_create_staff_and_owner_accounts_in_the_bot(self):
+        client = self.enterContext(TestClient(app))
+        self.enterContext(patch.dict(os.environ, {
+            "ROOMRENT_TELEGRAM_TOKEN": "12345678:" + "x" * 30,
+            "ROOMRENT_TELEGRAM_CHAT_ID": "-900001",
+            "ROOMRENT_TELEGRAM_TASK_ALERTS": "0",
+        }))
+        self.assertIsNotNone(tasks.bot_token())
+        self.assertEqual(tasks.telegram_target(), "")
+        telegram = self.enterContext(patch.object(tasks, "telegram_call"))
+        bot_key = tasks.telegram_bot_key()
+        with database(write=True) as db:
+            for name, chat_id in (("owner", 12345), ("staff", 12346)):
+                db.execute("""
+                    INSERT INTO telegram_account_links (account_id,bot_key,chat_id)
+                    SELECT id,?,? FROM accounts WHERE username=?
+                """, (bot_key, chat_id, name))
+
+        def receive(text, chat_id=12345, kind="private"):
+            telegram_recovery.process_update(bot_key, {"message": {
+                "chat": {"id": chat_id, "type": kind}, "from": {"id": abs(chat_id)},
+                "date": int(time.time()), "text": text,
+            }})
+
+        receive("/start")
+        buttons = telegram.call_args.args[1]["reply_markup"]["keyboard"]
+        self.assertEqual([entry["text"] for entry in buttons[1]], list(telegram_recovery.CREATE_BUTTONS))
+        receive("/start", 12346)
+        self.assertEqual(telegram.call_args.args[1]["reply_markup"]["keyboard"],
+                         [[{"text": telegram_recovery.RECOVER_BUTTON}]])
+        receive("Create owner account", 12346)
+        self.assertIn("Only RoomRent owners", telegram.call_args.args[1]["text"])
+        telegram.reset_mock()
+        receive("rogue.staff No creation", 12346)
+        receive("Create owner account", -98765, "group")
+        telegram.assert_not_called()
+
+        new_password = secrets.token_urlsafe()
+        for role in ("staff", "owner"):
+            handle = f"test.{role}"
+            receive(f"Create {role} account")
+            receive(handle)
+            self.assertIn("Send both", telegram.call_args.args[1]["text"])
+            receive(f"{handle} A Test User")
+            self.assertIn(f"Create {role} account", telegram.call_args.args[1]["text"])
+            self.sign_in(client, handle, new_password, 401)
+            receive(telegram_recovery.CONFIRM_BUTTON)
+            method, payload = telegram.call_args.args
+            self.assertEqual((method, payload["chat_id"]), ("sendMessage", 12345))
+            self.assertIn(f"{role} account created", payload["text"])
+            setup_code = payload["text"].splitlines()[4]
+            self.reset(client, handle, setup_code, new_password)
+            self.sign_in(client, handle, new_password)
+            self.assertEqual(client.get("/api/session").json()["role"], role)
+
+        with database() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM accounts").fetchone()[0], 4)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM telegram_staff_groups").fetchone()[0], 0)

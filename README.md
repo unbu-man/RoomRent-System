@@ -35,6 +35,7 @@ The default database is `data/roomrent.sqlite3`. For staff access from phones, r
 - As an owner, open **Settings → Manage accounts → Add account**, choose **Owner** or **Meter staff**, and confirm with your own password. Share the username and one-time setup code privately. The new user chooses **Forgot password or have a setup code?** on the sign-in screen and sets a password within 24 hours.
 - Under **My account**, each user can change their password and save a personal recovery code for use within one year. Owners can issue a 30-minute recovery code for another account or disable an account. A password change, reset, or account disable signs the affected user out on all devices.
 - To set up Telegram recovery, sign in, open **My account → Link Telegram**, and confirm your password. Select **Open Telegram**, tap **Start** in your private chat with the RoomRent bot, then return to RoomRent and select **Check connection**. Each Telegram chat can be linked to one RoomRent account.
+- A linked owner can send `/start` in the private bot chat to open its menu, then tap **Create staff account** or **Create owner account**. Send the username and full name in one message, for example `sokha Sokha Chan`, then tap **Confirm account**. Share the returned username and one-time setup code privately so the new user can set their own password on the RoomRent sign-in screen.
 - If you forget your password after linking, tap **Recover RoomRent password** in that private bot chat or send `/recover`. Use the username and one-time code from the bot on RoomRent’s **Forgot password or have a setup code?** screen within 10 minutes. RoomRent must be running. If you change the bot token, link again. Run only one copy of RoomRent using that bot for recovery so it can receive Telegram updates.
 - If no owner can sign in, the person with access to the RoomRent server can generate a 30-minute recovery code. Replace `owner` with the username to recover if needed. Use the code on the sign-in screen to choose a new password.
 
@@ -107,7 +108,9 @@ The restore command creates a new database and verifies its source before copyin
 - Open a room’s rental agreement, then **Services & fees**. Set each of Wi-Fi and trash to **Use property price**, **Custom monthly amount**, or **Exclude from bill**. The chosen rates apply to periods starting on or after the effective date. Use **Settings → Utility and fixed fees** to change the property prices for agreements that use them.
 - To print Room 001, open **Bills**, search for `001`, and choose the period. Review and issue a draft to make **Print Khmer bill** available. The two-copy A4 bill lists rent, water, electricity, and the fixed services selected for that agreement.
 
-## Telegram notifications
+## Optional Telegram task alerts
+
+By default the bot handles account creation and password recovery. Staff tasks are available in RoomRent. Set `ROOMRENT_TELEGRAM_TASK_ALERTS=1` in `.env` if you also want task messages in a Telegram group.
 
 1. Create a bot with [BotFather](https://t.me/BotFather), add it to your staff Telegram group, and send a command such as `/start@YourBotName` in that group. Set its private token as `ROOMRENT_TELEGRAM_TOKEN` in `.env`.
 2. Recreate the container with `docker compose --env-file .env up -d --build`. Run `docker compose exec app python -m roomrent.tasks` to list group IDs seen by the bot.

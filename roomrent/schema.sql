@@ -180,6 +180,13 @@ CREATE TABLE IF NOT EXISTS telegram_staff_groups (
     title TEXT NOT NULL,
     PRIMARY KEY(bot_key, chat_id)
 );
+CREATE TABLE IF NOT EXISTS telegram_account_creation (
+    account_id INTEGER PRIMARY KEY REFERENCES telegram_account_links ON DELETE CASCADE,
+    role TEXT NOT NULL CHECK (role IN ('owner', 'staff')),
+    expires_at INTEGER NOT NULL,
+    username TEXT,
+    name TEXT
+);
 CREATE TABLE IF NOT EXISTS sessions (
     token TEXT PRIMARY KEY,
     role TEXT NOT NULL,

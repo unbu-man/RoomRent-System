@@ -110,6 +110,7 @@ def replace_password(db, account_id, password):
     db.execute("DELETE FROM sessions WHERE account_id=?", (account_id,))
     db.execute("DELETE FROM telegram_account_pairings WHERE account_id=?", (account_id,))
     db.execute("UPDATE telegram_account_links SET code_hash=NULL,expires_at=NULL WHERE account_id=?", (account_id,))
+    db.execute("DELETE FROM telegram_account_creation WHERE account_id=?", (account_id,))
 
 
 def recover(db, data, bot_key=None):

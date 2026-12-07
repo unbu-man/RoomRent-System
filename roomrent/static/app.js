@@ -647,8 +647,7 @@ async function openTask() {
     row(input("Assign to", "assignee", "", `maxlength="80" placeholder="${tx("Staff name or @username")}"`),
       input("Due date", "due_on", currentDay(), dateFormat)) +
     `<label>${tx("Instructions")}<textarea name="instructions" maxlength="400"></textarea></label>` +
-    (board.telegram_ready ? `<label class="inline"><input type="checkbox" name="notify" checked> ${tx("Notify staff in Telegram")}</label>` :
-      `<p class="muted">${tx("Set up the Telegram bot and staff group to send alerts.")}</p>`),
+    (board.telegram_ready ? `<label class="inline"><input type="checkbox" name="notify" checked> ${tx("Notify staff in Telegram")}</label>` : ""),
     "Save task", async (form, values) => {
       values.notify = Boolean(byName(form, "notify")?.checked);
       await api("/api/tasks", values);

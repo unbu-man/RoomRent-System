@@ -60,16 +60,20 @@ async def telegram_recovery_loop(bot_key):
     while True:
         if time.monotonic() - last_update > 24 * 60 * 60:
             offset = None
-        delay = 2
+        delay = 1
         try:
             offset, received = await asyncio.to_thread(telegram_recovery.poll, bot_key, offset)
             if received:
                 last_update = time.monotonic()
+                delay = 0
         except tasks.TelegramError as error:
-            LOGGER.warning("Telegram recovery could not read bot updates.")
-            delay = max(10, error.retry_after or 60)
+            if error.status_code == 409:
+                LOGGER.warning("Telegram returned HTTP 409. Check for another running bot instance or a Telegram webhook.")
+            else:
+                LOGGER.warning("Telegram accounts could not read bot updates. HTTP status: %s.", error.status_code or "unavailable")
+            delay = max(10, error.retry_after or 10)
         except sqlite3.Error:
-            LOGGER.exception("Telegram account recovery could not run.")
+            LOGGER.exception("Telegram account processing could not run.")
             delay = 30
         await asyncio.sleep(delay)
 

@@ -24,9 +24,10 @@ TASK_KINDS = {
 
 
 class TelegramError(Exception):
-    def __init__(self, message, retry_after=None):
+    def __init__(self, message, retry_after=None, status_code=None):
         super().__init__(message)
         self.retry_after = retry_after
+        self.status_code = status_code
 
 
 def bot_token():
@@ -39,7 +40,13 @@ def telegram_bot_key():
     return hashlib.sha256(token.encode()).hexdigest() if token else None
 
 
+def telegram_task_alerts_enabled():
+    return os.getenv("ROOMRENT_TELEGRAM_TASK_ALERTS") == "1"
+
+
 def telegram_target():
+    if not telegram_task_alerts_enabled():
+        return ""
     room = os.environ.get("ROOMRENT_TELEGRAM_CHAT_ID", "").strip()
     if bot_token() and re.fullmatch(r"-?[1-9][0-9]{0,19}", room):
         return room
@@ -76,7 +83,7 @@ def telegram_http_error(error, token):
             delay = 60
     elif error.code >= 500:
         delay = 60
-    return TelegramError(message, retry_after=delay)
+    return TelegramError(message, retry_after=delay, status_code=error.code)
 
 
 def telegram_call(method, fields):
@@ -262,7 +269,7 @@ def main():
         if args.test_message:
             chat_id = telegram_target()
             if not chat_id:
-                raise SystemExit("Set ROOMRENT_TELEGRAM_CHAT_ID to the numeric staff group ID, then recreate the container.")
+                raise SystemExit("Enable ROOMRENT_TELEGRAM_TASK_ALERTS=1 and set ROOMRENT_TELEGRAM_CHAT_ID to the staff group ID.")
             print(f"Testing Telegram chat {chat_id}.")
             telegram_call("sendMessage", {"chat_id": chat_id, "text": "RoomRent test message. Staff task alerts are connected."})
             print(f"Test message sent to Telegram chat {chat_id}.")
