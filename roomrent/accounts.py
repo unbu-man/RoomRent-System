@@ -76,11 +76,12 @@ def bootstrap():
             )
 
 
-def list_accounts(db):
+def list_accounts(db, limit=-1, offset=0):
     return many(db, """
         SELECT id,username,name,role,active,password_hash IS NOT NULL AS password_set
         FROM accounts ORDER BY role,name COLLATE NOCASE,username
-    """)
+        LIMIT ? OFFSET ?
+    """, (limit, offset))
 
 
 def create_account(db, data):

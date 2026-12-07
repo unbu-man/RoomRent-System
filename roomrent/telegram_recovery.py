@@ -9,6 +9,8 @@ CODE_SECONDS = 10 * 60
 REQUEST_WAIT = 60
 RECOVER_BUTTON = "Recover RoomRent password"
 COUNT_BUTTON = "Account count"
+USERS_BUTTON = "Show users"
+USER_PAGE_SIZE = 10
 CREATE_BUTTONS = {"Create staff account": "staff", "Create owner account": "owner"}
 CONFIRM_BUTTON = "Confirm account"
 CANCEL_BUTTON = "Cancel"
@@ -96,7 +98,7 @@ def keyboard(rows):
 
 
 def account_keyboard(role):
-    return keyboard([list(CREATE_BUTTONS), [COUNT_BUTTON]] if role == accounts.DEVELOPER else [[RECOVER_BUTTON]])
+    return keyboard([list(CREATE_BUTTONS), [USERS_BUTTON, COUNT_BUTTON]] if role == accounts.DEVELOPER else [[RECOVER_BUTTON]])
 
 
 def account_count_reply(db):
@@ -112,6 +114,28 @@ def account_count_reply(db):
     """)
     return ("RoomRent accounts: {total}\nDeveloper: {developers}\nOwner: {owners}\nStaff: {staff}\n\n"
             "Active: {ready}\nSetup pending: {pending}\nDisabled: {disabled}").format(**counts)
+
+
+def user_list_reply(db, text):
+    match = re.fullmatch(r"/users(?: ([1-9][0-9]{0,8}))?", text)
+    if text != USERS_BUTTON and not match:
+        return "Use /users or send a page number, for example /users 2."
+    page = int(match[1]) if match and match[1] else 1
+    rows = accounts.list_accounts(db, limit=USER_PAGE_SIZE + 1, offset=(page - 1) * USER_PAGE_SIZE)
+    if not rows:
+        return "That page has no users. Send /users to return to the first page."
+    lines = [f"RoomRent users · Page {page}", ""]
+    for account in rows[:USER_PAGE_SIZE]:
+        status = "Disabled" if not account["active"] else "Active" if account["password_set"] else "Setup pending"
+        lines.append(f"{account['username']} · {account['role'].title()} · {status}")
+    pages = []
+    if page > 1:
+        pages.append(f"Previous page · send /users {page - 1}")
+    if len(rows) > USER_PAGE_SIZE:
+        pages.append(f"Next page · send /users {page + 1}")
+    if pages:
+        lines.extend(["", *pages])
+    return "\n".join(lines)
 
 
 def creation_reply(db, account, text, now):
@@ -170,11 +194,13 @@ def private_reply(db, bot_key, chat_id, text, now):
         reply = pair(db, bot_key, chat_id, match[1], now)
         if reply != PAIR_SUCCESS:
             return reply, None, None
+    listing = text == USERS_BUTTON or text.partition(" ")[0] == "/users"
     account = linked_account(db, bot_key, chat_id)
     if not account:
-        reply = ("In RoomRent, sign in and open My account → Link Telegram. "
-                 "If you are already locked out, ask the RoomRent Developer for a recovery code."
-                 if text in ("/start", "/recover", RECOVER_BUTTON, "/count", COUNT_BUTTON, *CREATE_BUTTONS) else None)
+        reply = ("Sign in to RoomRent, open your account page, and select Link Telegram. "
+                 "Use the link RoomRent gives you to connect this chat. If you are already locked out, "
+                 "ask the RoomRent Developer for a recovery code."
+                 if listing or text in ("/start", "/recover", RECOVER_BUTTON, "/count", COUNT_BUTTON, *CREATE_BUTTONS) else None)
         return reply, None, None
     if match or text == "/start":
         db.execute("DELETE FROM telegram_account_creation WHERE account_id=?", (account["account_id"],))
@@ -183,6 +209,10 @@ def private_reply(db, bot_key, chat_id, text, now):
         if account["role"] != accounts.DEVELOPER:
             return "Only the RoomRent Developer can view account counts.", None, account_keyboard(account["role"])
         return account_count_reply(db), None, None
+    if listing:
+        if account["role"] != accounts.DEVELOPER:
+            return "Only the RoomRent Developer can view the user list.", None, account_keyboard(account["role"])
+        return user_list_reply(db, text), None, None
     if text in ("/recover", RECOVER_BUTTON):
         db.execute("DELETE FROM telegram_account_creation WHERE account_id=?", (account["account_id"],))
         reply, code_hash = recovery_reply(db, account, now)
@@ -231,13 +261,6 @@ def process_update(bot_key, update):
 
 
 def poll(bot_key, offset):
-    with database() as db:
-        enabled = one(db, """
-            SELECT 1 FROM telegram_account_links WHERE bot_key=?
-            UNION ALL SELECT 1 FROM telegram_account_pairings WHERE bot_key=? AND expires_at>? LIMIT 1
-        """, (bot_key, bot_key, int(time.time())))
-    if not enabled:
-        return None, False
     options = {"allowed_updates": ["message", "my_chat_member"] if tasks.telegram_task_alerts_enabled() else ["message"],
                "timeout": 5}
     if offset is not None:

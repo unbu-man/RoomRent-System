@@ -248,7 +248,22 @@ class AccountWorkflows(unittest.TestCase):
         self.assertFalse(client.get("/api/account/telegram").json()["linked"])
         self.reset(client, "owner", code, self.password, 422)
 
-    def test_only_the_linked_developer_can_create_accounts_in_the_bot(self):
+    def test_bot_replies_to_start_before_any_account_is_linked(self):
+        self.enterContext(TestClient(app))
+        self.enterContext(patch.dict(os.environ, {"ROOMRENT_TELEGRAM_TOKEN": "12345678:" + "x" * 30}))
+        bot_key = tasks.telegram_bot_key()
+        update = {"update_id": 10, "message": {
+            "chat": {"id": 12345, "type": "private"}, "from": {"id": 12345},
+            "date": int(time.time()), "text": "/start",
+        }}
+        with patch.object(tasks, "telegram_call", side_effect=[[update], {}]) as telegram:
+            self.assertEqual(telegram_recovery.poll(bot_key, None), (11, True))
+        method, payload = telegram.call_args.args
+        self.assertEqual((method, payload["chat_id"]), ("sendMessage", 12345))
+        self.assertIn("Link Telegram", payload["text"])
+        self.assertNotIn("reply_markup", payload)
+
+    def test_only_the_linked_developer_can_manage_accounts_in_the_bot(self):
         client = self.enterContext(TestClient(app))
         self.enterContext(patch.dict(os.environ, {
             "ROOMRENT_TELEGRAM_TOKEN": "12345678:" + "x" * 30,
@@ -276,7 +291,9 @@ class AccountWorkflows(unittest.TestCase):
         receive("/start")
         buttons = telegram.call_args.args[1]["reply_markup"]["keyboard"]
         self.assertEqual([entry["text"] for entry in buttons[0]], list(telegram_recovery.CREATE_BUTTONS))
-        self.assertEqual(buttons[1], [{"text": "Account count"}])
+        self.assertEqual(buttons[1], [{"text": "Show users"}, {"text": "Account count"}])
+        receive("Show users")
+        self.assertIn("developer · Developer · Active", telegram.call_args.args[1]["text"])
         receive("Account count")
         self.assertEqual(telegram.call_args.args[1]["text"],
                          "RoomRent accounts: 3\nDeveloper: 1\nOwner: 1\nStaff: 1\n\nActive: 3\nSetup pending: 0\nDisabled: 0")
@@ -292,10 +309,13 @@ class AccountWorkflows(unittest.TestCase):
             self.assertIn("Only the RoomRent Developer", telegram.call_args.args[1]["text"])
             receive("/count", chat_id)
             self.assertEqual(telegram.call_args.args[1]["text"], "Only the RoomRent Developer can view account counts.")
+            receive("/users", chat_id)
+            self.assertEqual(telegram.call_args.args[1]["text"], "Only the RoomRent Developer can view the user list.")
         telegram.reset_mock()
         receive("rogue.staff No creation", 12346)
         receive("Create owner account", -98765, "group")
         receive("/count", -98765, "group")
+        receive("/users", -98765, "group")
         telegram.assert_not_called()
 
         new_password = secrets.token_urlsafe()
@@ -314,6 +334,10 @@ class AccountWorkflows(unittest.TestCase):
             setup_code = payload["text"].splitlines()[4]
             receive("/count")
             self.assertIn("Setup pending: 1", telegram.call_args.args[1]["text"])
+            receive("/users")
+            self.assertIn(f"{handle} · {role.title()} · Setup pending", telegram.call_args.args[1]["text"])
+            self.assertNotIn(setup_code, telegram.call_args.args[1]["text"])
+            self.assertNotIn("A Test User", telegram.call_args.args[1]["text"])
             self.reset(client, handle, setup_code, new_password)
             self.sign_in(client, handle, new_password)
             self.assertEqual(client.get("/api/session").json()["role"], role)
@@ -324,3 +348,11 @@ class AccountWorkflows(unittest.TestCase):
         receive("/count")
         self.assertEqual(telegram.call_args.args[1]["text"],
                          "RoomRent accounts: 5\nDeveloper: 1\nOwner: 2\nStaff: 2\n\nActive: 5\nSetup pending: 0\nDisabled: 0")
+        with database(write=True) as db:
+            for number in range(7):
+                accounts.create_account(db, {"username": f"zz.staff{number}", "name": f"ZZ Test {number}", "role": "staff"})
+        receive("/users")
+        self.assertIn("Next page · send /users 2", telegram.call_args.args[1]["text"])
+        self.assertNotIn("zz.staff6", telegram.call_args.args[1]["text"])
+        receive("/users 2")
+        self.assertIn("zz.staff6 · Staff · Setup pending", telegram.call_args.args[1]["text"])

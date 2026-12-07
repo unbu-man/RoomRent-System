@@ -42,6 +42,7 @@ The default database is `data/roomrent.sqlite3`. For staff access from phones, r
 - To link Telegram, confirm your password on your account page, select **Open Telegram**, tap **Start** in the private bot chat, then select **Check connection** in RoomRent. Each Telegram chat can link to one RoomRent account. If your chat already belongs to an Owner, unlink it from the Owner account before linking it to the Developer account, or use a separate Telegram account.
 - A linked Developer can send `/start`, tap **Create staff account** or **Create owner account**, send a username and full name such as `sokha Sokha Chan`, then tap **Confirm account**. Owner and Staff can use the bot to recover their own passwords. The bot’s recovery code expires in 10 minutes. Keep one copy of RoomRent running with the bot token so it can receive updates.
 - In the private Developer bot chat, tap **Account count** or send `/count` to see the current totals by role and setup status.
+- Tap **Show users** or send `/users` for usernames, roles, and sign-in status. For the next page, send `/users 2`.
 - Each account can save a personal recovery code and change its password. For the Developer account, use the saved code or ask the server terminal for a 30-minute code. A password change, reset, or account disable signs the affected user out on all devices.
 
   ```sh
