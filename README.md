@@ -14,6 +14,16 @@ Choose **English** or **ខ្មែរ** on the sign-in screen or in the sideba
 
 The Docker volume named `records` keeps the SQLite database and photos across restarts. Use **Settings → Backups → Download backup** before upgrades or bulk imports.
 
+### Test on a phone
+
+Connect your phone and computer to the same trusted network. From the existing RoomRent folder, stop any separate port-8001 test container, then run the main app with access from your phone.
+
+```sh
+ROOMRENT_BIND_IP=0.0.0.0 docker compose up -d --build app
+```
+
+On your computer, open `http://127.0.0.1:8000`. On your phone, open your computer's local IP address on port 8000, such as `http://172.20.10.2:8000`. Both addresses use the same app, records volume, and accounts. Run `docker compose up -d app` again to return to computer-only access.
+
 ### With Python
 
 Use Python 3.12 and Tesseract with `eng` and `khm` language data. On macOS, Homebrew provides Tesseract and its language data through `tesseract` and `tesseract-lang`. For invoices, install Khmer OS Siemreap and set `ROOMRENT_SIEMREAP_FONT` to the path of its TTF file to embed the font in the print view. Docker provides the font automatically. Set `ROOMRENT_CHROMIUM` to the path of an installed Chromium-compatible browser if you use a system browser for PDF downloads.
