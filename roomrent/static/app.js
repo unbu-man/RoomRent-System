@@ -799,9 +799,21 @@ function meterPhotoBox() {
     <div class="actions photo-actions">${picker("Take photo", 'capture="environment"')}${picker("Upload photo")}
       <button type="button" class="btn small" data-remove-picture hidden>${tx("Remove photo")}</button></div>
     <small aria-live="polite" data-scan-note>${tx("Photo optional. Include the decimal digits.")}</small>
+    <div data-meter-window hidden>
+      <div class="actions photo-actions">
+        <button type="button" class="btn small" data-zoom-window>${tx("Zoom in")}</button>
+        <button type="button" class="btn small" data-reset-window>${tx("Reset corners")}</button>
+        <button type="button" class="btn small" data-scan-closeup>${tx("Scan close-up")}</button>
+      </div>
+      <div class="meter-window-view"><canvas data-meter-canvas aria-label="${tx("Mark the four corners around the meter digits")}"></canvas></div>
+    </div>
     <div class="meter-detection" data-meter-detection hidden>
-      <strong>${tx("Detected reading")}</strong>
-      <div class="actions" data-meter-values></div>
+      <img class="meter-window-preview" hidden alt="${tx("Straightened meter digits")}" data-meter-crop>
+      <div data-meter-suggestions hidden>
+        <strong>${tx("Detected reading")}</strong>
+        <div class="actions" data-meter-values></div>
+      </div>
+      <div><button type="button" class="btn small" data-select-window>${tx("Select digit window")}</button></div>
     </div>
     <img class="photo-preview" hidden alt="${tx("Selected photo")}" data-scan-image></div>`;
 }
@@ -993,34 +1005,151 @@ function openReading(id, day = currentDay(), context = null) {
     summarize();
     return tr("Room {room} · {meter} selected.", {room: hit.room, meter: label(hit.kind)});
   });
-  const readingInput = byName(form, "value");
-  const detection = form.querySelector("[data-meter-detection]");
-  const meterValues = detection.querySelector("[data-meter-values]");
-  let readingEdited = false;
-  readingInput.addEventListener("input", () => { readingEdited = true; });
-  meterValues.addEventListener("click", event => {
+  const meterImage = captureMeter(form);
+}
+
+function captureMeter(form) {
+  const box = form.querySelector('[data-scan-box="display"]');
+  const find = name => box.querySelector(`[data-${name}]`);
+  const note = find("scan-note");
+  const photo = find("scan-image");
+  const editor = find("meter-window");
+  const canvas = find("meter-canvas");
+  const view = canvas.parentElement;
+  const zoom = find("zoom-window");
+  const detection = find("meter-detection");
+  const crop = find("meter-crop");
+  const suggestions = find("meter-suggestions");
+  const values = find("meter-values");
+  const reading = byName(form, "value");
+  const instructions = [
+    "Tap above the first digit.",
+    "Tap above the last digit.",
+    "Tap below the last digit.",
+    "Tap below the first digit.",
+  ];
+  let points = [];
+  let scanning = false;
+  let scanVersion = 0;
+
+  function paint() {
+    const context = canvas.getContext("2d");
+    context.drawImage(photo, 0, 0, canvas.width, canvas.height);
+    if (!points.length) return;
+    const scale = canvas.width / canvas.clientWidth;
+    const pixels = points.map(([x, y]) => [x * canvas.width, y * canvas.height]);
+    context.beginPath();
+    context.moveTo(...pixels[0]);
+    for (const point of pixels.slice(1)) context.lineTo(...point);
+    if (points.length === 4) context.closePath();
+    context.strokeStyle = "#37f66a";
+    context.lineWidth = 2 * scale;
+    context.stroke();
+    for (const [x, y] of pixels) {
+      context.fillStyle = "#37f66a";
+      context.beginPath();
+      context.arc(x, y, 4 * scale, 0, 2 * Math.PI);
+      context.fill();
+    }
+  }
+
+  function clearResult() {
+    detection.hidden = true;
+    crop.hidden = true;
+    crop.removeAttribute("src");
+    suggestions.hidden = true;
+    values.replaceChildren();
+  }
+
+  function selectWindow() {
+    points = [];
+    clearResult();
+    zoom.textContent = tr("Zoom in");
+    view.classList.remove("zoomed");
+    view.scrollTo(0, 0);
+    photo.hidden = true;
+    editor.hidden = false;
+    paint();
+    note.textContent = tr(instructions[0]);
+  }
+
+  async function scanWindow(corners) {
+    scanning = true;
+    const version = ++scanVersion;
+    note.textContent = tr("Reading the digit window…");
+    try {
+      const result = await api("/api/scan/meter", {photo: meterImage(false), corners});
+      if (version !== scanVersion) return;
+      editor.hidden = true;
+      crop.src = result.preview;
+      crop.hidden = false;
+      const detected = result.suggestions || [];
+      values.innerHTML = detected.map(value => `<button class="btn meter-value" type="button"
+        data-meter-value="${esc(value)}" aria-label="${tx("Use reading {value}", {value})}">${esc(value)}</button>`).join("");
+      suggestions.hidden = !detected.length;
+      detection.hidden = false;
+      note.textContent = localizeIssue(result.message || (detected.length
+        ? "Tap the reading if it matches the meter."
+        : "Could not confirm the digits. Check the close-up or take a clearer photo."));
+    } catch (error) {
+      if (version !== scanVersion) return;
+      points = [];
+      paint();
+      note.textContent = localizeIssue(error.message);
+    } finally {
+      if (version === scanVersion) scanning = false;
+    }
+  }
+
+  canvas.addEventListener("click", event => {
+    if (scanning || points.length === 4) return;
+    const bounds = canvas.getBoundingClientRect();
+    const x = (event.clientX - bounds.left) / bounds.width;
+    const y = (event.clientY - bounds.top) / bounds.height;
+    if (x < 0 || y < 0 || x > 1 || y > 1) return;
+    points.push([x, y]);
+    paint();
+    if (points.length === 4) scanWindow(points);
+    else note.textContent = tr(instructions[points.length]);
+  });
+  zoom.addEventListener("click", () => {
+    const zoomed = view.classList.toggle("zoomed");
+    zoom.textContent = tr(zoomed ? "Zoom out" : "Zoom in");
+    paint();
+  });
+  find("reset-window").addEventListener("click", () => {
+    scanVersion++;
+    scanning = false;
+    points = [];
+    paint();
+    note.textContent = tr(instructions[0]);
+  });
+  find("scan-closeup").addEventListener("click", () => {
+    if (!scanning) scanWindow([[0, 0], [1, 0], [1, 1], [0, 1]]);
+  });
+  find("select-window").addEventListener("click", selectWindow);
+  values.addEventListener("click", event => {
     const button = event.target.closest("[data-meter-value]");
     if (!button) return;
-    readingInput.value = button.dataset.meterValue;
-    readingEdited = true;
-    readingInput.focus();
+    reading.value = button.dataset.meterValue;
+    reading.focus();
   });
-  const meterImage = capture(form, "display", async (photo, current) => {
-    const result = await api("/api/scan/meter", {photo});
+
+  const meterImage = capture(form, "display", async (_, current) => {
+    await photo.decode();
     if (!current()) return "";
-    const values = (result.suggestions || []).slice(0, 5);
-    if (!values.length) return result.message || "No number detected. Take a close-up or enter the reading.";
-    if (values.length === 1 && !readingEdited && !readingInput.value) readingInput.value = values[0];
-    meterValues.innerHTML = values.map(value => `<button class="btn meter-value" type="button"
-      data-meter-value="${esc(value)}" aria-label="${tx("Use reading {value}", {value})}">${esc(value)}</button>`).join("");
-    detection.hidden = false;
-    return values.length === 1 ? "Check the detected number against the meter before saving."
-      : "Tap the number shown on the meter, or enter it yourself.";
+    canvas.width = photo.naturalWidth;
+    canvas.height = photo.naturalHeight;
+    selectWindow();
+    return instructions[0];
   }, () => {
-    detection.hidden = true;
-    meterValues.replaceChildren();
-    if (!readingEdited) readingInput.value = "";
+    scanVersion++;
+    scanning = false;
+    points = [];
+    editor.hidden = true;
+    clearResult();
   });
+  return meterImage;
 }
 
 async function openTaskReadings(id) {

@@ -601,6 +601,27 @@ class RentWorkflow(unittest.TestCase):
         reading = self.read(f"/api/meters/{meter['id']}/history")["readings"][0]
         self.assertEqual(self.client.get(f"/api/photos/{reading['photo']}").headers["Content-Type"], "image/jpeg")
 
+    def test_meter_scan_focuses_on_the_selected_rotated_register(self):
+        if not shutil.which("tesseract"):
+            self.skipTest("Tesseract is not installed.")
+        self.login("staff")
+        display = Image.open(io.BytesIO(base64.b64decode(display_photo("00139.6").split(",")[1])))
+        image = Image.new("RGB", (1040, 535), "#e6e6e6")
+        image.paste(display, (200, 152))
+        font = ImageFont.truetype("DejaVuSans.ttf", 72)
+        ImageDraw.Draw(image).text((200, 35), "99999", font=font, fill="black")
+        rotated = image.transpose(Image.Transpose.ROTATE_90)
+        output = io.BytesIO()
+        rotated.save(output, "PNG")
+        photo = data_url(output.getvalue(), "image/png")
+        corners = [[y / (image.height - 1), 1 - x / (image.width - 1)]
+                   for x, y in ((200, 152), (849, 152), (849, 341), (200, 341))]
+        result = self.write("/api/scan/meter", {"photo": photo, "corners": corners})
+        self.assertEqual(result["suggestions"], ["00139.6"])
+        preview = Image.open(io.BytesIO(base64.b64decode(result["preview"].split(",")[1])))
+        self.assertGreater(preview.width, preview.height)
+        self.write("/api/scan/meter", {"photo": photo, "corners": [corners[i] for i in (0, 2, 1, 3)]}, expected=422)
+
     def test_meter_scan_retries_single_line_and_reads_a_decimal_comma(self):
         self.login("staff")
         photo = display_photo("00139,6")

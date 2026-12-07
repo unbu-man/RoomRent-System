@@ -658,7 +658,7 @@ def scan(kind: str, body: dict, user=Depends(property_user)):
         with database() as db:
             return require(one(db, "SELECT id,room,kind,location FROM meters WHERE id=? AND retired_on IS NULL",
                                (meter_id,)), "This meter sticker is no longer active.")
-    return media.ocr(body.get("photo"), kind)
+    return media.ocr(body.get("photo"), kind, corners=body.get("corners"))
 
 
 @app.get("/api/photos/{photo_id}")

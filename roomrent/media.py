@@ -2,6 +2,7 @@ import base64
 import binascii
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -64,31 +65,83 @@ def qr_png(text):
     return output.getvalue()
 
 
-def ocr(value, kind):
-    image = Image.open(io.BytesIO(photo_bytes(value)))
-    image = ImageOps.autocontrast(ImageOps.grayscale(image))
-    output = io.BytesIO()
-    image.save(output, "PNG")
+def meter_window(image, corners):
+    invalid = "Tap the four corners around the digits in order."
+    if not isinstance(corners, list) or len(corners) != 4:
+        raise FormError(invalid)
+    for point in corners:
+        if not isinstance(point, list) or len(point) != 2 or any(
+            type(value) not in (int, float) or not 0 <= value <= 1 for value in point
+        ):
+            raise FormError(invalid)
+
+    points = [(x * (image.width - 1), y * (image.height - 1)) for x, y in corners]
+    edges = [(end[0] - start[0], end[1] - start[1])
+             for start, end in zip(points, points[1:] + points[:1])]
+    turns = [a[0] * b[1] - a[1] * b[0] for a, b in zip(edges, edges[1:] + edges[:1])]
+    if any(turn <= 0 for turn in turns):
+        raise FormError(invalid)
+    top, right, bottom, left = (math.hypot(*edge) for edge in edges)
+    width = (top + bottom) / 2
+    height = (left + right) / 2
+    if min(top, right, bottom, left) < 6 or width < height:
+        raise FormError("Select the full row of digits or take a closer photo.")
+
+    # Start above the first digit, then map the four corners to an upright strip.
+    quad = tuple(value for index in (0, 3, 2, 1) for value in points[index])
+    scale = min(1000 / width, 160 / height)
+    return image.transform((round(width * scale), round(height * scale)),
+                           Image.Transform.QUAD, quad, Image.Resampling.BICUBIC)
+
+
+def ocr(value, kind, *, corners=None):
+    focused = kind == "meter" and corners is not None
+    image = Image.open(io.BytesIO(photo_bytes(value, lossless=focused)))
+    extra = {}
+    if focused:
+        image = meter_window(image, corners)
+        output = io.BytesIO()
+        image.save(output, "JPEG", quality=88)
+        extra["preview"] = "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode("ascii")
+
+    gray = ImageOps.autocontrast(ImageOps.grayscale(image), cutoff=2 if focused else 0)
+    if focused and sum(gray.histogram()[:128]) > gray.width * gray.height / 2:
+        gray = ImageOps.invert(gray)
     executable = shutil.which("tesseract")
     if not executable:
-        return {"suggestions": [], "message": "Text scanning is unavailable on this server. Enter the details manually."}
+        return {**extra, "suggestions": [], "message": "Text scanning is unavailable on this server. Enter the details manually."}
     options = ["-l", "khm+eng"] if kind == "identity" else ["-l", "eng", "-c", "tessedit_char_whitelist=0123456789.,"]
-    modes = ("11",) if kind == "identity" else ("6", "7")
+    scans = (("11", gray),) if kind == "identity" else (("6", gray), ("7", gray))
+    if focused:
+        # A cropped mechanical register can contain partial digits on a moving wheel.
+        # Offer a reading only when both single-line scans agree.
+        scans = (("7", gray), ("7", gray.point(lambda pixel: 255 if pixel >= 155 else 0)))
+
     deadline = time.monotonic() + 12
-    for mode in modes:
+    first_reading = None
+    for mode, scan_image in scans:
+        if focused:
+            scan_image = ImageOps.expand(scan_image, border=12, fill=255)
+        output = io.BytesIO()
+        scan_image.save(output, "PNG")
         try:
             result = subprocess.run([executable, "stdin", "stdout", "--psm", mode, *options],
                                     input=output.getvalue(), capture_output=True,
                                     timeout=max(0.01, deadline - time.monotonic()))
         except (OSError, subprocess.TimeoutExpired):
-            return {"suggestions": [], "message": "Text scanning timed out. Enter the details manually."}
+            return {**extra, "suggestions": [], "message": "Text scanning timed out. Enter the details manually."}
         if result.returncode:
-            return {"suggestions": [], "message": "The OCR language is unavailable. Enter the details manually."}
+            return {**extra, "suggestions": [], "message": "The OCR language is unavailable. Enter the details manually."}
         raw = unicodedata.normalize("NFC", result.stdout.decode("utf-8", errors="replace")).strip().translate(KHMER_DIGITS)
         if kind == "identity":
             return identity_suggestions(raw)
         detected = meter_suggestions(raw)
-        if detected["suggestions"]:
+        if focused:
+            reading = detected["suggestions"] if len(detected["suggestions"]) == 1 and re.fullmatch(r"[0-9][0-9.,]*", raw) else []
+            if not reading or first_reading is not None:
+                return {**extra, "suggestions": reading if reading == first_reading else []}
+            first_reading = reading
+        elif detected["suggestions"]:
             break
     return detected
 
