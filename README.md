@@ -29,18 +29,22 @@ python -m uvicorn roomrent.app:app --host 127.0.0.1 --port 8000
 
 The default database is `data/roomrent.sqlite3`. For staff access from phones, run the app behind an HTTPS reverse proxy and set `ROOMRENT_SECURE_COOKIE=1` in that deployment. Keep the app running to generate drafts automatically. The **Bills** screen can also catch up on any due drafts.
 
-### Owner and staff accounts
+### Developer, Owner, and Staff accounts
 
 - On the first startup with account support, RoomRent creates `owner` and, if `ROOMRENT_STAFF_PASSWORD` is set, `staff` using the passwords already in `.env`. Existing users sign in again with those usernames. Keep your existing `.env` for the upgrade. Account passwords are stored as hashes in the database. After the initial setup, edit passwords through **My account**.
-- As an owner, open **Settings → Manage accounts → Add account**, choose **Owner** or **Meter staff**, and confirm with your own password. Share the username and one-time setup code privately. The new user chooses **Forgot password or have a setup code?** on the sign-in screen and sets a password within 24 hours.
-- Under **My account**, each user can change their password and save a personal recovery code for use within one year. Owners can issue a 30-minute recovery code for another account or disable an account. A password change, reset, or account disable signs the affected user out on all devices.
-- To set up Telegram recovery, sign in, open **My account → Link Telegram**, and confirm your password. Select **Open Telegram**, tap **Start** in your private chat with the RoomRent bot, then return to RoomRent and select **Check connection**. Each Telegram chat can be linked to one RoomRent account.
-- A linked owner can send `/start` in the private bot chat to open its menu, then tap **Create staff account** or **Create owner account**. Send the username and full name in one message, for example `sokha Sokha Chan`, then tap **Confirm account**. Share the returned username and one-time setup code privately so the new user can set their own password on the RoomRent sign-in screen.
-- If you forget your password after linking, tap **Recover RoomRent password** in that private bot chat or send `/recover`. Use the username and one-time code from the bot on RoomRent’s **Forgot password or have a setup code?** screen within 10 minutes. RoomRent must be running. If you change the bot token, link again. Run only one copy of RoomRent using that bot for recovery so it can receive Telegram updates.
-- If no owner can sign in, the person with access to the RoomRent server can generate a 30-minute recovery code. Replace `owner` with the username to recover if needed. Use the code on the sign-in screen to choose a new password.
+- Create the first Developer account once from the server terminal after starting the updated app. Enter a separate password at the hidden prompts, then sign in as `developer`. If an existing account uses that username, pass a different username after `setup-developer`.
 
   ```sh
-  docker compose --env-file .env exec app python -m roomrent.accounts recovery-code owner
+  docker compose --env-file .env exec app python -m roomrent.accounts setup-developer
+  ```
+
+- The Developer can list, create, disable, and issue recovery codes for Owner and Staff accounts. Owner and Staff have **My account** for their own sign-in settings, and continue to use their assigned property screens. To create a user, sign in as Developer, choose **Manage accounts → Add account**, and share the username and setup code privately. The new user sets a password on the sign-in screen within 24 hours.
+- To link Telegram, confirm your password on your account page, select **Open Telegram**, tap **Start** in the private bot chat, then select **Check connection** in RoomRent. Each Telegram chat can link to one RoomRent account. If your chat already belongs to an Owner, unlink it from the Owner account before linking it to the Developer account, or use a separate Telegram account.
+- A linked Developer can send `/start`, tap **Create staff account** or **Create owner account**, send a username and full name such as `sokha Sokha Chan`, then tap **Confirm account**. Owner and Staff can use the bot to recover their own passwords. The bot’s recovery code expires in 10 minutes. Keep one copy of RoomRent running with the bot token so it can receive updates.
+- Each account can save a personal recovery code and change its password. For the Developer account, use the saved code or ask the server terminal for a 30-minute code. A password change, reset, or account disable signs the affected user out on all devices.
+
+  ```sh
+  docker compose --env-file .env exec app python -m roomrent.accounts recovery-code developer
   ```
 
 ## First billing cycle
@@ -86,7 +90,13 @@ The **Owner action list** on Home links to overdue invoices, bills missing cutof
 
 ### Verify or restore a backup
 
-**Settings → Backups → Download backup** includes the SQLite records, including photos and agreements. Keep the file private. To verify or restore it with a Python installation of RoomRent, run:
+**Settings → Backups → Download backup** exports property records, photos, and agreements. For backups that also preserve users and their Telegram links, use the server terminal and keep the file private.
+
+```sh
+docker compose --env-file .env exec app python -m roomrent.backup create /var/lib/roomrent/full-backup.sqlite3
+```
+
+To verify or restore a backup with a Python installation of RoomRent, run:
 
 ```sh
 python -m roomrent.backup verify roomrent-2026-12-06.sqlite3
@@ -100,7 +110,7 @@ docker compose run --rm --no-deps -v "$PWD/roomrent-2026-12-06.sqlite3:/restore.
   python -m roomrent.backup restore /restore.sqlite3 /var/lib/roomrent/restored.sqlite3
 ```
 
-The restore command creates a new database and verifies its source before copying. To use the restored database with Docker, add `ROOMRENT_DB_FILENAME=restored.sqlite3` to `.env` and recreate the app. For a Python installation, set `ROOMRENT_DB=data/restored.sqlite3` before launching the app. The previous database remains available at its original path. Sign in again after switching.
+The restore command creates a new database and verifies its source before copying. To use the restored database with Docker, add `ROOMRENT_DB_FILENAME=restored.sqlite3` to `.env` and recreate the app. For a Python installation, set `ROOMRENT_DB=data/restored.sqlite3` before launching the app. Sign in again after switching. A property-only restore uses the configured Owner and Staff passwords from `.env` for initial sign-in. Run `setup-developer` and recreate any additional accounts after a property-only restore.
 
 ## Old meter readings and tenant service fees
 

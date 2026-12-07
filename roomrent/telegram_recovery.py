@@ -74,6 +74,8 @@ def linked_account(db, bot_key, chat_id):
 
 
 def recovery_reply(db, account, now):
+    if account["role"] == accounts.DEVELOPER:
+        return "Use your saved RoomRent recovery code or request one from the RoomRent server terminal.", None
     if account["expires_at"] and account["expires_at"] > now:
         return "Your previous RoomRent code is still valid. Use it on the Forgot password screen.", None
     if account["last_requested"] + REQUEST_WAIT > now:
@@ -93,15 +95,14 @@ def keyboard(rows):
 
 
 def account_keyboard(role):
-    rows = [[RECOVER_BUTTON]]
-    if role == "owner":
-        rows.append(list(CREATE_BUTTONS))
-    return keyboard(rows)
+    return keyboard([list(CREATE_BUTTONS)] if role == accounts.DEVELOPER else [[RECOVER_BUTTON]])
 
 
 def creation_reply(db, account, text, now):
-    if account["role"] != "owner":
-        return ("Only RoomRent owners can create accounts." if text in CREATE_BUTTONS else None), None
+    if account["role"] != accounts.DEVELOPER:
+        if text in (*CREATE_BUTTONS, CONFIRM_BUTTON, CANCEL_BUTTON):
+            return "Only the RoomRent Developer can create accounts.", account_keyboard(account["role"])
+        return None, None
     account_id = account["account_id"]
     if text in CREATE_BUTTONS:
         role = CREATE_BUTTONS[text]
@@ -156,7 +157,7 @@ def private_reply(db, bot_key, chat_id, text, now):
     account = linked_account(db, bot_key, chat_id)
     if not account:
         reply = ("In RoomRent, sign in and open My account → Link Telegram. "
-                 "If you are already locked out, ask a RoomRent owner for a recovery code."
+                 "If you are already locked out, ask the RoomRent Developer for a recovery code."
                  if text in ("/start", "/recover", RECOVER_BUTTON, *CREATE_BUTTONS) else None)
         return reply, None, None
     if match or text == "/start":

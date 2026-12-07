@@ -143,7 +143,7 @@ async def privacy_headers(request, call_next):
 
 def session_record(db, token):
     return one(db, """
-        SELECT s.*,a.username,a.name FROM sessions s JOIN accounts a ON a.id=s.account_id
+        SELECT s.token,s.csrf,s.account_id,a.role,a.username,a.name FROM sessions s JOIN accounts a ON a.id=s.account_id
         WHERE s.token=? AND s.expires_at>? AND a.active=1
     """, (token, int(time.time())))
 
@@ -164,6 +164,18 @@ def session(request: Request):
 def owner(user=Depends(session)):
     if user["role"] != "owner":
         raise AccessError("Owner access is required.", 403)
+    return user
+
+
+def property_user(user=Depends(session)):
+    if user["role"] not in accounts.ROLES:
+        raise AccessError("Owner or staff access is required.", 403)
+    return user
+
+
+def developer(user=Depends(session)):
+    if user["role"] != accounts.DEVELOPER:
+        raise AccessError("Developer access is required.", 403)
     return user
 
 
@@ -284,13 +296,13 @@ def unlink_telegram_account(request: Request, body: dict, user=Depends(session))
 
 
 @app.get("/api/accounts")
-def list_accounts(user=Depends(owner)):
+def list_accounts(user=Depends(developer)):
     with database() as db:
         return accounts.list_accounts(db)
 
 
 @app.post("/api/accounts")
-def create_account(request: Request, body: dict, user=Depends(owner)):
+def create_account(request: Request, body: dict, user=Depends(developer)):
     limit_account_attempts(request, "confirm")
     with database(write=True) as db:
         confirm_current_password(db, user, body)
@@ -298,7 +310,7 @@ def create_account(request: Request, body: dict, user=Depends(owner)):
 
 
 @app.post("/api/accounts/{account_id}/recovery-code")
-def account_recovery_code(account_id: int, request: Request, body: dict, user=Depends(owner)):
+def account_recovery_code(account_id: int, request: Request, body: dict, user=Depends(developer)):
     limit_account_attempts(request, "confirm")
     with database(write=True) as db:
         confirm_current_password(db, user, body)
@@ -306,7 +318,7 @@ def account_recovery_code(account_id: int, request: Request, body: dict, user=De
 
 
 @app.put("/api/accounts/{account_id}/status")
-def change_account_status(account_id: int, request: Request, body: dict, user=Depends(owner)):
+def change_account_status(account_id: int, request: Request, body: dict, user=Depends(developer)):
     if account_id == user["account_id"]:
         raise FormError("You cannot disable your own account.")
     limit_account_attempts(request, "confirm")
@@ -317,7 +329,7 @@ def change_account_status(account_id: int, request: Request, body: dict, user=De
 
 
 @app.get("/api/overview")
-def overview(include_actions: bool = False, user=Depends(session)):
+def overview(include_actions: bool = False, user=Depends(property_user)):
     with database() as db:
         db.execute("BEGIN")
         rooms = ledger.room_list(db)
@@ -514,7 +526,7 @@ def schedule_opening_readings(db, lease_id, value):
 
 
 @app.get("/api/tasks")
-def staff_tasks(user=Depends(session)):
+def staff_tasks(user=Depends(property_user)):
     is_owner = user["role"] == "owner"
     with database() as db:
         return {"tasks": tasks.list_tasks(db, is_owner), "telegram_ready": is_owner and bool(tasks.telegram_target())}
@@ -542,13 +554,13 @@ def meter_request(db, task_id, *, open_only=True):
 
 
 @app.get("/api/tasks/{task_id}/readings")
-def task_readings(task_id: int, user=Depends(session)):
+def task_readings(task_id: int, user=Depends(property_user)):
     with database() as db:
         return meter_request(db, task_id)
 
 
 @app.post("/api/tasks/{task_id}/readings")
-def save_task_reading(task_id: int, body: dict, user=Depends(session)):
+def save_task_reading(task_id: int, body: dict, user=Depends(property_user)):
     with database(write=True) as db:
         request = meter_request(db, task_id)
         if not any(meter["id"] is not None and meter["id"] == body.get("meter") for meter in request["meters"]):
@@ -561,7 +573,7 @@ def save_task_reading(task_id: int, body: dict, user=Depends(session)):
 
 
 @app.post("/api/tasks/{task_id}/{action}")
-def update_staff_task(task_id: int, action: str, body: dict, user=Depends(session)):
+def update_staff_task(task_id: int, action: str, body: dict, user=Depends(property_user)):
     choice(action, ("complete", "cancel"), "Task action")
     if action == "cancel" and user["role"] != "owner":
         raise AccessError("Owner access is required.", 403)
@@ -577,7 +589,7 @@ def update_staff_task(task_id: int, action: str, body: dict, user=Depends(sessio
 
 
 @app.get("/api/meters/{meter_id}/history")
-def meter_history(meter_id: int, user=Depends(session)):
+def meter_history(meter_id: int, user=Depends(property_user)):
     with database() as db:
         meter = require(one(db, "SELECT * FROM meters WHERE id=?", (meter_id,)), "Meter not found.")
         readings = many(db, "SELECT * FROM readings WHERE meter=? ORDER BY on_date DESC,id DESC LIMIT 90", (meter_id,))
@@ -585,7 +597,7 @@ def meter_history(meter_id: int, user=Depends(session)):
 
 
 @app.get("/api/monthly-readings")
-def monthly_meter_readings(month: str | None = None, user=Depends(session)):
+def monthly_meter_readings(month: str | None = None, user=Depends(property_user)):
     with database() as db:
         db.execute("BEGIN")
         return ledger.monthly_readings(db, month if month is not None else today().isoformat()[:7])
@@ -608,14 +620,14 @@ def replace_meter(meter_id: int, body: dict, user=Depends(owner)):
 
 
 @app.get("/api/meters/{meter_id}/sticker")
-def meter_sticker(meter_id: int, user=Depends(session)):
+def meter_sticker(meter_id: int, user=Depends(property_user)):
     with database() as db:
         require(one(db, "SELECT id FROM meters WHERE id=?", (meter_id,)), "Meter not found.")
     return Response(media.sticker(meter_id), media_type="image/png")
 
 
 @app.post("/api/readings")
-def save_reading(body: dict, user=Depends(session)):
+def save_reading(body: dict, user=Depends(property_user)):
     with database(write=True) as db:
         return {"id": ledger.save_daily(db, body, user["username"])}
 
@@ -628,7 +640,7 @@ def correct_reading(reading_id: int, body: dict, user=Depends(owner)):
 
 
 @app.post("/api/scan/{kind}")
-def scan(kind: str, body: dict, user=Depends(session)):
+def scan(kind: str, body: dict, user=Depends(property_user)):
     choice(kind, ("identity", "meter", "qr"), "Scan type")
     if kind == "identity" and user["role"] != "owner":
         raise AccessError("Owner access is required.", 403)
@@ -641,7 +653,7 @@ def scan(kind: str, body: dict, user=Depends(session)):
 
 
 @app.get("/api/photos/{photo_id}")
-def photo(photo_id: int, user=Depends(session)):
+def photo(photo_id: int, user=Depends(property_user)):
     with database() as db:
         picture = require(one(db, "SELECT kind,jpg FROM photos WHERE id=?", (photo_id,)), "Photo not found.")
     if picture["kind"] != "meter" and user["role"] != "owner":
@@ -864,7 +876,7 @@ def monthly_expenses(month: str | None = None, user=Depends(owner)):
 
 @app.get("/api/backup")
 def download_backup(user=Depends(owner)):
-    file = backup.create_backup()
+    file = backup.create_backup(include_accounts=False)
     return FileResponse(file, media_type="application/vnd.sqlite3", filename=f"roomrent-{today()}.sqlite3",
                         background=BackgroundTask(file.unlink, missing_ok=True))
 

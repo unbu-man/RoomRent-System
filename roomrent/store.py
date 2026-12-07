@@ -54,11 +54,49 @@ def database(write=False):
         db.close()
 
 
+def migrate_account_roles(db):
+    account_schema = "SELECT sql FROM sqlite_schema WHERE name='accounts' AND type='table'"
+    if "'developer'" in db.execute(account_schema).fetchone()["sql"]:
+        return
+    db.execute("PRAGMA foreign_keys = OFF")
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        if "'developer'" not in db.execute(account_schema).fetchone()["sql"]:
+            db.execute("""
+                CREATE TABLE accounts_new (
+                    id INTEGER PRIMARY KEY,
+                    username TEXT NOT NULL UNIQUE,
+                    name TEXT NOT NULL,
+                    role TEXT NOT NULL CHECK (role IN ('owner', 'staff', 'developer')),
+                    password_salt BLOB,
+                    password_hash BLOB,
+                    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+                    recovery_hash TEXT,
+                    recovery_expires INTEGER
+                )
+            """)
+            db.execute("""
+                INSERT INTO accounts_new(id,username,name,role,password_salt,password_hash,active,recovery_hash,recovery_expires)
+                SELECT id,username,name,role,password_salt,password_hash,active,recovery_hash,recovery_expires FROM accounts
+            """)
+            db.execute("DROP TABLE accounts")
+            db.execute("ALTER TABLE accounts_new RENAME TO accounts")
+            if db.execute("PRAGMA foreign_key_check").fetchone():
+                raise sqlite3.IntegrityError("Account migration failed the foreign key check.")
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.execute("PRAGMA foreign_keys = ON")
+
+
 def initialize():
     with database() as db:
         os.chmod(db_path(), 0o600)
         db.execute("PRAGMA journal_mode = WAL")
         db.executescript(Path(__file__).with_name("schema.sql").read_text())
+        migrate_account_roles(db)
         db.execute("BEGIN IMMEDIATE")
         if "gender" not in {column["name"] for column in db.execute("PRAGMA table_info(tenants)")}:
             db.execute("ALTER TABLE tenants ADD COLUMN gender TEXT NOT NULL DEFAULT ''")

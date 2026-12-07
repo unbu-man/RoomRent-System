@@ -58,6 +58,8 @@ const charges = [...utilityKeys, "wifi", "trash"];
 const rentalFloors = ["ground", "upper"];
 const currencies = [["USD", "USD"], ["KHR", "KHR"]];
 const owner = () => state.session?.role === "owner";
+const developer = () => state.session?.role === "developer";
+const accountRoles = {developer: "Developer", owner: "Owner", staff: "Meter staff"};
 const currentDay = () => state.session.today;
 const esc = value => String(value ?? "").replace(/[&<>"']/g, character => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -133,7 +135,7 @@ function showLogin(recovery = false, previous = {}) {
   state.monthlyReadings = null;
   root.innerHTML = `<main class="login"><section class="login-card"><div class="login-heading"><span class="mark">${icon("house")}</span>${languageControl()}</div>
   <h1>${recovery ? tx("Set a new password") : "RoomRent"}</h1>
-  <p class="muted">${tx(recovery ? "Use your saved code or ask a RoomRent owner for one." : "Sign in to manage rooms and readings.")}</p>
+  <p class="muted">${tx(recovery ? "Use your saved code or ask the RoomRent Developer for one." : "Sign in to manage rooms and readings.")}</p>
   ${recovery ? `<p>${tx("If you linked Telegram, tap Recover RoomRent password in your private bot chat.")}</p>` : ""}
   <form id="login-form">
     ${input("Username", "username", previous.username, usernameFormat)}
@@ -180,21 +182,27 @@ function pageLink(id, current) {
   return `<a href="#${id}" ${current === id ? 'aria-current="page"' : ""}>${icon(glyph)}<span>${tx(title)}</span></a>`;
 }
 function shell(page, body) {
-  const primary = mainPages.filter(id => owner() || id !== "billing");
+  const primary = developer() ? ["account"] : mainPages.filter(id => owner() || id !== "billing");
   const nav = primary.map(id => pageLink(id, page)).join("");
   const phoneNav = primary.filter(id => !owner() || id !== "meters").map(id => pageLink(id, page)).join("");
   const more = owner() ? `<button type="button" data-action="more" aria-haspopup="dialog">${icon("more")}<span>${tx("More")}</span></button>` : "";
   root.innerHTML = `<div class="layout"><aside class="sidebar">
-    <a class="brand" href="#overview"><span class="mark">${icon("house")}</span><strong>RoomRent</strong></a>
+    <a class="brand" href="#${developer() ? "account" : "overview"}"><span class="mark">${icon("house")}</span><strong>RoomRent</strong></a>
     <nav class="desktop-nav" aria-label="${tx("Main navigation")}">${nav}
       ${owner() ? '<hr>' + adminPages.map(id => pageLink(id, page)).join("") : ""}</nav>
-    <footer><div><small>${tx(owner() ? "Owner" : "Meter staff")}</small>${languageControl()}</div>
+    <footer><div><small>${tx(accountRoles[state.session.role])}</small>${languageControl()}</div>
     <a class="account-link" href="#account" ${page === "account" ? 'aria-current="page"' : ""} aria-label="${tx("My account")}" title="${tx("My account")}">${icon("users")}</a>
     <button type="button" data-action="logout" aria-label="${tx("Sign out")}" title="${tx("Sign out")}">${icon("out")}</button></footer>
     </aside><main class="workspace" id="content">${body}</main>
     <nav class="mobile-nav" aria-label="${tx("Main navigation")}">${phoneNav}${more}</nav></div>`;
 }
 async function render() {
+  if (developer()) {
+    state.page = "account";
+    const [accounts, telegram] = await Promise.all([api("/api/accounts"), api("/api/account/telegram")]);
+    if (developer()) shell("account", accountView(accounts, telegram));
+    return;
+  }
   const wanted = location.hash.slice(1);
   const page = pages[wanted] && (owner() || ["overview", "rooms", "meters", "tasks", "account"].includes(wanted)) ? wanted : "overview";
   state.page = page;
@@ -202,7 +210,7 @@ async function render() {
   const readingMonth = state.readingMonth || currentDay().slice(0, 7);
   const staffHome = page === "overview" && !owner();
   const urls = {rooms: "/api/agreements", tenants: "/api/tenants", billing: "/api/invoices?include_move_in=true",
-    settings: "/api/settings", tasks: "/api/tasks", account: "/api/accounts", accounting: `/api/accounting?month=${encodeURIComponent(month)}`};
+    settings: "/api/settings", tasks: "/api/tasks", accounting: `/api/accounting?month=${encodeURIComponent(month)}`};
   const [overview, content, telegram] = await Promise.all([
     api(page === "overview" && owner() ? "/api/overview?include_actions=true" : "/api/overview"),
     staffHome ? api(`/api/monthly-readings?month=${encodeURIComponent(readingMonth)}`) :
@@ -215,7 +223,7 @@ async function render() {
   const views = {
     overview: staffHome ? monthlyReadingsView : overviewView, rooms: roomsView, tenants: tenantsView, meters: metersView,
     billing: billingView, excel: excelView, settings: settingsView, tasks: tasksView, "tenant-import": tenantImportView,
-    accounting: accountingView, account: accounts => accountView(accounts, telegram),
+    accounting: accountingView, account: () => accountView(null, telegram),
   };
   shell(page, views[page](content));
   if (page === "settings") bindFloorRentDate(content);
@@ -1554,33 +1562,36 @@ function settingsView(settings) {
     ${table(["From", ...charges.map(label)], settings.rates.map(sheet => [
       esc(sheet.effective_on), ...charges.map(key => `${esc(sheet.rates[key].rate)} ${esc(sheet.rates[key].currency)}`),
     ]), "No prices have been confirmed.")}`;
-  return head("Settings", "Set property details, payment terms, and utility prices.", link("Manage accounts", "#account")) +
+  return head("Settings", "Set property details, payment terms, and utility prices.") +
     `<div class="split even">${panel("Property and payment terms", property)}${panel("Utility and fixed fees", prices)}</div>` +
-    panel("Backups", `<p>${tx("Store the backup privately. It includes tenant records, photos and signed agreements.")}</p>`,
+    panel("Backups", `<p>${tx("The backup contains property records, photos and signed agreements. Keep it private.")}</p>`,
       link("Download backup", "/api/backup", "small"));
 }
 
 function accountView(accounts, telegram) {
   const {account_id, name, username, role} = state.session;
-  const roleName = role => role === "owner" ? "Owner" : "Meter staff";
-  const profile = detail([["Name", esc(name)], ["Username", esc(username)], ["Role", tx(roleName(role))]]) +
+  const profile = detail([["Name", esc(name)], ["Username", esc(username)], ["Role", tx(accountRoles[role])]]) +
     `<div class="actions">${action("Change password", "change-password")}${action("Generate personal recovery code", "personal-code")}</div>`;
   const rows = accounts?.map(account => [
-    esc(account.name), esc(account.username), tx(roleName(account.role)),
+    esc(account.name), esc(account.username), tx(accountRoles[account.role]),
     tx(!account.active ? "Disabled" : account.password_set ? "Active" : "Setup pending"),
     account.id === account_id ? tx("Your account") : `<div class="actions">${account.active
       ? action("Issue recovery code", "account-code", {id: account.id, classes: "small"}) : ""}
       ${action(account.active ? "Disable" : "Enable", account.active ? "disable-account" : "enable-account",
         {id: account.id, classes: "small"})}</div>`,
   ]);
-  const telegramPanel = telegram.available ? panel("Telegram recovery",
-    `<p>${tx(telegram.linked ? "Telegram is linked. Tap Recover RoomRent password in your private bot chat if you forget your password."
-      : "Link your Telegram so the bot can send you a code if you forget your password.")}</p>`,
+  const telegramNote = developer()
+    ? (telegram.linked ? "Send /start in your private bot chat to create staff or owner accounts."
+      : "Link Telegram to create accounts from your private bot chat.")
+    : (telegram.linked ? "Telegram is linked. Tap Recover RoomRent password in your private bot chat if you forget your password."
+      : "Link your Telegram so the bot can send you a code if you forget your password.");
+  const telegramPanel = telegram.available ? panel(developer() ? "Telegram account setup" : "Telegram recovery",
+    `<p>${tx(telegramNote)}</p>`,
     telegram.linked ? action("Unlink Telegram", "unlink-telegram") : action("Link Telegram", "link-telegram")) : "";
-  return head("My account") + panel("Sign-in details", profile) + telegramPanel + (rows
-    ? panel("Owner and staff accounts", table(["Name", "Username", "Role", "Status", "Action"], rows, ""),
+  return head(developer() ? "Manage accounts" : "My account") + (rows
+    ? panel("RoomRent accounts", table(["Name", "Username", "Role", "Status", "Action"], rows, ""),
       action("Add account", "add-account", {classes: "primary small", icon: "plus"}))
-    : "");
+    : "") + panel("Sign-in details", profile) + telegramPanel;
 }
 
 function showAccountCode(result, title, instructions) {
@@ -1639,7 +1650,7 @@ function linkTelegram() {
 
 async function checkTelegram() {
   const status = await api("/api/account/telegram");
-  if (status.linked) await done("Telegram recovery is linked.");
+  if (status.linked) await done("Telegram is linked.");
   else {
     const line = modal.querySelector("[data-telegram-status]");
     if (line) line.textContent = tr("Waiting for Telegram. Tap Start in the bot chat, then check again.");
@@ -1649,7 +1660,7 @@ async function checkTelegram() {
 function unlinkTelegram() {
   formDialog("Unlink Telegram", currentPassword(), "Unlink Telegram", async (_, values) => {
     await api("/api/account/telegram/unlink", values);
-    await done("Telegram recovery is unlinked.");
+    await done("Telegram is unlinked.");
   });
 }
 

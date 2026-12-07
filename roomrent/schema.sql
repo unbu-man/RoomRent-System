@@ -152,7 +152,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     id INTEGER PRIMARY KEY,
     username TEXT NOT NULL UNIQUE,
     name TEXT NOT NULL,
-    role TEXT NOT NULL CHECK (role IN ('owner', 'staff')),
+    role TEXT NOT NULL CHECK (role IN ('owner', 'staff', 'developer')),
     password_salt BLOB,
     password_hash BLOB,
     active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),

@@ -8,7 +8,7 @@ from tempfile import mkstemp
 from .store import database
 
 
-def snapshot(db, destination_dir=None):
+def snapshot(db, destination_dir=None, *, include_accounts=True):
     descriptor, filename = mkstemp(prefix="roomrent-", suffix=".sqlite3", dir=destination_dir)
     os.close(descriptor)
     path = Path(filename)
@@ -24,6 +24,10 @@ def snapshot(db, destination_dir=None):
                 target.execute("UPDATE telegram_account_links SET code_hash=NULL,expires_at=NULL,last_requested=0")
             if "telegram_account_creation" in tables:
                 target.execute("DELETE FROM telegram_account_creation")
+            if not include_accounts:
+                for table in ("telegram_account_pairings", "telegram_account_links", "accounts"):
+                    if table in tables:
+                        target.execute(f"DELETE FROM {table}")
             target.commit()
             target.execute("VACUUM")
         return path
@@ -32,9 +36,16 @@ def snapshot(db, destination_dir=None):
         raise
 
 
-def create_backup():
+def create_backup(*, include_accounts):
     with database() as db:
-        return snapshot(db)
+        return snapshot(db, include_accounts=include_accounts)
+
+
+def install_snapshot(copy, destination):
+    try:
+        os.link(copy, destination)
+    finally:
+        copy.unlink()
 
 
 def verify(db):
@@ -50,28 +61,32 @@ def restore(source, destination=None):
     with closing(sqlite3.connect(f"{source.resolve().as_uri()}?mode=ro&immutable=1", uri=True)) as db:
         verify(db)
         if destination is not None:
-            copy = snapshot(db, destination.parent)
-            try:
-                os.link(copy, destination)
-            finally:
-                copy.unlink()
+            install_snapshot(snapshot(db, destination.parent), destination)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Verify or restore a downloaded RoomRent backup.")
+    parser = argparse.ArgumentParser(description="Create, verify, or restore a RoomRent backup.")
     commands = parser.add_subparsers(dest="operation", required=True)
+    commands.add_parser("create").add_argument("destination", type=Path)
     commands.add_parser("verify").add_argument("backup", type=Path)
     restore_command = commands.add_parser("restore")
     restore_command.add_argument("backup", type=Path)
     restore_command.add_argument("new_database", type=Path)
     args = parser.parse_args()
     try:
-        restore(args.backup, getattr(args, "new_database", None))
+        if args.operation == "create":
+            with database() as db:
+                install_snapshot(snapshot(db, args.destination.parent), args.destination)
+        else:
+            restore(args.backup, getattr(args, "new_database", None))
     except FileExistsError:
         parser.exit(1, "Choose a new destination database file. The existing file was preserved.\n")
     except (OSError, ValueError, sqlite3.Error) as error:
         parser.exit(1, f"Backup operation failed: {error}\n")
-    print("Backup verified." if args.operation == "verify" else f"Backup restored to {args.new_database}")
+    if args.operation == "create":
+        print(f"Full backup saved to {args.destination}")
+    else:
+        print("Backup verified." if args.operation == "verify" else f"Backup restored to {args.new_database}")
 
 
 if __name__ == "__main__":

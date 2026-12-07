@@ -1,4 +1,5 @@
 import argparse
+import getpass
 import hashlib
 import hmac
 import os
@@ -9,6 +10,7 @@ import time
 from .store import FormError, add, choice, clean, database, many, one, require
 
 ROLES = ("owner", "staff")
+DEVELOPER = "developer"
 RESET_SECONDS = 30 * 60
 SETUP_SECONDS = 24 * 60 * 60
 PERSONAL_RECOVERY_SECONDS = 365 * SETUP_SECONDS
@@ -85,6 +87,8 @@ def create_account(db, data):
     handle = username(data.get("username"))
     if not handle:
         raise FormError("Use 3 to 40 letters, numbers, periods, hyphens or underscores for the username.")
+    if handle == DEVELOPER:
+        raise FormError("Choose a different username. Developer is reserved for server setup.")
     name = clean(data.get("name"), "Name", 80, required=True)
     role = choice(data.get("role"), ROLES, "Role")
     if one(db, "SELECT id FROM accounts WHERE username=?", (handle,)):
@@ -124,7 +128,7 @@ def recover(db, data, bot_key=None):
         SELECT a.id,CASE WHEN a.recovery_expires>? THEN a.recovery_hash END AS manual_hash,
             l.code_hash AS telegram_hash
         FROM accounts a LEFT JOIN telegram_account_links l
-            ON l.account_id=a.id AND l.bot_key=? AND l.expires_at>?
+            ON l.account_id=a.id AND l.bot_key=? AND l.expires_at>? AND a.role<>'developer'
         WHERE a.username=? AND a.active=1
     """, (now, bot_key, now, handle))
     code_hash = digest(code)
@@ -146,11 +150,42 @@ def set_active(db, account_id, active):
         db.execute("DELETE FROM telegram_account_links WHERE account_id=?", (account_id,))
 
 
+def setup_developer(db, handle, password):
+    handle = username(handle)
+    if not handle:
+        raise FormError("Use 3 to 40 letters, numbers, periods, hyphens or underscores for the username.")
+    if not valid_password(password, 12):
+        raise FormError("Enter a password of 12 to 512 characters.")
+    if one(db, "SELECT id FROM accounts WHERE role=?", (DEVELOPER,)):
+        raise FormError("A Developer account already exists. Use recovery-code if you forgot its password.")
+    if one(db, "SELECT id FROM accounts WHERE username=?", (handle,)):
+        raise FormError("This username is already in use. Choose a different Developer username.")
+    db.execute("INSERT INTO accounts(username,name,role,password_salt,password_hash) VALUES (?,?,?,?,?)",
+               (handle, "Developer", DEVELOPER, *credentials(password)))
+    return handle
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Issue a RoomRent password recovery code from the server.")
-    parser.add_argument("operation", choices=["recovery-code"])
-    parser.add_argument("username", help="The RoomRent username")
+    parser = argparse.ArgumentParser(description="Manage RoomRent sign-in recovery and Developer setup from the server.")
+    operations = parser.add_subparsers(dest="operation", required=True)
+    setup = operations.add_parser("setup-developer", help="Create the Developer account")
+    setup.add_argument("username", nargs="?", default=DEVELOPER, help="Username for the Developer account")
+    recovery = operations.add_parser("recovery-code", help="Issue a password recovery code")
+    recovery.add_argument("username", help="The RoomRent username")
     args = parser.parse_args()
+    if args.operation == "setup-developer":
+        try:
+            if not os.isatty(0):
+                raise FormError("Run Developer setup from an interactive terminal.")
+            password = getpass.getpass("New Developer password: ")
+            password = confirmed_password({"new_password": password,
+                                           "confirm_password": getpass.getpass("Confirm Developer password: ")})
+            with database(write=True) as db:
+                handle = setup_developer(db, args.username, password)
+        except (FormError, EOFError, KeyboardInterrupt) as error:
+            parser.exit(1, f"{error or 'Developer setup cancelled.'}\n")
+        print(f"Developer account ready. Sign in as {handle}.")
+        return
     try:
         with database(write=True) as db:
             account = require(one(db, "SELECT id FROM accounts WHERE username=?", (username(args.username),)),

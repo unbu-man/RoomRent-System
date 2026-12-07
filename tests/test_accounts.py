@@ -1,5 +1,6 @@
 import os
 import secrets
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -10,7 +11,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from roomrent import tasks, telegram_recovery
+from roomrent import accounts, backup, tasks, telegram_recovery
 from roomrent.accounts import digest
 from roomrent.app import app
 from roomrent.store import database
@@ -39,22 +40,40 @@ class AccountWorkflows(unittest.TestCase):
         })
         self.assertEqual(response.status_code, expected, response.text)
 
-    def test_owner_and_staff_setup_recovery_permissions_and_disabling(self):
+    def test_developer_manages_accounts_and_owners_and_staff_keep_property_permissions(self):
         owner = self.enterContext(TestClient(app))
+        developer = TestClient(app)
         staff = TestClient(app)
         new_owner = TestClient(app)
+        self.addCleanup(developer.close)
         self.addCleanup(staff.close)
         self.addCleanup(new_owner.close)
         owner_csrf = self.sign_in(owner, "owner", self.password)
+        developer_password = secrets.token_urlsafe()
+        with database(write=True) as db:
+            accounts.setup_developer(db, "project.dev", developer_password)
+        developer_csrf = self.sign_in(developer, "project.dev", developer_password)
+        self.assertEqual(owner.get("/api/accounts").status_code, 403)
+        self.assertEqual(owner.get("/api/session").json()["username"], "owner")
+        for path in ("/api/overview", "/api/tasks", "/api/tenants", "/api/settings",
+                     "/api/backup", "/api/monthly-readings", "/api/photos/1", "/api/meters/1/history"):
+            self.assertEqual(developer.get(path).status_code, 403, path)
+        self.assertEqual(developer.post("/api/readings", headers=developer_csrf, json={}).status_code, 403)
         create = {"name": "Meter reader", "username": "MeTer.Reader", "role": "staff",
-                  "current_password": self.password}
+                  "current_password": developer_password}
         self.assertEqual(owner.post("/api/accounts", headers=owner_csrf, json={
+            **create, "current_password": self.password,
+        }).status_code, 403)
+        self.assertEqual(developer.post("/api/accounts", headers=developer_csrf, json={
             **create, "current_password": "wrong",
         }).status_code, 422)
-        response = owner.post("/api/accounts", headers=owner_csrf, json=create)
+        self.assertEqual(developer.post("/api/accounts", headers=developer_csrf, json={
+            **create, "role": "developer",
+        }).status_code, 422)
+        response = developer.post("/api/accounts", headers=developer_csrf, json=create)
         self.assertEqual(response.status_code, 200, response.text)
         setup = response.json()
-        rows = owner.get("/api/accounts").json()
+        rows = developer.get("/api/accounts").json()
         self.assertNotIn(setup["code"], str(rows))
         self.assertNotIn("password_hash", str(rows))
         target = next(account for account in rows if account["username"] == setup["username"])
@@ -67,7 +86,7 @@ class AccountWorkflows(unittest.TestCase):
         self.assertEqual(staff.get("/api/settings").status_code, 403)
         self.assertEqual(staff.post("/api/accounts", headers=staff_csrf, json=create).status_code, 403)
 
-        response = owner.post("/api/accounts", headers=owner_csrf, json={
+        response = developer.post("/api/accounts", headers=developer_csrf, json={
             **create, "name": "Second owner", "username": "second.owner", "role": "owner",
         })
         self.assertEqual(response.status_code, 200, response.text)
@@ -76,31 +95,68 @@ class AccountWorkflows(unittest.TestCase):
         self.assertEqual(new_owner.get("/api/settings").status_code, 200)
 
         path = f"/api/accounts/{target['id']}/recovery-code"
-        authorization = {"current_password": self.password}
-        response = owner.post(path, headers=owner_csrf, json=authorization)
+        authorization = {"current_password": developer_password}
+        self.assertEqual(owner.post(path, headers=owner_csrf, json={"current_password": self.password}).status_code, 403)
+        self.assertEqual(owner.put(f"/api/accounts/{target['id']}/status", headers=owner_csrf, json={
+            "current_password": self.password, "active": False,
+        }).status_code, 403)
+        response = developer.post(path, headers=developer_csrf, json=authorization)
         self.assertEqual(response.status_code, 200, response.text)
         old_code = response.json()["code"]
         with database(write=True) as db:
             db.execute("UPDATE accounts SET recovery_expires=0 WHERE id=?", (target["id"],))
         self.reset(staff, "meter.reader", old_code, self.password, 422)
-        response = owner.post(path, headers=owner_csrf, json=authorization)
+        response = developer.post(path, headers=developer_csrf, json=authorization)
         self.assertEqual(response.status_code, 200, response.text)
         new_password = secrets.token_urlsafe()
         self.reset(staff, "meter.reader", response.json()["code"], new_password)
         self.assertEqual(staff.get("/api/session").status_code, 401)
         self.sign_in(staff, "meter.reader", self.password, 401)
         self.sign_in(staff, "meter.reader", new_password)
-        response = owner.put(f"/api/accounts/{target['id']}/status", headers=owner_csrf, json={
+        response = developer.put(f"/api/accounts/{target['id']}/status", headers=developer_csrf, json={
             **authorization, "active": False,
         })
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(staff.get("/api/session").status_code, 401)
         self.sign_in(staff, "meter.reader", new_password, 401)
-        owner_id = owner.get("/api/session").json()["account_id"]
-        response = owner.put(f"/api/accounts/{owner_id}/status", headers=owner_csrf, json={
+        developer_id = developer.get("/api/session").json()["account_id"]
+        response = developer.put(f"/api/accounts/{developer_id}/status", headers=developer_csrf, json={
             **authorization, "active": False,
         })
         self.assertEqual(response.status_code, 422, response.text)
+        response = owner.get("/api/backup")
+        self.assertEqual(response.status_code, 200, response.text[:200] if response.status_code != 200 else "")
+        path = Path(os.environ["ROOMRENT_DB"]).with_name("property-backup.sqlite3")
+        path.write_bytes(response.content)
+        backup.restore(path)
+        with sqlite3.connect(path) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM accounts").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM telegram_account_links").fetchone()[0], 0)
+        self.assertNotIn(b"project.dev", response.content)
+
+    def test_developer_migration_preserves_existing_accounts_and_links(self):
+        schema = (Path(__file__).resolve().parents[1] / "roomrent" / "schema.sql").read_text()
+        with database() as db:
+            db.executescript(schema.replace("('owner', 'staff', 'developer')", "('owner', 'staff')", 1))
+        accounts.bootstrap()
+        old_session = secrets.token_urlsafe()
+        with database(write=True) as db:
+            account_id = db.execute("SELECT id FROM accounts WHERE username='owner'").fetchone()[0]
+            db.execute("INSERT INTO telegram_account_links(account_id,bot_key,chat_id) VALUES (?, 'configured', 12345)",
+                       (account_id,))
+            db.execute("INSERT INTO sessions(token,role,csrf,expires_at,account_id) VALUES (?,?,?,?,?)",
+                       (digest(old_session), "owner", "old-csrf", int(time.time()) + 60, account_id))
+        client = self.enterContext(TestClient(app))
+        client.cookies.set("roomrent_session", old_session)
+        self.assertEqual(client.get("/api/session").json()["account_id"], account_id)
+        with database(write=True) as db:
+            self.assertIsNone(db.execute("PRAGMA foreign_key_check").fetchone())
+            self.assertEqual(db.execute("SELECT account_id FROM telegram_account_links").fetchone()[0], account_id)
+            accounts.setup_developer(db, "developer", self.password)
+            with self.assertRaisesRegex(accounts.FormError, "already exists"):
+                accounts.setup_developer(db, "other.developer", self.password)
+        self.sign_in(client, "developer", self.password)
+        self.assertEqual(client.get("/api/accounts").status_code, 200)
 
     def test_existing_database_migrates_and_owner_can_recover_using_saved_code_or_cli(self):
         legacy_cookie = secrets.token_urlsafe()
@@ -192,7 +248,7 @@ class AccountWorkflows(unittest.TestCase):
         self.assertFalse(client.get("/api/account/telegram").json()["linked"])
         self.reset(client, "owner", code, self.password, 422)
 
-    def test_linked_owner_can_create_staff_and_owner_accounts_in_the_bot(self):
+    def test_only_the_linked_developer_can_create_accounts_in_the_bot(self):
         client = self.enterContext(TestClient(app))
         self.enterContext(patch.dict(os.environ, {
             "ROOMRENT_TELEGRAM_TOKEN": "12345678:" + "x" * 30,
@@ -204,7 +260,8 @@ class AccountWorkflows(unittest.TestCase):
         telegram = self.enterContext(patch.object(tasks, "telegram_call"))
         bot_key = tasks.telegram_bot_key()
         with database(write=True) as db:
-            for name, chat_id in (("owner", 12345), ("staff", 12346)):
+            accounts.setup_developer(db, "developer", self.password)
+            for name, chat_id in (("developer", 12345), ("staff", 12346), ("owner", 12347)):
                 db.execute("""
                     INSERT INTO telegram_account_links (account_id,bot_key,chat_id)
                     SELECT id,?,? FROM accounts WHERE username=?
@@ -218,12 +275,17 @@ class AccountWorkflows(unittest.TestCase):
 
         receive("/start")
         buttons = telegram.call_args.args[1]["reply_markup"]["keyboard"]
-        self.assertEqual([entry["text"] for entry in buttons[1]], list(telegram_recovery.CREATE_BUTTONS))
-        receive("/start", 12346)
-        self.assertEqual(telegram.call_args.args[1]["reply_markup"]["keyboard"],
-                         [[{"text": telegram_recovery.RECOVER_BUTTON}]])
-        receive("Create owner account", 12346)
-        self.assertIn("Only RoomRent owners", telegram.call_args.args[1]["text"])
+        self.assertEqual([entry["text"] for entry in buttons[0]], list(telegram_recovery.CREATE_BUTTONS))
+        receive("/recover")
+        self.assertIn("RoomRent server terminal", telegram.call_args.args[1]["text"])
+        with database() as db:
+            self.assertIsNone(db.execute("SELECT code_hash FROM telegram_account_links WHERE chat_id=12345").fetchone()[0])
+        for chat_id in (12346, 12347):
+            receive("/start", chat_id)
+            self.assertEqual(telegram.call_args.args[1]["reply_markup"]["keyboard"],
+                             [[{"text": telegram_recovery.RECOVER_BUTTON}]])
+            receive("Create owner account", chat_id)
+            self.assertIn("Only the RoomRent Developer", telegram.call_args.args[1]["text"])
         telegram.reset_mock()
         receive("rogue.staff No creation", 12346)
         receive("Create owner account", -98765, "group")
@@ -248,5 +310,5 @@ class AccountWorkflows(unittest.TestCase):
             self.assertEqual(client.get("/api/session").json()["role"], role)
 
         with database() as db:
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM accounts").fetchone()[0], 4)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM accounts").fetchone()[0], 5)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM telegram_staff_groups").fetchone()[0], 0)
