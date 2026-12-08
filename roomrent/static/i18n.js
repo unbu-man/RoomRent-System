@@ -446,6 +446,8 @@ const khmer = {
   "Tap below the first digit.": "ចុចជ្រុងខាងក្រោមខ្ទង់ទីមួយ។",
   "Zoom in": "ពង្រីក",
   "Zoom in ({level}×)": "ពង្រីក ({level}×)",
+  "Finding the black meter digits…": "កំពុងរកលេខពណ៌ខ្មៅលើកុងទ័រ…",
+  "Could not find the digit row. Take a closer photo or frame the digits.": "រកមិនឃើញជួរលេខ។ ថតរូបឱ្យជិតជាងមុន ឬដាក់លេខក្នុងប្រអប់។",
   "Five black digits only": "អានតែលេខពណ៌ខ្មៅទាំងប្រាំ",
   "Center the five black digits in the green box, then scan.": "ដាក់លេខពណ៌ខ្មៅទាំងប្រាំនៅកណ្ដាលប្រអប់ពណ៌បៃតង រួចស្កេន។",
   "Possible reading": "លេខដែលអាចអានបាន",

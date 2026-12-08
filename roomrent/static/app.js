@@ -1058,6 +1058,7 @@ function captureMeter(form, key = "display", field = "value") {
   const scanButton = find("scan-closeup");
   const guide = find("meter-guide");
   const blackDigits = find("black-digits");
+  const meterKind = byName(form, "kind");
   const resultLabel = find("meter-result-label");
   const detection = find("meter-detection");
   const crop = find("meter-crop");
@@ -1149,15 +1150,18 @@ function captureMeter(form, key = "display", field = "value") {
     scanning = true;
     updateSelection();
     const version = ++scanVersion;
-    note.textContent = tr(corners ? "Reading the digit window…" : "Looking for an outlined digit window…");
+    const blackOnly = blackDigits.checked;
+    note.textContent = tr(corners ? "Reading the digit window…"
+      : blackOnly ? "Finding the black meter digits…" : "Looking for an outlined digit window…");
     try {
       const result = await api("/api/scan/meter", corners
-        ? {photo: meterImage(false), corners, black_digits: blackDigits.checked}
-        : {photo: meterImage(false), find_window: true});
+        ? {photo: meterImage(false), corners, black_digits: blackOnly}
+        : {photo: meterImage(false), find_window: true, black_digits: blackOnly});
       if (version !== scanVersion) return;
       if (!result.preview) {
         scanning = false;
         selectWindow();
+        if (blackOnly) note.textContent = tr("Could not find the digit row. Take a closer photo or frame the digits.");
         return;
       }
       editor.hidden = true;
@@ -1251,6 +1255,7 @@ function captureMeter(form, key = "display", field = "value") {
     if (!current()) return "";
     canvas.width = photo.naturalWidth;
     canvas.height = photo.naturalHeight;
+    blackDigits.checked = (meterKind?.value ?? key) === "electricity";
     await scanWindow();
   }, () => {
     scanVersion++;

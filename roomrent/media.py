@@ -17,7 +17,7 @@ import zxingcpp
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 from playwright.sync_api import Error as BrowserError, sync_playwright
 
-from .meter_digits import FIVE_DIGITS, suggest_five_digits, trim_red_wheel
+from .meter_digits import FIVE_DIGITS, find_black_register, suggest_five_digits, trim_red_wheel
 from .store import MAX_PHOTO_BYTES, FormError, money_text, one, photo_bytes, photo_mime_type, require
 
 KHMER_DIGITS = str.maketrans("០១២៣៤៥៦៧៨៩", "0123456789")
@@ -163,8 +163,12 @@ def ocr(value, kind, *, corners=None, find_window=False, black_digits=False):
     automatic = kind == "meter" and corners is None and find_window is True
     focused = kind == "meter" and (corners is not None or automatic)
     image = Image.open(io.BytesIO(photo_bytes(value, lossless=focused)))
+    located_register = False
     if automatic:
-        corners = outline_corners(image)
+        if black_digits is True:
+            corners = find_black_register(image)
+            located_register = corners is not None
+        corners = corners or outline_corners(image)
         if corners is None:
             return {"suggestions": []}
     if focused:
@@ -174,7 +178,10 @@ def ocr(value, kind, *, corners=None, find_window=False, black_digits=False):
             if not automatic:
                 raise
             return {"suggestions": []}
-        return focused_meter_ocr(window, corners, automatic, black_digits is True)
+        result = focused_meter_ocr(window, corners, automatic and not located_register, black_digits is True)
+        if located_register and result["suggestions"]:
+            result["tentative"] = True
+        return result
 
     gray = ImageOps.autocontrast(ImageOps.grayscale(image))
     scans = (("11", gray),) if kind == "identity" else (("6", gray), ("7", gray))

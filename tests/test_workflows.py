@@ -632,6 +632,34 @@ class RentWorkflow(unittest.TestCase):
         self.assertEqual(result["suggestions"], ["00139.6"])
         self.assertEqual([call.args[0][4] for call in run.call_args_list], ["6", "7"])
 
+    def test_electricity_scan_finds_five_black_digits_in_a_full_photo(self):
+        if not shutil.which("tesseract"):
+            self.skipTest("Tesseract is not installed.")
+        self.login("staff")
+        image = Image.new("RGB", (900, 650), "#ddd")
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((210, 241, 452, 294), fill="#222")
+        draw.rectangle((453, 241, 612, 294), fill="#99322a")
+        draw.text((307, 244), "02787", font=ImageFont.truetype("DejaVuSans.ttf", 34), fill="white")
+        draw.text((470, 244), "6", font=ImageFont.truetype("DejaVuSans.ttf", 34), fill="white")
+        draw.text((319, 338), "88219", font=ImageFont.truetype("DejaVuSans.ttf", 36), fill="black")
+
+        def scan(image):
+            output = io.BytesIO()
+            image.save(output, "PNG")
+            return self.write("/api/scan/meter", {
+                "photo": data_url(output.getvalue(), "image/png"),
+                "find_window": True,
+                "black_digits": True,
+            })
+
+        result = scan(image)
+        self.assertIs(result.get("tentative"), True)
+        self.assertEqual(result["suggestions"], ["02787"])
+        self.assertIn("preview", result)
+        draw.rectangle((210, 241, 452, 294), fill="#ddd")
+        self.assertEqual(scan(image), {"suggestions": []})
+
     def test_black_digit_scan_omits_the_red_wheel_and_returns_a_review_suggestion(self):
         self.login("staff")
         image = Image.new("RGB", (500, 120), "#262626")
