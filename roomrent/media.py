@@ -17,7 +17,10 @@ import zxingcpp
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 from playwright.sync_api import Error as BrowserError, sync_playwright
 
-from .meter_digits import FIVE_DIGITS, clean_digit_window, find_black_register, suggest_five_digits, trim_red_wheel
+from .meter_digits import (
+    FIVE_DIGITS, clean_digit_window, find_black_register, find_water_registers,
+    read_electricity_digits, read_water_digits, suggest_five_digits, trim_red_wheel,
+)
 from .store import MAX_PHOTO_BYTES, FormError, money_text, one, photo_bytes, photo_mime_type, require
 
 KHMER_DIGITS = str.maketrans("០១២៣៤៥៦៧៨៩", "0123456789")
@@ -159,10 +162,15 @@ def meter_window(image, corners):
                            Image.Transform.QUAD, quad, Image.Resampling.BICUBIC)
 
 
-def ocr(value, kind, *, corners=None, find_window=False, black_digits=False):
+def ocr(value, kind, *, corners=None, find_window=False, black_digits=False, meter_kind=None):
     automatic = kind == "meter" and corners is None and find_window is True
     focused = kind == "meter" and (corners is not None or automatic)
     image = Image.open(io.BytesIO(photo_bytes(value, lossless=focused)))
+    if automatic and meter_kind == "water":
+        if result := scan_water_register(image):
+            return result
+    if automatic and meter_kind == "electricity":
+        black_digits = True
     located_register = False
     if automatic:
         if black_digits is True:
@@ -178,8 +186,15 @@ def ocr(value, kind, *, corners=None, find_window=False, black_digits=False):
             if not automatic:
                 raise
             return {"suggestions": []}
+        if located_register and meter_kind == "electricity":
+            digits = trim_red_wheel(window)
+            preview = clean_digit_window(digits)
+            reading, confident = read_electricity_digits(digits, preview)
+            if reading:
+                return meter_preview(preview, corners, [reading],
+                                     confident=confident, tentative=not confident)
         result = focused_meter_ocr(window, corners, automatic and not located_register, black_digits is True)
-        if located_register and result["suggestions"]:
+        if (located_register or (automatic and meter_kind)) and result["suggestions"]:
             result["tentative"] = True
         return result
 
@@ -196,6 +211,35 @@ def ocr(value, kind, *, corners=None, find_window=False, black_digits=False):
     except FormError as error:
         return {"suggestions": [], "message": str(error)}
     return detected
+
+
+def scan_water_register(image):
+    candidates = []
+    for corners in find_water_registers(image):
+        try:
+            window = meter_window(image, corners)
+        except FormError:
+            continue
+        for preview, points in ((window, corners), (window.transpose(Image.Transpose.ROTATE_180), corners[2:] + corners[:2])):
+            reading, clear, support = read_water_digits(preview)
+            candidates.append((clear, support, reading, preview, points))
+    if not candidates:
+        return None
+
+    clear, _, reading, preview, points = max(candidates, key=lambda hit: (hit[0], hit[1]))
+    alternatives = {hit[2] for hit in candidates if hit[2] is not None}
+    confident = clear and len(alternatives) == 1
+    suggestions = [reading] if reading and len(alternatives) == 1 else []
+    return meter_preview(clean_digit_window(preview), points, suggestions,
+                         confident=confident, tentative=bool(suggestions) and not confident)
+
+
+def meter_preview(image, corners, suggestions, **extra):
+    output = io.BytesIO()
+    image.save(output, "JPEG", quality=92)
+    return {**extra, "suggestions": suggestions,
+            "preview": "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode("ascii"),
+            "corners": corners}
 
 
 def focused_meter_ocr(window, corners, automatic, black_digits=False):
@@ -241,13 +285,7 @@ def focused_meter_ocr(window, corners, automatic, black_digits=False):
     else:
         preview = preview.filter(ImageFilter.UnsharpMask(radius=1.5, percent=100, threshold=3))
 
-    output = io.BytesIO()
-    preview.save(output, "JPEG", quality=92)
-    return {
-        **extra, "suggestions": suggestions,
-        "preview": "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode("ascii"),
-        "corners": corners[2:] + corners[:2] if orientation else corners,
-    }
+    return meter_preview(preview, corners[2:] + corners[:2] if orientation else corners, suggestions, **extra)
 
 
 def scan_text(scans, kind, *, require_confidence=False):

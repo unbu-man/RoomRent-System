@@ -656,21 +656,50 @@ class RentWorkflow(unittest.TestCase):
         draw.text((470, 244), "6", font=ImageFont.truetype("DejaVuSans.ttf", 34), fill="white")
         draw.text((319, 338), "88219", font=ImageFont.truetype("DejaVuSans.ttf", 36), fill="black")
 
-        def scan(image):
+        def scan(image, **options):
             output = io.BytesIO()
             image.save(output, "PNG")
             return self.write("/api/scan/meter", {
                 "photo": data_url(output.getvalue(), "image/png"),
                 "find_window": True,
-                "black_digits": True,
+                **options,
             })
 
-        result = scan(image)
+        result = scan(image, black_digits=True)
         self.assertIs(result.get("tentative"), True)
         self.assertEqual(result["suggestions"], ["02787"])
         self.assertIn("preview", result)
+        result = scan(image, meter_kind="electricity")
+        self.assertEqual(result["suggestions"], ["02787"])
+        self.assertIn("confident", result)
         draw.rectangle((210, 241, 452, 294), fill="#ddd")
-        self.assertEqual(scan(image), {"suggestions": []})
+        self.assertEqual(scan(image, meter_kind="electricity"), {"suggestions": []})
+
+    def test_water_scan_straightens_a_full_photo_and_keeps_leading_zeros(self):
+        self.login("staff")
+        image = Image.new("RGB", (840, 680), "#b5a88c")
+        draw = ImageDraw.Draw(image)
+        draw.ellipse((180, 100, 660, 580), fill="#7c7364", outline="#ae9051", width=30)
+        draw.rectangle((275, 216, 565, 310), outline="#1c1c1c", width=6)
+        draw.rectangle((287, 227, 554, 300), fill="#181818")
+        draw.text((310, 227), "0032", font=ImageFont.truetype("DejaVuSans.ttf", 62), fill="white")
+        draw.text((310, 350), "8999", font=ImageFont.truetype("DejaVuSans.ttf", 38), fill="#222")
+        turned = image.rotate(58, expand=True, fillcolor="#b5a88c")
+        output = io.BytesIO()
+        turned.save(output, "PNG")
+        body = {"photo": data_url(output.getvalue(), "image/png"), "find_window": True, "meter_kind": "water"}
+        result = self.write("/api/scan/meter", body)
+        self.assertEqual(result["suggestions"], ["0032"])
+        self.assertIs(result["confident"], True)
+        self.assertIn("preview", result)
+
+    def test_rolling_water_digits_require_review(self):
+        crop = Image.new("RGB", (320, 110))
+        upper = [("0089", .98)] * 6
+        lower = [("0090", .98)] * 6
+        with patch.object(meter_digits, "digit_predictions", side_effect=[upper, lower]):
+            _, confident, _ = meter_digits.read_water_digits(crop)
+        self.assertFalse(confident)
 
     def test_black_digit_scan_omits_the_red_wheel_and_returns_a_review_suggestion(self):
         self.login("staff")

@@ -832,7 +832,7 @@ function meterPhotoBox(key = "display") {
   return `<div class="scan-zone meter-scan" data-scan-box="${esc(key)}">
     <div class="actions photo-actions">${picker("Take photo", 'capture="environment"')}${picker("Upload photo")}
       <button type="button" class="btn small" data-remove-picture hidden>${tx("Remove photo")}</button></div>
-    <small class="meter-scan-note" aria-live="polite" data-scan-note>${tx("Photo optional. Include the decimal digits.")}</small>
+    <small class="meter-scan-note" aria-live="polite" data-scan-note>${tx("Photo optional. Keep the digit window in focus.")}</small>
     <div data-meter-window hidden>
       <label class="inline"><input type="checkbox" data-black-digits> ${tx("Five black digits only")}</label>
       <div class="actions photo-actions">
@@ -1043,8 +1043,11 @@ function openReading(id, day = currentDay(), context = null) {
     if (!current()) return "";
     if (context && hit.id !== context.meter.id) throw Error("This sticker is for a different meter.");
     byName(form, "room").value = hit.room;
-    byName(form, "kind").value = hit.kind;
-    summarize();
+    const kind = byName(form, "kind");
+    if (kind.value !== hit.kind) {
+      kind.value = hit.kind;
+      kind.dispatchEvent(new Event("change"));
+    } else summarize();
     return tr("Room {room} · {meter} selected.", {room: hit.room, meter: label(hit.kind)});
   });
   const meterImage = captureMeter(form);
@@ -1064,6 +1067,7 @@ function captureMeter(form, key = "display", field = "value") {
   const guide = find("meter-guide");
   const blackDigits = find("black-digits");
   const meterKind = byName(form, "kind");
+  const selectedKind = () => meterKind?.value ?? key;
   const resultLabel = find("meter-result-label");
   const detection = find("meter-detection");
   const crop = find("meter-crop");
@@ -1083,6 +1087,18 @@ function captureMeter(form, key = "display", field = "value") {
   let detectedCorners = null;
   let scanning = false;
   let scanVersion = 0;
+  let photoReady = false;
+  let photoReading = null;
+
+  function clearPhotoReading() {
+    if (photoReading !== null && reading.value === photoReading) reading.value = "";
+    photoReading = null;
+  }
+
+  function fillReading(digits) {
+    reading.value = digits;
+    photoReading = digits;
+  }
 
   function paint() {
     const context = canvas.getContext("2d");
@@ -1153,38 +1169,44 @@ function captureMeter(form, key = "display", field = "value") {
 
   async function scanWindow(corners = null) {
     scanning = true;
+    clearPhotoReading();
+    clearResult();
     updateSelection();
     const version = ++scanVersion;
     const blackOnly = blackDigits.checked;
     note.textContent = tr(corners ? "Reading the digit window…"
-      : blackOnly ? "Finding the black meter digits…" : "Looking for an outlined digit window…");
+      : "Finding the meter digits…");
     try {
       const result = await api("/api/scan/meter", corners
         ? {photo: meterImage(false), corners, black_digits: blackOnly}
-        : {photo: meterImage(false), find_window: true, black_digits: blackOnly});
+        : {photo: meterImage(false), find_window: true, meter_kind: selectedKind()});
       if (version !== scanVersion) return;
       if (!result.preview) {
         scanning = false;
         selectWindow();
-        if (blackOnly) note.textContent = tr("Could not find the digit row. Take a closer photo or frame the digits.");
+        note.textContent = tr("Could not find the digit row. Take a closer photo or frame the digits.");
         return;
       }
       editor.hidden = true;
       photo.hidden = true;
       crop.src = result.preview;
       detectedCorners = result.corners;
-      value.textContent = result.suggestions?.[0] || "";
-      const found = !!value.textContent;
-      if (!found) value.textContent = tr("Reading unavailable");
+      const digits = result.suggestions?.[0] || "";
+      const found = Boolean(digits);
+      const clear = found && result.confident === true;
+      if (clear && !reading.value) fillReading(digits);
+      const inForm = clear && digits === reading.value;
+      value.textContent = digits || tr("Reading unavailable");
       resultLabel.textContent = tr(result.tentative ? "Possible reading" : "Detected reading");
-      useReading.hidden = !found;
-      enterReading.hidden = found && !result.tentative;
+      useReading.hidden = !found || inForm;
+      enterReading.hidden = Boolean(clear);
       detection.hidden = false;
-      const scanNote = result.tentative ? "Check all five digits in the photo before using this reading."
-        : found ? "Compare the reading with the close-up before saving."
+      const scanNote = inForm ? "Reading filled in. You can edit it before saving."
+        : clear ? "Reading detected. Your entered value is still in the form."
+        : found ? "Check the digits in the close-up before using this reading."
         : "Could not confirm the digits. Enter the reading manually or take a closer photo.";
       note.textContent = localizeIssue(result.message || scanNote);
-      detection.scrollIntoView({block: "nearest"});
+      if (!clear) detection.scrollIntoView({block: "nearest"});
     } catch (error) {
       if (version !== scanVersion) return;
       scanning = false;
@@ -1249,25 +1271,37 @@ function captureMeter(form, key = "display", field = "value") {
     if (scanning || !detectedCorners) return;
     scanWindow(detectedCorners.slice(2).concat(detectedCorners.slice(0, 2)));
   });
+  reading.addEventListener("input", () => { photoReading = null; });
   enterReading.addEventListener("click", () => reading.focus());
   useReading.addEventListener("click", () => {
-    reading.value = value.textContent;
+    fillReading(value.textContent);
     note.textContent = tr("Reading copied. You can edit it before saving.");
   });
+
+  function scanSelectedMeter() {
+    blackDigits.checked = selectedKind() === "electricity";
+    blackDigits.closest("label").hidden = !blackDigits.checked;
+    return scanWindow();
+  }
 
   const meterImage = capture(form, key, async (_, current) => {
     await photo.decode();
     if (!current()) return "";
     canvas.width = photo.naturalWidth;
     canvas.height = photo.naturalHeight;
-    blackDigits.checked = (meterKind?.value ?? key) === "electricity";
-    await scanWindow();
+    photoReady = true;
+    await scanSelectedMeter();
   }, () => {
     scanVersion++;
     scanning = false;
+    photoReady = false;
     points = [];
     editor.hidden = true;
+    clearPhotoReading();
     clearResult();
+  });
+  meterKind?.addEventListener("change", () => {
+    if (photoReady) scanSelectedMeter();
   });
   return meterImage;
 }
