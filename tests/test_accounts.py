@@ -369,6 +369,9 @@ class AccountWorkflows(unittest.TestCase):
         self.assertIsNone(receive(command, -9876, "supergroup"))
         self.assertIn("already linked", receive(command, 12345)["text"])
         setup_code = check_form(receive(command, 12346), "Set RoomRent password", setup=True)
+        pending_help = receive("/help", 12346)
+        self.assertIn("Continue setting up", pending_help["text"])
+        self.assertNotIn(setup_code, pending_help["text"])
         self.assertIn("already used", receive(command, 12347)["text"])
         self.assertIn("Finish setting", receive("/users", 12346)["text"])
         self.reset(client, "new.staff", invite_code, self.password, 422)
@@ -378,7 +381,11 @@ class AccountWorkflows(unittest.TestCase):
         self.reset(client, "new.staff", setup_code, self.password, 422)
         self.sign_in(client, "new.staff", first_password)
         self.assertEqual(client.get("/api/account/telegram").json(), {"available": True, "linked": True})
-        recovery_code = check_form(receive("/recover", 12346), "Reset RoomRent password")
+        start = receive("/start", 12346)
+        self.assertIn("Reset a forgotten password", start["text"])
+        self.assertIn("tap Recover RoomRent password", start["text"])
+        self.assertEqual(receive("/help", 12346)["text"], start["text"])
+        recovery_code = check_form(receive("Recover RoomRent password", 12346), "Reset RoomRent password")
         self.reset(client, "new.staff", recovery_code, self.password)
         self.assertEqual(client.get("/api/session").status_code, 401)
         self.sign_in(client, "new.staff", first_password, 401)
@@ -417,7 +424,14 @@ class AccountWorkflows(unittest.TestCase):
         method, payload = telegram.call_args.args
         self.assertEqual((method, payload["chat_id"]), ("sendMessage", 12345))
         self.assertIn("Link Telegram", payload["text"])
+        self.assertIn("/setup CODE", payload["text"])
+        self.assertIn("Tap Set RoomRent password", payload["text"])
         self.assertNotIn("reply_markup", payload)
+        for command in ("/help", "/setup", "/setup CODE"):
+            with database() as db:
+                reply, code_hash, _ = telegram_recovery.private_reply(db, bot_key, 12345, command, int(time.time()))
+            self.assertIn("Replace CODE with the code you received", reply)
+            self.assertIsNone(code_hash)
 
     def test_only_the_linked_developer_can_manage_accounts_in_the_bot(self):
         client = self.enterContext(TestClient(app))
@@ -445,6 +459,7 @@ class AccountWorkflows(unittest.TestCase):
             }})
 
         receive("/start")
+        self.assertIn("Create an Owner or Staff account", telegram.call_args.args[1]["text"])
         buttons = telegram.call_args.args[1]["reply_markup"]["keyboard"]
         self.assertEqual([entry["text"] for entry in buttons[0]], list(telegram_recovery.CREATE_BUTTONS))
         self.assertEqual(buttons[1], [{"text": "Show users"}, {"text": "Account count"}])
@@ -478,6 +493,8 @@ class AccountWorkflows(unittest.TestCase):
         for role in ("staff", "owner"):
             handle = f"test.{role}"
             receive(f"Create {role} account")
+            receive("/help")
+            self.assertIn("Confirm account", telegram.call_args.args[1]["text"])
             receive(handle)
             self.assertIn("Send both", telegram.call_args.args[1]["text"])
             receive(f"{handle} A Test User")

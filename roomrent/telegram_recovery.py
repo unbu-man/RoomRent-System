@@ -18,6 +18,31 @@ CREATE_BUTTONS = {"Create staff account": "staff", "Create owner account": "owne
 CONFIRM_BUTTON = "Confirm account"
 CANCEL_BUTTON = "Cancel"
 PAIR_SUCCESS = "Telegram is linked to your RoomRent account."
+SETUP_GUIDE = (
+    "Set up a new account\n"
+    "1. Get a setup code from the RoomRent Developer.\n"
+    "2. Send /setup CODE in this private chat. Replace CODE with the code you received.\n"
+    "3. Tap Set RoomRent password, choose and confirm your password, then tap Save new password.\n"
+    "4. Sign in to RoomRent with your username and new password.\n\n"
+    "If the form button is unavailable, choose Set up new account on the RoomRent sign-in page "
+    "and enter the code from the bot’s latest setup message."
+)
+RECOVERY_GUIDE = (
+    "Reset a forgotten password\n"
+    "1. Send /start and tap Recover RoomRent password. You can also send /recover.\n"
+    "2. Tap Reset RoomRent password, choose and confirm your new password, then tap Save new password.\n"
+    "3. Sign in to RoomRent with your new password.\n\n"
+    "If the form button is unavailable, choose Forgot password? on the RoomRent sign-in page "
+    "and enter the code from this chat within 10 minutes."
+)
+DEVELOPER_GUIDE = (
+    "Create an Owner or Staff account\n"
+    "1. Tap Create staff account or Create owner account.\n"
+    "2. Send the username and full name in one message, for example sokha Sokha Chan.\n"
+    "3. Tap Confirm account and share the invite or setup code privately with the new user. "
+    "They can send /setup CODE here to set their first password.\n\n"
+    "For your own Developer password, use your saved recovery code or request one from the RoomRent server terminal."
+)
 
 
 def bot_username():
@@ -77,7 +102,8 @@ def claim_setup(db, bot_key, chat_id, code, now):
             AND password_hash IS NULL AND role IN ('owner','staff')
     """, (accounts.digest(code), now))
     if not account:
-        return "This RoomRent invite is invalid, expired, or already used. Send /start to check for a pending setup, or ask the Developer for a new code."
+        return ("This RoomRent invite is invalid, expired, or already used. Send /start to check for a pending setup, "
+                "or ask the Developer for a fresh code and send /setup with that code.")
     if one(db, "SELECT 1 FROM telegram_account_links WHERE bot_key=? AND chat_id=?", (bot_key, chat_id)):
         return "This Telegram chat is already linked to a RoomRent account. Open the invite from the new account holder's Telegram."
     db.execute("INSERT INTO telegram_account_links(account_id,bot_key,chat_id) VALUES (?,?,?)",
@@ -250,22 +276,31 @@ def private_reply(db, bot_key, chat_id, text, now, bot_name=""):
         if error := claim_setup(db, bot_key, chat_id, invite[1], now):
             return error, None, None
         text = SET_PASSWORD_BUTTON
-    listing = text == USERS_BUTTON or text.partition(" ")[0] == "/users"
+    command = text.partition(" ")[0]
+    if command == "/setup":
+        return SETUP_GUIDE, None, None
+    listing = text == USERS_BUTTON or command == "/users"
     account = linked_account(db, bot_key, chat_id)
     if not account:
-        reply = ("Sign in to RoomRent, open your account page, and select Link Telegram. "
-                 "Use the link RoomRent gives you to connect this chat. For a new account, open your Telegram invite "
-                 "or send /setup followed by the setup code. If you are already locked out, "
-                 "ask the RoomRent Developer for a recovery code."
-                 if listing or text in ("/start", "/setup", "/recover", RECOVER_BUTTON, "/count", COUNT_BUTTON, *CREATE_BUTTONS) else None)
+        reply = (SETUP_GUIDE + "\n\n"
+                 "Forgot your password? Ask the RoomRent Developer for a recovery code and use it under Forgot password? "
+                 "on the RoomRent sign-in page. "
+                 "For future Telegram recovery, sign in to RoomRent and choose My account → Link Telegram."
+                 if listing or text in ("/start", "/help", "/recover", RECOVER_BUTTON, "/count", COUNT_BUTTON, *CREATE_BUTTONS) else None)
         return reply, None, None
     if not account["password_set"]:
+        if text == "/help":
+            return ("Continue setting up your RoomRent account. Open Set RoomRent password in the latest setup message. "
+                    "Choose and confirm your password, then sign in to RoomRent. Send /start if you need another setup message.",
+                    None, keyboard([[SET_PASSWORD_BUTTON]]))
         if text in ("/start", SET_PASSWORD_BUTTON, "/recover", RECOVER_BUTTON):
             return password_reply(db, account, now)
         return "Finish setting your RoomRent password first.", None, keyboard([[SET_PASSWORD_BUTTON]])
-    if match or text == "/start":
-        db.execute("DELETE FROM telegram_account_creation WHERE account_id=?", (account["account_id"],))
-        return PAIR_SUCCESS + " Choose an action below.", None, account_keyboard(account["role"])
+    if match or text in ("/start", "/help"):
+        if text != "/help":
+            db.execute("DELETE FROM telegram_account_creation WHERE account_id=?", (account["account_id"],))
+        guide = DEVELOPER_GUIDE if account["role"] == accounts.DEVELOPER else RECOVERY_GUIDE
+        return PAIR_SUCCESS + "\n\n" + guide, None, account_keyboard(account["role"])
     if text in ("/count", COUNT_BUTTON):
         if account["role"] != accounts.DEVELOPER:
             return "Only the RoomRent Developer can view account counts.", None, account_keyboard(account["role"])
