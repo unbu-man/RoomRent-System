@@ -632,6 +632,18 @@ class RentWorkflow(unittest.TestCase):
         self.assertEqual(result["suggestions"], ["00139.6"])
         self.assertEqual([call.args[0][4] for call in run.call_args_list], ["6", "7"])
 
+    def test_cleaned_meter_retry_requires_agreement_with_any_original_reading(self):
+        crop = Image.new("RGB", (320, 80))
+        cleaned = Image.new("RGB", (320, 80))
+        incomplete = [("0277", 0.90)] * 6
+        agrees = [("02787", 0.80)] * 6
+        conflicts = [("02767", 0.72)] + incomplete[:5]
+        with patch.object(meter_digits, "digit_predictions", side_effect=[incomplete, agrees]) as predict:
+            self.assertEqual(meter_digits.suggest_five_digits(crop, cleaned), "02787")
+            self.assertIs(predict.call_args.args[0], cleaned)
+        with patch.object(meter_digits, "digit_predictions", side_effect=[conflicts, agrees]):
+            self.assertIsNone(meter_digits.suggest_five_digits(crop, cleaned))
+
     def test_electricity_scan_finds_five_black_digits_in_a_full_photo(self):
         if not shutil.which("tesseract"):
             self.skipTest("Tesseract is not installed.")

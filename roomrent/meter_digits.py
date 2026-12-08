@@ -84,6 +84,22 @@ def trim_red_wheel(image):
     return image
 
 
+def clean_digit_window(image):
+    """Reduce speckle before stretching contrast on the digit strip."""
+    gray = image.convert("L")
+    if gray.height > 80:
+        width = max(1, round(gray.width * 80 / gray.height))
+        gray = gray.resize((width, 80), Image.Resampling.LANCZOS)
+    try:
+        import cv2
+        import numpy as np
+    except ImportError:
+        return ImageOps.autocontrast(gray, cutoff=2).convert("RGB")
+
+    denoised = cv2.fastNlMeansDenoising(np.asarray(gray), h=8, templateWindowSize=7, searchWindowSize=15)
+    return ImageOps.autocontrast(Image.fromarray(denoised), cutoff=2).convert("RGB")
+
+
 @lru_cache(maxsize=1)
 def recognizer():
     from rapidocr_onnxruntime import RapidOCR
@@ -111,15 +127,23 @@ def digit_predictions(image):
             yield decode(restricted)[0]
 
 
-def suggest_five_digits(image):
+def reading_votes(image):
+    return Counter(text for text, score in digit_predictions(image)
+                   if FIVE_DIGITS.fullmatch(text) and score >= 0.70)
+
+
+def suggest_five_digits(image, cleaned):
     try:
-        votes = Counter(text for text, score in digit_predictions(image) if FIVE_DIGITS.fullmatch(text) and score >= 0.70)
+        votes = reading_votes(image)
+        for text, count in votes.most_common(1):
+            if count >= 4:
+                return text
+
+        # A cleaned retry must agree across all six views. Keep an inconclusive
+        # result if the original strip supported a different five-digit value.
+        for text, count in reading_votes(cleaned).most_common(1):
+            if count == 6 and not votes.keys() - {text}:
+                return text
     except (ImportError, OSError, RuntimeError, ValueError):
         logger.warning("The five-digit meter recognizer is unavailable.", exc_info=True)
-        return None
-    if votes:
-        text, count = votes.most_common(1)[0]
-        # Keep this as a manual-review suggestion even when most variants agree.
-        if count >= 4:
-            return text
     return None

@@ -17,7 +17,7 @@ import zxingcpp
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 from playwright.sync_api import Error as BrowserError, sync_playwright
 
-from .meter_digits import FIVE_DIGITS, find_black_register, suggest_five_digits, trim_red_wheel
+from .meter_digits import FIVE_DIGITS, clean_digit_window, find_black_register, suggest_five_digits, trim_red_wheel
 from .store import MAX_PHOTO_BYTES, FormError, money_text, one, photo_bytes, photo_mime_type, require
 
 KHMER_DIGITS = str.maketrans("០១២៣៤៥៦៧៨៩", "0123456789")
@@ -230,15 +230,19 @@ def focused_meter_ocr(window, corners, automatic, black_digits=False):
     except FormError as error:
         extra["message"] = str(error)
 
-    if black_digits and not automatic and not suggestions:
-        if possible := suggest_five_digits(previews[0]):
-            suggestions = [possible]
-            extra = {"tentative": True}
+    preview = previews[orientation]
+    if black_digits:
+        cleaned = clean_digit_window(preview)
+        if not automatic and not suggestions:
+            if possible := suggest_five_digits(preview, cleaned):
+                suggestions = [possible]
+                extra = {"tentative": True}
+        preview = cleaned
+    else:
+        preview = preview.filter(ImageFilter.UnsharpMask(radius=1.5, percent=100, threshold=3))
 
     output = io.BytesIO()
-    previews[orientation].filter(ImageFilter.UnsharpMask(radius=1.5, percent=100, threshold=3)).save(
-        output, "JPEG", quality=92,
-    )
+    preview.save(output, "JPEG", quality=92)
     return {
         **extra, "suggestions": suggestions,
         "preview": "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode("ascii"),

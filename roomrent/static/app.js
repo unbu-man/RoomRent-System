@@ -784,7 +784,7 @@ function dataUrl(file) {
   });
 }
 const photoFormats = ["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif", "image/heic-sequence", "image/heif-sequence"];
-async function pictureUrl(file) {
+async function pictureUrl(file, preserveDetails = false) {
   if (!file || file.size > 20_000_000) throw Error("Choose a photo up to 20 MB.");
   if (!photoFormats.includes(file.type) && !(!file.type && /\.(jpe?g|png|webp|heic|heif)$/i.test(file.name)))
     throw Error("Choose a JPEG, PNG, WebP, or HEIC photo.");
@@ -803,6 +803,10 @@ async function pictureUrl(file) {
     const width = image.naturalWidth || image.width;
     const height = image.naturalHeight || image.height;
     const scale = Math.min(1, 2150 / Math.max(width, height));
+    if (preserveDetails && scale === 1 && file.size <= 3_000_000 &&
+        ["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      return dataUrl(file);
+    }
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.round(width * scale));
     canvas.height = Math.max(1, Math.round(height * scale));
@@ -868,6 +872,7 @@ function capture(form, key, apply, clearSuggestion) {
   const sources = Array.from(box.querySelectorAll("[data-picture]"));
   const note = box.querySelector("[data-scan-note]");
   const preview = box.querySelector("[data-scan-image]");
+  const meterPhoto = Boolean(box.querySelector("[data-meter-canvas]"));
   const remove = box.querySelector("[data-remove-picture]");
   const initialNote = note.textContent;
   let data = null;
@@ -897,7 +902,7 @@ function capture(form, key, apply, clearSuggestion) {
     if (remove) remove.hidden = false;
     note.textContent = tr("Reading photo…");
     try {
-      const photo = await pictureUrl(file);
+      const photo = await pictureUrl(file, meterPhoto);
       if (next !== selection) return;
       data = photo;
       preview.src = photo;
