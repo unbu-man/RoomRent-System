@@ -99,9 +99,11 @@ def create_account(db, data):
 
 
 def issue_code(db, account_id, duration):
-    account = require(one(db, "SELECT username,active FROM accounts WHERE id=?", (account_id,)), "Account not found.")
+    account = require(one(db, "SELECT username,active,password_hash IS NOT NULL AS password_set FROM accounts WHERE id=?", (account_id,)), "Account not found.")
     if not account["active"]:
         raise FormError("Enable this account before issuing a code.")
+    if not account["password_set"]:
+        db.execute("DELETE FROM telegram_account_links WHERE account_id=?", (account_id,))
     code = secrets.token_urlsafe(24)
     db.execute("UPDATE accounts SET recovery_hash=?,recovery_expires=? WHERE id=?",
                (digest(code), int(time.time()) + duration, account_id))
@@ -114,7 +116,7 @@ def replace_password(db, account_id, password):
     """, (*credentials(password), account_id))
     db.execute("DELETE FROM sessions WHERE account_id=?", (account_id,))
     db.execute("DELETE FROM telegram_account_pairings WHERE account_id=?", (account_id,))
-    db.execute("UPDATE telegram_account_links SET code_hash=NULL,expires_at=NULL WHERE account_id=?", (account_id,))
+    db.execute("UPDATE telegram_account_links SET code_hash=NULL,expires_at=NULL,last_requested=0 WHERE account_id=?", (account_id,))
     db.execute("DELETE FROM telegram_account_creation WHERE account_id=?", (account_id,))
 
 

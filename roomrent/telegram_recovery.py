@@ -1,6 +1,8 @@
+import os
 import re
 import secrets
 import time
+from urllib.parse import urlencode, urlsplit
 
 from . import accounts, tasks
 from .store import FormError, database, one
@@ -8,6 +10,7 @@ from .store import FormError, database, one
 CODE_SECONDS = 10 * 60
 REQUEST_WAIT = 60
 RECOVER_BUTTON = "Recover RoomRent password"
+SET_PASSWORD_BUTTON = "Set RoomRent password"
 COUNT_BUTTON = "Account count"
 USERS_BUTTON = "Show users"
 USER_PAGE_SIZE = 10
@@ -24,8 +27,8 @@ def bot_username():
         bot = tasks.telegram_call("getMe", {})
     except tasks.TelegramError:
         raise FormError("RoomRent could not reach Telegram. Try again later.") from None
-    name = bot.get("username", "")
-    if not re.fullmatch(r"[A-Za-z0-9_]{5,32}", name):
+    name = bot.get("username") if isinstance(bot, dict) else None
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_]{5,32}", name):
         raise FormError("Telegram recovery is unavailable. Ask your RoomRent administrator.")
     return name
 
@@ -68,29 +71,65 @@ def pair(db, bot_key, chat_id, token, now):
     return PAIR_SUCCESS
 
 
+def claim_setup(db, bot_key, chat_id, code, now):
+    account = one(db, """
+        SELECT id FROM accounts WHERE recovery_hash=? AND recovery_expires>? AND active=1
+            AND password_hash IS NULL AND role IN ('owner','staff')
+    """, (accounts.digest(code), now))
+    if not account:
+        return "This RoomRent invite is invalid, expired, or already used. Send /start to check for a pending setup, or ask the Developer for a new code."
+    if one(db, "SELECT 1 FROM telegram_account_links WHERE bot_key=? AND chat_id=?", (bot_key, chat_id)):
+        return "This Telegram chat is already linked to a RoomRent account. Open the invite from the new account holder's Telegram."
+    db.execute("INSERT INTO telegram_account_links(account_id,bot_key,chat_id) VALUES (?,?,?)",
+               (account["id"], bot_key, chat_id))
+    db.execute("UPDATE accounts SET recovery_hash=NULL,recovery_expires=NULL WHERE id=?", (account["id"],))
+    return None
+
+
 def linked_account(db, bot_key, chat_id):
     return one(db, """
-        SELECT l.account_id,l.expires_at,l.last_requested,a.username,a.role
+        SELECT l.account_id,l.expires_at,l.last_requested,a.username,a.role,
+            a.password_hash IS NOT NULL AS password_set
         FROM telegram_account_links l JOIN accounts a ON a.id=l.account_id
-        WHERE l.bot_key=? AND l.chat_id=? AND a.active=1 AND a.password_hash IS NOT NULL
+        WHERE l.bot_key=? AND l.chat_id=? AND a.active=1
     """, (bot_key, chat_id))
 
 
-def recovery_reply(db, account, now):
-    if account["role"] == accounts.DEVELOPER:
-        return "Use your saved RoomRent recovery code or request one from the RoomRent server terminal.", None
+def password_link(username, code):
+    try:
+        origin = urlsplit(os.getenv("ROOMRENT_APP_URL", "").strip())
+        if (origin.scheme not in ("http", "https") or not origin.hostname or origin.username is not None
+                or origin.path not in ("", "/") or origin.query or origin.fragment or origin.port == 0
+                or any(char.isspace() for char in origin.netloc)):
+            return None
+    except ValueError:
+        return None
+    fragment = urlencode({"username": username, "code": code})
+    return f"{origin.scheme}://{origin.netloc}/#set-password?{fragment}"
+
+
+def password_reply(db, account, now):
+    role = account["role"]
+    setup = not account["password_set"]
+    buttons = keyboard([[SET_PASSWORD_BUTTON]]) if setup else account_keyboard(role)
+    if role == accounts.DEVELOPER:
+        return "Use your saved RoomRent recovery code or request one from the RoomRent server terminal.", None, buttons
     if account["expires_at"] and account["expires_at"] > now:
-        return "Your previous RoomRent code is still valid. Use it on the Forgot password screen.", None
+        return "Your previous RoomRent code is still valid. Use its message to finish setting your password.", None, buttons
     if account["last_requested"] + REQUEST_WAIT > now:
-        return "Wait one minute before requesting another recovery code.", None
-    db.execute("UPDATE telegram_account_links SET last_requested=? WHERE account_id=?",
-               (now, account["account_id"]))
+        return "Wait one minute before requesting another code.", None, buttons
     code = secrets.token_urlsafe(24)
     code_hash = accounts.digest(code)
-    db.execute("UPDATE telegram_account_links SET code_hash=?,expires_at=? WHERE account_id=?",
-               (code_hash, now + CODE_SECONDS, account["account_id"]))
-    return (f"RoomRent username: {account['username']}\n\nPassword recovery code:\n{code}\n\n"
-            "Use it once on the RoomRent Forgot password screen within 10 minutes.", code_hash)
+    db.execute("UPDATE telegram_account_links SET last_requested=?,code_hash=?,expires_at=? WHERE account_id=?",
+               (now, code_hash, now + CODE_SECONDS, account["account_id"]))
+    title = "Password setup code" if setup else "Password recovery code"
+    reply = (f"RoomRent username: {account['username']}\n\n{title}:\n{code}\n\n"
+             "Use it once on the RoomRent Forgot password screen within 10 minutes.")
+    if link := password_link(account["username"], code):
+        button = SET_PASSWORD_BUTTON if setup else "Reset RoomRent password"
+        reply += f"\n\nTap {button} to open the form with the code filled in."
+        buttons = {"inline_keyboard": [[{"text": button, "url": link}]]}
+    return reply, code_hash, buttons
 
 
 def keyboard(rows):
@@ -138,7 +177,7 @@ def user_list_reply(db, text):
     return "\n".join(lines)
 
 
-def creation_reply(db, account, text, now):
+def creation_reply(db, account, text, now, bot_name):
     if account["role"] != accounts.DEVELOPER:
         if text in (*CREATE_BUTTONS, CONFIRM_BUTTON, CANCEL_BUTTON):
             return "Only the RoomRent Developer can create accounts.", account_keyboard(account["role"])
@@ -183,25 +222,40 @@ def creation_reply(db, account, text, now):
     except FormError as error:
         return f"{error} Send the username and name again, or tap Cancel.", keyboard([[CANCEL_BUTTON]])
     db.execute("DELETE FROM telegram_account_creation WHERE account_id=?", (account_id,))
-    return (f"RoomRent {draft['role']} account created.\n\nUsername: {result['username']}\nSetup code:\n"
-            f"{result['code']}\n\nShare these privately with the new user. They use the code on RoomRent’s "
-            "Forgot password or have a setup code? screen within 24 hours.", account_keyboard(account["role"]))
+    code = result["code"]
+    reply = (f"RoomRent {draft['role']} account created.\n\nUsername: {result['username']}\nSetup code:\n"
+             f"{code}\n\n")
+    if bot_name:
+        reply += f"Share this invite privately with the new user:\nhttps://t.me/{bot_name}?start=setup_{code}\n\n"
+    reply += (f"The invite expires in 24 hours. The user can also send /setup {code} in their private chat with this bot "
+              "or use the setup code on RoomRent’s sign-in page.")
+    return reply, account_keyboard(account["role"])
 
 
-def private_reply(db, bot_key, chat_id, text, now):
+def private_reply(db, bot_key, chat_id, text, now, bot_name=""):
     match = re.fullmatch(r"/start rr_(" + accounts.CODE_PATTERN + r")", text)
     if match:
         reply = pair(db, bot_key, chat_id, match[1], now)
         if reply != PAIR_SUCCESS:
             return reply, None, None
+    invite = re.fullmatch(r"(?:/start setup_|/setup )(" + accounts.CODE_PATTERN + r")", text)
+    if invite:
+        if error := claim_setup(db, bot_key, chat_id, invite[1], now):
+            return error, None, None
+        text = SET_PASSWORD_BUTTON
     listing = text == USERS_BUTTON or text.partition(" ")[0] == "/users"
     account = linked_account(db, bot_key, chat_id)
     if not account:
         reply = ("Sign in to RoomRent, open your account page, and select Link Telegram. "
-                 "Use the link RoomRent gives you to connect this chat. If you are already locked out, "
+                 "Use the link RoomRent gives you to connect this chat. For a new account, open your Telegram invite "
+                 "or send /setup followed by the setup code. If you are already locked out, "
                  "ask the RoomRent Developer for a recovery code."
-                 if listing or text in ("/start", "/recover", RECOVER_BUTTON, "/count", COUNT_BUTTON, *CREATE_BUTTONS) else None)
+                 if listing or text in ("/start", "/setup", "/recover", RECOVER_BUTTON, "/count", COUNT_BUTTON, *CREATE_BUTTONS) else None)
         return reply, None, None
+    if not account["password_set"]:
+        if text in ("/start", SET_PASSWORD_BUTTON, "/recover", RECOVER_BUTTON):
+            return password_reply(db, account, now)
+        return "Finish setting your RoomRent password first.", None, keyboard([[SET_PASSWORD_BUTTON]])
     if match or text == "/start":
         db.execute("DELETE FROM telegram_account_creation WHERE account_id=?", (account["account_id"],))
         return PAIR_SUCCESS + " Choose an action below.", None, account_keyboard(account["role"])
@@ -215,9 +269,8 @@ def private_reply(db, bot_key, chat_id, text, now):
         return user_list_reply(db, text), None, None
     if text in ("/recover", RECOVER_BUTTON):
         db.execute("DELETE FROM telegram_account_creation WHERE account_id=?", (account["account_id"],))
-        reply, code_hash = recovery_reply(db, account, now)
-        return reply, code_hash, account_keyboard(account["role"])
-    reply, reply_keyboard = creation_reply(db, account, text, now)
+        return password_reply(db, account, now)
+    reply, reply_keyboard = creation_reply(db, account, text, now, bot_name)
     return reply, None, reply_keyboard
 
 
@@ -242,20 +295,40 @@ def process_update(bot_key, update):
     now = int(time.time())
     if not isinstance(text, str) or not (text := text.strip()) or type(date) is not int or not 0 <= now - date < CODE_SECONDS:
         return
+    bot_name = ""
+    if text == CONFIRM_BUTTON:
+        with database() as db:
+            account = linked_account(db, bot_key, chat_id)
+        if account and account["role"] == accounts.DEVELOPER:
+            try:
+                bot_name = bot_username()
+            except FormError:
+                pass
     with database(write=True) as db:
-        reply, code_hash, keyboard = private_reply(db, bot_key, chat_id, text, now)
+        reply, code_hash, buttons = private_reply(db, bot_key, chat_id, text, now, bot_name)
     if not reply:
         return
-    payload = {"chat_id": chat_id, "text": reply}
-    if keyboard:
-        payload["reply_markup"] = keyboard
+    payload = {"chat_id": chat_id, "text": reply, "link_preview_options": {"is_disabled": True}}
+    if buttons:
+        payload["reply_markup"] = buttons
+    if code_hash:
+        payload["protect_content"] = True
     try:
         tasks.telegram_call("sendMessage", payload)
-    except tasks.TelegramError:
+    except tasks.TelegramError as error:
+        if buttons and "inline_keyboard" in buttons and error.status_code == 400:
+            # Some Telegram clients or servers may reject a local address.
+            payload.pop("reply_markup")
+            payload["text"] = reply.split("\n\nTap ", 1)[0]
+            try:
+                tasks.telegram_call("sendMessage", payload)
+                return
+            except tasks.TelegramError:
+                pass
         if code_hash:
             with database(write=True) as db:
                 db.execute("""
-                    UPDATE telegram_account_links SET code_hash=NULL,expires_at=NULL
+                    UPDATE telegram_account_links SET code_hash=NULL,expires_at=NULL,last_requested=0
                     WHERE bot_key=? AND chat_id=? AND code_hash=?
                 """, (bot_key, chat_id, code_hash))
 

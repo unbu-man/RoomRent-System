@@ -174,7 +174,23 @@ async function openSession() {
   state.session = await api("/api/session");
   await render();
 }
-window.addEventListener("hashchange", () => { if (state.session) render().catch(error => message(error.message)); });
+function openPasswordLink() {
+  const prefix = "#set-password?";
+  if (!location.hash.startsWith(prefix)) return false;
+  const params = new URLSearchParams(location.hash.slice(prefix.length));
+  const username = params.get("username") || "";
+  const code = params.get("code") || "";
+  history.replaceState(null, "", location.pathname + location.search);
+  state.session = null;
+  showLogin(true, {
+    username: /^[A-Za-z0-9_.-]{3,40}$/.test(username) ? username : "",
+    code: /^[A-Za-z0-9_-]{32}$/.test(code) ? code : "",
+  });
+  return true;
+}
+window.addEventListener("hashchange", () => {
+  if (!openPasswordLink() && state.session) render().catch(error => message(error.message));
+});
 
 function pageLink(id, current) {
   const [name, glyph] = pages[id];
@@ -2123,4 +2139,4 @@ root.addEventListener("submit", async event => {
 });
 
 document.querySelector(".loading").textContent = tr("Opening RoomRent…");
-openSession().catch(() => showLogin());
+if (!openPasswordLink()) openSession().catch(() => showLogin());

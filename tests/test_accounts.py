@@ -8,6 +8,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from fastapi.testclient import TestClient
 
@@ -26,6 +27,7 @@ class AccountWorkflows(unittest.TestCase):
             "ROOMRENT_OWNER_PASSWORD": self.password,
             "ROOMRENT_STAFF_PASSWORD": self.password,
             "ROOMRENT_TELEGRAM_TOKEN": "",
+            "ROOMRENT_APP_URL": "",
             "ROOMRENT_SECURE_COOKIE": "0",
         }))
 
@@ -316,6 +318,86 @@ class AccountWorkflows(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertFalse(client.get("/api/account/telegram").json()["linked"])
         self.reset(client, "owner", code, self.password, 422)
+
+    def test_telegram_invite_and_recovery_open_the_same_password_form(self):
+        client = self.enterContext(TestClient(app))
+        self.enterContext(patch.dict(os.environ, {
+            "ROOMRENT_TELEGRAM_TOKEN": "12345678:" + "x" * 30,
+            "ROOMRENT_APP_URL": "http://172.20.10.2:8000",
+        }))
+        bot_key = tasks.telegram_bot_key()
+        telegram = self.enterContext(patch.object(tasks, "telegram_call", return_value={"username": "RoomRentTestBot"}))
+        with database(write=True) as db:
+            accounts.setup_developer(db, "developer", self.password)
+            db.execute("""
+                INSERT INTO telegram_account_links(account_id,bot_key,chat_id)
+                SELECT id,?,12345 FROM accounts WHERE username='developer'
+            """, (bot_key,))
+
+        def receive(text, chat_id, kind="private"):
+            telegram.reset_mock()
+            telegram_recovery.process_update(bot_key, {"message": {
+                "chat": {"id": chat_id, "type": kind}, "from": {"id": abs(chat_id)},
+                "date": int(time.time()), "text": text,
+            }})
+            calls = [call.args[1] for call in telegram.call_args_list if call.args[0] == "sendMessage"]
+            return calls[-1] if calls else None
+
+        def check_form(payload, button_title):
+            button = payload["reply_markup"]["inline_keyboard"][0][0]
+            self.assertTrue(payload["protect_content"])
+            self.assertEqual(button["text"], button_title)
+            url = urlsplit(button["url"])
+            self.assertEqual((url.scheme, url.netloc, url.path, url.query), ("http", "172.20.10.2:8000", "/", ""))
+            route, _, params = url.fragment.partition("?")
+            self.assertEqual(route, "set-password")
+            code = payload["text"].splitlines()[3]
+            self.assertEqual(parse_qs(params), {"username": ["new.staff"], "code": [code]})
+            return code
+
+        receive("Create staff account", 12345)
+        receive("new.staff Meter Reader", 12345)
+        created = receive("Confirm account", 12345)
+        invite_code = created["text"].splitlines()[4]
+        command = "/start setup_" + invite_code
+        self.assertIn("https://t.me/RoomRentTestBot?start=setup_" + invite_code, created["text"])
+        self.assertIsNone(receive(command, -9876, "supergroup"))
+        self.assertIn("already linked", receive(command, 12345)["text"])
+        setup_code = check_form(receive(command, 12346), "Set RoomRent password")
+        self.assertIn("already used", receive(command, 12347)["text"])
+        self.assertIn("Finish setting", receive("/users", 12346)["text"])
+        self.reset(client, "new.staff", invite_code, self.password, 422)
+
+        first_password = secrets.token_urlsafe()
+        self.reset(client, "new.staff", setup_code, first_password)
+        self.reset(client, "new.staff", setup_code, self.password, 422)
+        self.sign_in(client, "new.staff", first_password)
+        self.assertEqual(client.get("/api/account/telegram").json(), {"available": True, "linked": True})
+        recovery_code = check_form(receive("/recover", 12346), "Reset RoomRent password")
+        self.reset(client, "new.staff", recovery_code, self.password)
+        self.assertEqual(client.get("/api/session").status_code, 401)
+        self.sign_in(client, "new.staff", first_password, 401)
+        self.sign_in(client, "new.staff", self.password)
+
+    def test_reissuing_pending_setup_code_revokes_the_previous_telegram_claim(self):
+        client = self.enterContext(TestClient(app))
+        self.enterContext(patch.dict(os.environ, {"ROOMRENT_TELEGRAM_TOKEN": "12345678:" + "x" * 30}))
+        bot_key = tasks.telegram_bot_key()
+        now = int(time.time())
+        with database(write=True) as db:
+            result = accounts.create_account(db, {"username": "pending.staff", "name": "Pending", "role": "staff"})
+            account_id = db.execute("SELECT id FROM accounts WHERE username='pending.staff'").fetchone()[0]
+            text, _, _ = telegram_recovery.private_reply(db, bot_key, 12345, "/setup " + result["code"], now)
+            self.assertIn("Password setup code", text)
+            stale_code = text.splitlines()[3]
+            new_invite = accounts.issue_code(db, account_id, accounts.RESET_SECONDS)["code"]
+            self.assertIsNone(telegram_recovery.linked_account(db, bot_key, 12345))
+            text, _, _ = telegram_recovery.private_reply(db, bot_key, 12346, "/setup " + new_invite, now)
+            self.assertIn("Password setup code", text)
+            setup_code = text.splitlines()[3]
+        self.reset(client, "pending.staff", stale_code, self.password, 422)
+        self.reset(client, "pending.staff", setup_code, self.password)
+        self.sign_in(client, "pending.staff", self.password)
 
     def test_bot_replies_to_start_before_any_account_is_linked(self):
         self.enterContext(TestClient(app))
