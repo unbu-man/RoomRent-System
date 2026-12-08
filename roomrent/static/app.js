@@ -808,28 +808,40 @@ function scanBox(title, key, note = "") {
   <small aria-live="polite" data-scan-note>${tx(note)}</small>
   <img class="photo-preview" hidden alt="${tx("Selected photo")}" data-scan-image></div>`;
 }
-function meterPhotoBox() {
+function meterPhotoBox(key = "display") {
   const picker = (title, captureMode = "") => `<label class="btn photo-picker">${tx(title)}
     <input type="file" accept="${photoFormats.join(",")},.heic,.heif" ${captureMode} data-picture></label>`;
-  return `<div class="scan-zone" data-scan-box="display">
+  return `<div class="scan-zone meter-scan" data-scan-box="${esc(key)}">
     <div class="actions photo-actions">${picker("Take photo", 'capture="environment"')}${picker("Upload photo")}
       <button type="button" class="btn small" data-remove-picture hidden>${tx("Remove photo")}</button></div>
-    <small aria-live="polite" data-scan-note>${tx("Photo optional. Include the decimal digits.")}</small>
+    <small class="meter-scan-note" aria-live="polite" data-scan-note>${tx("Photo optional. Include the decimal digits.")}</small>
     <div data-meter-window hidden>
       <div class="actions photo-actions">
         <button type="button" class="btn small" data-zoom-window>${tx("Zoom in")}</button>
-        <button type="button" class="btn small" data-reset-window>${tx("Reset corners")}</button>
+        <button type="button" class="btn small" data-undo-corner disabled>${tx("Undo corner")}</button>
         <button type="button" class="btn small" data-scan-closeup>${tx("Scan close-up")}</button>
       </div>
       <div class="meter-window-view"><canvas data-meter-canvas aria-label="${tx("Mark the four corners around the meter digits")}"></canvas></div>
     </div>
     <div class="meter-detection" data-meter-detection hidden>
-      <img class="meter-window-preview" hidden alt="${tx("Straightened meter digits")}" data-meter-crop>
-      <div data-meter-suggestions hidden>
-        <strong>${tx("Detected reading")}</strong>
-        <div class="actions" data-meter-values></div>
+      <div class="meter-preview-frame">
+        <div class="meter-preview-heading">
+          <strong>${tx("Digit window")}</strong>
+          <button type="button" class="btn small" data-rotate-window>${tx("Rotate 180°")}</button>
+        </div>
+        <img class="meter-window-preview" alt="${tx("Straightened meter digits")}" data-meter-crop>
       </div>
-      <div><button type="button" class="btn small" data-select-window>${tx("Select digit window")}</button></div>
+      <div class="meter-result">
+        <div class="meter-suggestion" data-meter-suggestion hidden>
+          <span>${tx("Detected reading")}</span>
+          <strong data-meter-value></strong>
+        </div>
+        <div class="actions">
+          <button type="button" class="btn primary" data-use-reading hidden>${tx("Use reading")}</button>
+          <button type="button" class="btn" data-enter-reading hidden>${tx("Enter manually")}</button>
+          <button type="button" class="btn" data-select-window>${tx("Redraw outline")}</button>
+        </div>
+      </div>
     </div>
     <img class="photo-preview" hidden alt="${tx("Selected photo")}" data-scan-image></div>`;
 }
@@ -874,7 +886,7 @@ function capture(form, key, apply, clearSuggestion) {
       preview.hidden = false;
       if (remove) note.textContent = tr("Photo ready. You can save a confirmed reading now.");
       const result = apply ? await apply(photo, () => next === selection) : "Photo ready to save.";
-      if (next === selection) note.textContent = localizeIssue(result);
+      if (next === selection && result !== undefined) note.textContent = localizeIssue(result);
     } catch (error) {
       if (next === selection) note.textContent = localizeIssue(error.message);
     } finally {
@@ -887,15 +899,6 @@ function capture(form, key, apply, clearSuggestion) {
     return data;
   };
 }
-function fillSuggestions(form, field, result, suffix = "") {
-  const values = result.suggestions || [];
-  const input = byName(form, field);
-  if (values.length && !input.value) input.value = values[0];
-  if (result.message) return result.message;
-  if (!values.length) return "The number could not be read. Enter it from the display.";
-  return tr("Detected {values}. Confirm the correct value before saving.", {values: values.slice(0, 5).join(", ") + suffix});
-}
-
 async function openTenant(id, bookingRoom) {
   const person = id ? await api(`/api/tenants/${id}`) : {};
   const banks = ["", "ABA", "ACLEDA", "Other"];
@@ -1024,8 +1027,8 @@ function openReading(id, day = currentDay(), context = null) {
   const meterImage = captureMeter(form);
 }
 
-function captureMeter(form) {
-  const box = form.querySelector('[data-scan-box="display"]');
+function captureMeter(form, key = "display", field = "value") {
+  const box = form.querySelector(`[data-scan-box="${key}"]`);
   const find = name => box.querySelector(`[data-${name}]`);
   const note = find("scan-note");
   const photo = find("scan-image");
@@ -1033,11 +1036,14 @@ function captureMeter(form) {
   const canvas = find("meter-canvas");
   const view = canvas.parentElement;
   const zoom = find("zoom-window");
+  const undo = find("undo-corner");
   const detection = find("meter-detection");
   const crop = find("meter-crop");
-  const suggestions = find("meter-suggestions");
-  const values = find("meter-values");
-  const reading = byName(form, "value");
+  const suggestion = find("meter-suggestion");
+  const value = find("meter-value");
+  const useReading = find("use-reading");
+  const enterReading = find("enter-reading");
+  const reading = byName(form, field);
   const instructions = [
     "Tap above the first digit.",
     "Tap above the last digit.",
@@ -1045,36 +1051,50 @@ function captureMeter(form) {
     "Tap below the first digit.",
   ];
   let points = [];
+  let detectedCorners = null;
   let scanning = false;
   let scanVersion = 0;
 
   function paint() {
     const context = canvas.getContext("2d");
     context.drawImage(photo, 0, 0, canvas.width, canvas.height);
+    undo.disabled = !points.length;
     if (!points.length) return;
     const scale = canvas.width / canvas.clientWidth;
     const pixels = points.map(([x, y]) => [x * canvas.width, y * canvas.height]);
     context.beginPath();
     context.moveTo(...pixels[0]);
     for (const point of pixels.slice(1)) context.lineTo(...point);
-    if (points.length === 4) context.closePath();
-    context.strokeStyle = "#37f66a";
-    context.lineWidth = 2 * scale;
+    if (points.length === 4) {
+      context.closePath();
+      context.rect(0, 0, canvas.width, canvas.height);
+      context.fillStyle = "#0a170f88";
+      context.fill("evenodd");
+      context.beginPath();
+      context.moveTo(...pixels[0]);
+      for (const point of pixels.slice(1)) context.lineTo(...point);
+      context.closePath();
+    }
+    context.lineJoin = "round";
+    context.strokeStyle = "#10291e";
+    context.lineWidth = 6 * scale;
+    context.stroke();
+    context.strokeStyle = "#64ef8d";
+    context.lineWidth = 3 * scale;
     context.stroke();
     for (const [x, y] of pixels) {
-      context.fillStyle = "#37f66a";
+      context.fillStyle = "#64ef8d";
       context.beginPath();
-      context.arc(x, y, 4 * scale, 0, 2 * Math.PI);
+      context.arc(x, y, 5 * scale, 0, 2 * Math.PI);
       context.fill();
     }
   }
 
   function clearResult() {
     detection.hidden = true;
-    crop.hidden = true;
     crop.removeAttribute("src");
-    suggestions.hidden = true;
-    values.replaceChildren();
+    detectedCorners = null;
+    value.textContent = "";
   }
 
   function selectWindow() {
@@ -1089,28 +1109,35 @@ function captureMeter(form) {
     note.textContent = tr(instructions[0]);
   }
 
-  async function scanWindow(corners) {
+  async function scanWindow(corners = null) {
     scanning = true;
     const version = ++scanVersion;
-    note.textContent = tr("Reading the digit window…");
+    note.textContent = tr(corners ? "Reading the digit window…" : "Looking for an outlined digit window…");
     try {
-      const result = await api("/api/scan/meter", {photo: meterImage(false), corners});
+      const result = await api("/api/scan/meter", corners
+        ? {photo: meterImage(false), corners}
+        : {photo: meterImage(false), find_window: true});
       if (version !== scanVersion) return;
+      if (!result.preview) {
+        selectWindow();
+        return;
+      }
       editor.hidden = true;
+      photo.hidden = true;
       crop.src = result.preview;
-      crop.hidden = false;
-      const detected = result.suggestions || [];
-      values.innerHTML = detected.map(value => `<button class="btn meter-value" type="button"
-        data-meter-value="${esc(value)}" aria-label="${tx("Use reading {value}", {value})}">${esc(value)}</button>`).join("");
-      suggestions.hidden = !detected.length;
+      detectedCorners = result.corners;
+      value.textContent = result.suggestions?.[0] || "";
+      const found = !!value.textContent;
+      suggestion.hidden = !found;
+      useReading.hidden = !found;
+      enterReading.hidden = found;
       detection.hidden = false;
-      note.textContent = localizeIssue(result.message || (detected.length
-        ? "Tap the reading if it matches the meter."
+      note.textContent = localizeIssue(result.message || (found
+        ? "Compare the reading with the close-up before saving."
         : "Could not confirm the digits. Check the close-up or take a clearer photo."));
     } catch (error) {
       if (version !== scanVersion) return;
-      points = [];
-      paint();
+      selectWindow();
       note.textContent = localizeIssue(error.message);
     } finally {
       if (version === scanVersion) scanning = false;
@@ -1133,31 +1160,37 @@ function captureMeter(form) {
     zoom.textContent = tr(zoomed ? "Zoom out" : "Zoom in");
     paint();
   });
-  find("reset-window").addEventListener("click", () => {
+  undo.addEventListener("click", () => {
     scanVersion++;
     scanning = false;
-    points = [];
+    points.pop();
     paint();
-    note.textContent = tr(instructions[0]);
+    note.textContent = tr(instructions[points.length]);
   });
   find("scan-closeup").addEventListener("click", () => {
     if (!scanning) scanWindow([[0, 0], [1, 0], [1, 1], [0, 1]]);
   });
-  find("select-window").addEventListener("click", selectWindow);
-  values.addEventListener("click", event => {
-    const button = event.target.closest("[data-meter-value]");
-    if (!button) return;
-    reading.value = button.dataset.meterValue;
-    reading.focus();
+  find("select-window").addEventListener("click", () => {
+    scanVersion++;
+    scanning = false;
+    selectWindow();
+  });
+  find("rotate-window").addEventListener("click", () => {
+    if (scanning || !detectedCorners) return;
+    scanWindow(detectedCorners.slice(2).concat(detectedCorners.slice(0, 2)));
+  });
+  enterReading.addEventListener("click", () => reading.focus());
+  useReading.addEventListener("click", () => {
+    reading.value = value.textContent;
+    note.textContent = tr("Reading copied. You can edit it before saving.");
   });
 
-  const meterImage = capture(form, "display", async (_, current) => {
+  const meterImage = capture(form, key, async (_, current) => {
     await photo.decode();
     if (!current()) return "";
     canvas.width = photo.naturalWidth;
     canvas.height = photo.naturalHeight;
-    selectWindow();
-    return instructions[0];
+    await scanWindow();
   }, () => {
     scanVersion++;
     scanning = false;
@@ -1443,12 +1476,12 @@ async function openHandover(id, movingIn) {
       day, dateFormat) + rent +
     utilityKeys.map(kind => {
       const meter = tr(kind);
-      return scanBox(tr("Photograph {meter} display", {meter}), kind) +
-        input(tr("Confirmed {meter} reading ({unit})", {meter, unit: unit(kind)}), kind, "", movingIn ? 'inputmode="decimal"' : decimalFormat);
+      return input(tr("Confirmed {meter} reading ({unit})", {meter, unit: unit(kind)}), kind, "", movingIn ? 'inputmode="decimal"' : decimalFormat) +
+        meterPhotoBox(kind);
     }).join("") +
       (movingIn ? `<p class="muted">${tx("Leave a reading blank to use the staff reading saved for the move-in date.")}</p>` + advance + task : ""),
     movingIn ? "Complete move-in" : "Close agreement", async (form, values) => {
-      values.readings = Object.fromEntries(utilityKeys.map(kind => [kind, {value: values[kind], photo: captures[kind]()}]));
+      values.readings = Object.fromEntries(utilityKeys.map(kind => [kind, {value: values[kind], photo: captures[kind](false)}]));
       if (movingIn) {
         values.staff_handover = byName(form, "staff_handover").checked;
         values.use_staff_readings = true;
@@ -1470,12 +1503,7 @@ async function openHandover(id, movingIn) {
       currencyField.value = suggested?.currency || "USD";
     });
   }
-  const captures = Object.fromEntries(utilityKeys.map(kind => [kind,
-    capture(form, kind, async (photo, current) => {
-      const result = await api("/api/scan/meter", {photo});
-      return current() ? fillSuggestions(form, kind, result, ` ${unit(kind)}`) : "";
-    })
-  ]));
+  const captures = Object.fromEntries(utilityKeys.map(kind => [kind, captureMeter(form, kind, kind)]));
 }
 async function openServices(id) {
   const path = `/api/agreements/${id}/services`;

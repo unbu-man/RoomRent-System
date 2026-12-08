@@ -14,7 +14,7 @@ from html import escape
 from pathlib import Path
 
 import zxingcpp
-from PIL import Image, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 from playwright.sync_api import Error as BrowserError, sync_playwright
 
 from .store import MAX_PHOTO_BYTES, FormError, money_text, one, photo_bytes, photo_mime_type, require
@@ -65,6 +65,70 @@ def qr_png(text):
     return output.getvalue()
 
 
+def outline_turn(a, b, c):
+    return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+
+def outline_corners(image):
+    # Look for bright green markup enclosing the digits, even on a green meter body.
+    sample = image.copy()
+    sample.thumbnail((1200, 1200))
+    red, green, blue = sample.split()
+    excess_green = ImageChops.subtract(green, ImageChops.lighter(red, blue))
+    mask = ImageChops.multiply(
+        excess_green.point([0] * 80 + [255] * 176),
+        green.point([0] * 155 + [255] * 101),
+    ).filter(ImageFilter.MedianFilter(3))
+    bounds = mask.getbbox()
+    if not bounds:
+        return None
+
+    # Seal small JPEG gaps and find the area inside the stroke.
+    stroke = ImageOps.expand(mask.crop(bounds), border=2).filter(ImageFilter.MaxFilter(3))
+    ImageDraw.floodfill(stroke, (0, 0), 128)
+    inside = stroke.point([255] + [0] * 255)
+    area = inside.histogram()[255]
+    if not 100 <= area <= sample.width * sample.height / 2:
+        return None
+
+    # The first and last inside pixel on each row suffice for the convex hull.
+    x0, y0 = bounds[:2]
+    extremes = set()
+    for y in range(inside.height):
+        row = inside.crop((0, y, inside.width, y + 1)).getbbox()
+        if row:
+            extremes.update(((x0 + row[0] - 2, y0 + y - 2), (x0 + row[2] - 3, y0 + y - 2)))
+    points = sorted(extremes)
+    hull = []
+    for side in (points, reversed(points)):
+        chain = []
+        for point in side:
+            while len(chain) >= 2 and outline_turn(chain[-2], chain[-1], point) <= 0:
+                chain.pop()
+            chain.append(point)
+        hull.extend(chain[:-1])
+
+    # Fitting four corners lets the meter crop reuse manual selection's deskewing.
+    while len(hull) > 4:
+        corner = min(range(len(hull)), key=lambda i: outline_turn(hull[i - 1], hull[i], hull[(i + 1) % len(hull)]))
+        hull.pop(corner)
+    if len(hull) != 4:
+        return None
+    a, b, c, d = hull
+    quad_area = (outline_turn(a, b, c) + outline_turn(a, c, d)) / 2
+    if not 0.72 * area <= quad_area <= 1.22 * area:
+        return None
+    length = math.dist(a, b) + math.dist(c, d)
+    height = math.dist(b, c) + math.dist(d, a)
+    if max(length, height) < 1.35 * min(length, height):
+        return None
+    if length < height:
+        hull = hull[1:] + hull[:1]
+    if hull[0][0] > hull[1][0]:
+        hull = hull[2:] + hull[:2]
+    return [[x / (sample.width - 1), y / (sample.height - 1)] for x, y in hull]
+
+
 def meter_window(image, corners):
     invalid = "Tap the four corners around the digits in order."
     if not isinstance(corners, list) or len(corners) != 4:
@@ -94,56 +158,102 @@ def meter_window(image, corners):
                            Image.Transform.QUAD, quad, Image.Resampling.BICUBIC)
 
 
-def ocr(value, kind, *, corners=None):
-    focused = kind == "meter" and corners is not None
+def ocr(value, kind, *, corners=None, find_window=False):
+    automatic = kind == "meter" and corners is None and find_window is True
+    focused = kind == "meter" and (corners is not None or automatic)
     image = Image.open(io.BytesIO(photo_bytes(value, lossless=focused)))
-    extra = {}
+    if automatic:
+        corners = outline_corners(image)
+        if corners is None:
+            return {"suggestions": []}
     if focused:
-        image = meter_window(image, corners)
-        output = io.BytesIO()
-        image.save(output, "JPEG", quality=88)
-        extra["preview"] = "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode("ascii")
+        try:
+            window = meter_window(image, corners)
+        except FormError:
+            if not automatic:
+                raise
+            return {"suggestions": []}
+        return focused_meter_ocr(window, corners, automatic)
 
-    gray = ImageOps.autocontrast(ImageOps.grayscale(image), cutoff=2 if focused else 0)
-    if focused and sum(gray.histogram()[:128]) > gray.width * gray.height / 2:
-        gray = ImageOps.invert(gray)
+    gray = ImageOps.autocontrast(ImageOps.grayscale(image))
+    scans = (("11", gray),) if kind == "identity" else (("6", gray), ("7", gray))
+    detected = {"suggestions": []}
+    try:
+        for raw in scan_text(scans, kind):
+            if kind == "identity":
+                return identity_suggestions(raw)
+            detected = meter_suggestions(raw)
+            if detected["suggestions"]:
+                break
+    except FormError as error:
+        return {"suggestions": [], "message": str(error)}
+    return detected
+
+
+def focused_meter_ocr(window, corners, automatic):
+    # Try the other orientation for outlined photos. Keep the preview available
+    # even if the OCR cannot agree on every digit.
+    previews = [window, window.transpose(Image.Transpose.ROTATE_180)] if automatic else [window]
+    scans = []
+    for preview in previews:
+        gray = ImageOps.autocontrast(ImageOps.grayscale(preview), cutoff=2)
+        if sum(gray.histogram()[:128]) > gray.width * gray.height / 2:
+            gray = ImageOps.invert(gray)
+        gray = gray.filter(ImageFilter.UnsharpMask(radius=1.5, percent=120, threshold=2))
+        scans.extend(("7", ImageOps.expand(candidate, border=16, fill=255)) for candidate in
+                     (gray, gray.point([0] * 155 + [255] * 101)))
+    orientation = 0
+    suggestions = []
+    extra = {}
+    try:
+        text = list(scan_text(scans, "meter", require_confidence=True))
+        matches = []
+        for index in range(len(previews)):
+            first, second = text[index * 2:index * 2 + 2]
+            if first == second and re.fullmatch(r"[0-9]+(?:[.,][0-9]+)*", first):
+                reading = meter_suggestions(first)["suggestions"]
+                if len(reading) == 1:
+                    matches.append((index, reading))
+        if len(matches) == 1:
+            orientation, suggestions = matches[0]
+    except FormError as error:
+        extra["message"] = str(error)
+
+    output = io.BytesIO()
+    previews[orientation].filter(ImageFilter.UnsharpMask(radius=1.5, percent=100, threshold=3)).save(
+        output, "JPEG", quality=92,
+    )
+    return {
+        **extra, "suggestions": suggestions,
+        "preview": "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode("ascii"),
+        "corners": corners[2:] + corners[:2] if orientation else corners,
+    }
+
+
+def scan_text(scans, kind, *, require_confidence=False):
     executable = shutil.which("tesseract")
     if not executable:
-        return {**extra, "suggestions": [], "message": "Text scanning is unavailable on this server. Enter the details manually."}
+        raise FormError("Text scanning is unavailable on this server. Enter the details manually.")
     options = ["-l", "khm+eng"] if kind == "identity" else ["-l", "eng", "-c", "tessedit_char_whitelist=0123456789.,"]
-    scans = (("11", gray),) if kind == "identity" else (("6", gray), ("7", gray))
-    if focused:
-        # A cropped mechanical register can contain partial digits on a moving wheel.
-        # Offer a reading only when both single-line scans agree.
-        scans = (("7", gray), ("7", gray.point(lambda pixel: 255 if pixel >= 155 else 0)))
-
+    if require_confidence:
+        options.append("tsv")
     deadline = time.monotonic() + 12
-    first_reading = None
     for mode, scan_image in scans:
-        if focused:
-            scan_image = ImageOps.expand(scan_image, border=12, fill=255)
         output = io.BytesIO()
         scan_image.save(output, "PNG")
         try:
             result = subprocess.run([executable, "stdin", "stdout", "--psm", mode, *options],
                                     input=output.getvalue(), capture_output=True,
                                     timeout=max(0.01, deadline - time.monotonic()))
-        except (OSError, subprocess.TimeoutExpired):
-            return {**extra, "suggestions": [], "message": "Text scanning timed out. Enter the details manually."}
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise FormError("Text scanning timed out. Enter the details manually.") from error
         if result.returncode:
-            return {**extra, "suggestions": [], "message": "The OCR language is unavailable. Enter the details manually."}
-        raw = unicodedata.normalize("NFC", result.stdout.decode("utf-8", errors="replace")).strip().translate(KHMER_DIGITS)
-        if kind == "identity":
-            return identity_suggestions(raw)
-        detected = meter_suggestions(raw)
-        if focused:
-            reading = detected["suggestions"] if len(detected["suggestions"]) == 1 and re.fullmatch(r"[0-9][0-9.,]*", raw) else []
-            if not reading or first_reading is not None:
-                return {**extra, "suggestions": reading if reading == first_reading else []}
-            first_reading = reading
-        elif detected["suggestions"]:
-            break
-    return detected
+            raise FormError("The OCR language is unavailable. Enter the details manually.")
+        raw = result.stdout.decode("utf-8", errors="replace")
+        if require_confidence:
+            words = [line.split("\t", 11) for line in raw.splitlines() if line.startswith("5\t")]
+            raw = words[0][11] if len(words) == 1 and float(words[0][10]) >= 60 else ""
+        yield unicodedata.normalize("NFC", raw).strip().translate(KHMER_DIGITS)
 
 
 def meter_suggestions(raw):

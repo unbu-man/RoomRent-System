@@ -632,6 +632,33 @@ class RentWorkflow(unittest.TestCase):
         self.assertEqual(result["suggestions"], ["00139.6"])
         self.assertEqual([call.args[0][4] for call in run.call_args_list], ["6", "7"])
 
+    def test_meter_scan_finds_an_outlined_register_and_ignores_a_green_room_sign(self):
+        if not shutil.which("tesseract"):
+            self.skipTest("Tesseract is not installed.")
+        display = Image.open(io.BytesIO(base64.b64decode(display_photo("00139.6").split(",")[1])))
+        image = Image.new("RGB", (1000, 650), "#ddd")
+        image.paste(display, (152, 230))
+        draw = ImageDraw.Draw(image)
+        draw.text((200, 55), "99999", fill="black", font=ImageFont.truetype("DejaVuSans.ttf", 72))
+        draw.rounded_rectangle((144, 224, 808, 427), radius=12, outline="#10ff20", width=6)
+        image = image.transpose(Image.Transpose.ROTATE_180)
+        output = io.BytesIO()
+        image.save(output, "PNG")
+        body = {"photo": data_url(output.getvalue(), "image/png"), "find_window": True}
+        result = self.write("/api/scan/meter", body)
+        self.assertEqual(result["suggestions"], ["00139.6"])
+        self.assertGreater(result["corners"][0][0], result["corners"][1][0])
+        self.assertIn("preview", result)
+
+        sign = Image.new("RGB", (480, 320), "white")
+        draw = ImageDraw.Draw(sign)
+        draw.rectangle((40, 70, 440, 250), fill="#145b4d")
+        draw.text((175, 100), "002", fill="#001836", font=ImageFont.truetype("DejaVuSans.ttf", 72))
+        output = io.BytesIO()
+        sign.save(output, "PNG")
+        body["photo"] = data_url(output.getvalue(), "image/png")
+        self.assertEqual(self.write("/api/scan/meter", body), {"suggestions": []})
+
     def test_move_in_bill_keeps_deposit_separate_and_credits_paid_rent(self):
         self.setup_property()
         lease = self.book("Move-in example", "003", "2025-01-01", "25")
