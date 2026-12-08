@@ -95,7 +95,7 @@ def linked_account(db, bot_key, chat_id):
     """, (bot_key, chat_id))
 
 
-def password_link(username, code):
+def password_link(username, code, *, setup=False):
     try:
         origin = urlsplit(os.getenv("ROOMRENT_APP_URL", "").strip())
         if (origin.scheme not in ("http", "https") or not origin.hostname or origin.username is not None
@@ -104,7 +104,10 @@ def password_link(username, code):
             return None
     except ValueError:
         return None
-    fragment = urlencode({"username": username, "code": code})
+    fields = {"username": username, "code": code}
+    if setup:
+        fields["setup"] = "1"
+    fragment = urlencode(fields)
     return f"{origin.scheme}://{origin.netloc}/#set-password?{fragment}"
 
 
@@ -123,11 +126,13 @@ def password_reply(db, account, now):
     db.execute("UPDATE telegram_account_links SET last_requested=?,code_hash=?,expires_at=? WHERE account_id=?",
                (now, code_hash, now + CODE_SECONDS, account["account_id"]))
     title = "Password setup code" if setup else "Password recovery code"
+    page = "Set up new account" if setup else "Forgot password?"
     reply = (f"RoomRent username: {account['username']}\n\n{title}:\n{code}\n\n"
-             "Use it once on the RoomRent Forgot password screen within 10 minutes.")
-    if link := password_link(account["username"], code):
+             f"On the RoomRent sign-in page, choose {page}, enter the code, "
+             "and choose and confirm your password within 10 minutes.")
+    if link := password_link(account["username"], code, setup=setup):
         button = SET_PASSWORD_BUTTON if setup else "Reset RoomRent password"
-        reply += f"\n\nTap {button} to open the form with the code filled in."
+        reply += f"\n\nTap {button} to open the form and enter your new password."
         buttons = {"inline_keyboard": [[{"text": button, "url": link}]]}
     return reply, code_hash, buttons
 
@@ -227,8 +232,10 @@ def creation_reply(db, account, text, now, bot_name):
              f"{code}\n\n")
     if bot_name:
         reply += f"Share this invite privately with the new user:\nhttps://t.me/{bot_name}?start=setup_{code}\n\n"
-    reply += (f"The invite expires in 24 hours. The user can also send /setup {code} in their private chat with this bot "
-              "or use the setup code on RoomRent’s sign-in page.")
+    reply += ("The invite expires in 24 hours. The new user opens it, taps Start, then taps Set RoomRent password "
+              "to choose and confirm their first password.\n\n"
+              f"They can also send /setup {code} in their private chat with this bot, or choose "
+              "Set up new account on RoomRent’s sign-in page and use the setup code there.")
     return reply, account_keyboard(account["role"])
 
 

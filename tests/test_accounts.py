@@ -343,7 +343,7 @@ class AccountWorkflows(unittest.TestCase):
             calls = [call.args[1] for call in telegram.call_args_list if call.args[0] == "sendMessage"]
             return calls[-1] if calls else None
 
-        def check_form(payload, button_title):
+        def check_form(payload, button_title, *, setup=False):
             button = payload["reply_markup"]["inline_keyboard"][0][0]
             self.assertTrue(payload["protect_content"])
             self.assertEqual(button["text"], button_title)
@@ -352,7 +352,11 @@ class AccountWorkflows(unittest.TestCase):
             route, _, params = url.fragment.partition("?")
             self.assertEqual(route, "set-password")
             code = payload["text"].splitlines()[3]
-            self.assertEqual(parse_qs(params), {"username": ["new.staff"], "code": [code]})
+            expected = {"username": ["new.staff"], "code": [code]}
+            if setup:
+                expected["setup"] = ["1"]
+            self.assertEqual(parse_qs(params), expected)
+            self.assertIn("choose and confirm your password", payload["text"])
             return code
 
         receive("Create staff account", 12345)
@@ -361,9 +365,10 @@ class AccountWorkflows(unittest.TestCase):
         invite_code = created["text"].splitlines()[4]
         command = "/start setup_" + invite_code
         self.assertIn("https://t.me/RoomRentTestBot?start=setup_" + invite_code, created["text"])
+        self.assertIn("choose and confirm their first password", created["text"])
         self.assertIsNone(receive(command, -9876, "supergroup"))
         self.assertIn("already linked", receive(command, 12345)["text"])
-        setup_code = check_form(receive(command, 12346), "Set RoomRent password")
+        setup_code = check_form(receive(command, 12346), "Set RoomRent password", setup=True)
         self.assertIn("already used", receive(command, 12347)["text"])
         self.assertIn("Finish setting", receive("/users", 12346)["text"])
         self.reset(client, "new.staff", invite_code, self.password, 422)

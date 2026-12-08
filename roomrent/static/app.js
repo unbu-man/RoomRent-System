@@ -122,7 +122,7 @@ function languageControl() {
     ${options([["en", "English"], ["km", "ខ្មែរ"]], uiLanguage)}</select>`;
 }
 
-function showLogin(recovery = false, previous = {}) {
+function showLogin(mode = "sign-in", previous = {}) {
   if (modal.open) modal.close();
   state.meterImport = null;
   state.tenantImport = null;
@@ -133,21 +133,33 @@ function showLogin(recovery = false, previous = {}) {
   state.billReportPeriod = "month";
   state.readingMonth = "";
   state.monthlyReadings = null;
+  const setup = mode === "setup";
+  const reset = mode !== "sign-in";
+  const invited = setup && previous.invited && !!previous.username && !!previous.code;
+  const codeLabel = setup ? "Setup code" : "Recovery or setup code";
+  const codeField = invited
+    ? `<input type="hidden" name="code" value="${esc(previous.code)}">`
+    : input(codeLabel, "code", previous.code, 'required maxlength="64" autocapitalize="none" autocomplete="off" spellcheck="false"');
+  const heading = setup ? "Set up your account" : reset ? "Set a new password" : "RoomRent";
+  const description = setup
+    ? invited ? "Choose and confirm a password for your new account." : "Enter your username, choose a password, and enter your setup code."
+    : reset ? "Use your saved code or ask the RoomRent Developer for one." : "Sign in to manage rooms and readings.";
   root.innerHTML = `<main class="login"><section class="login-card"><div class="login-heading"><span class="mark">${icon("house")}</span>${languageControl()}</div>
-  <h1>${recovery ? tx("Set a new password") : "RoomRent"}</h1>
-  <p class="muted">${tx(recovery ? "Use your saved code or ask the RoomRent Developer for one." : "Sign in to manage rooms and readings.")}</p>
-  ${recovery ? `<p>${tx("If you linked Telegram, tap Recover RoomRent password in your private bot chat.")}</p>` : ""}
+  <h1>${tx(heading)}</h1>
+  <p class="muted">${tx(description)}</p>
+  ${mode === "recovery" ? `<p>${tx("If you linked Telegram, tap Recover RoomRent password in your private bot chat.")}</p>` : ""}
   <form id="login-form">
-    ${input("Username", "username", previous.username, usernameFormat)}
-    ${recovery
-      ? input("Recovery or setup code", "code", previous.code, 'required maxlength="64" autocapitalize="none" autocomplete="off" spellcheck="false"') + newPasswords()
+    ${input("Username", "username", previous.username, `${usernameFormat}${invited ? ' readonly' : ''}`)}
+    ${setup ? newPasswords() + codeField : reset ? codeField + newPasswords()
       : input("Password", "password", "", `${passwordFormat} autocomplete="current-password"`)}
-    <button class="btn primary" type="submit">${tx(recovery ? "Save new password" : "Sign in")}</button>
-    ${action(recovery ? "Back to sign in" : "Forgot password or have a setup code?", recovery ? "back-to-login" : "forgot-password")}
+    <button class="btn primary" type="submit">${tx(reset ? "Save new password" : "Sign in")}</button>
+    ${reset ? action("Back to sign in", "back-to-login")
+      : action("Set up new account", "set-up-account") + action("Forgot password?", "forgot-password")}
     <p class="form-error" role="alert"></p>
   </form></section></main>`;
   const form = root.querySelector("#login-form");
-  if (recovery) form.dataset.recovery = "true";
+  form.dataset.mode = mode;
+  form.dataset.invited = String(invited);
   for (const field of ["password", "new_password", "confirm_password"]) {
     if (byName(form, field) && previous[field]) byName(form, field).value = previous[field];
   }
@@ -158,9 +170,9 @@ function showLogin(recovery = false, previous = {}) {
     button.disabled = true;
     form.querySelector(".form-error").textContent = "";
     try {
-      if (recovery) {
+      if (reset) {
         await api("/api/password/reset", values);
-        showLogin(false, {username: values.username});
+        showLogin("sign-in", {username: values.username});
         message("Password saved. Sign in with your new password.");
       } else {
         await api("/api/login", values);
@@ -182,9 +194,11 @@ function openPasswordLink() {
   const code = params.get("code") || "";
   history.replaceState(null, "", location.pathname + location.search);
   state.session = null;
-  showLogin(true, {
+  const invited = params.get("setup") === "1";
+  showLogin(invited ? "setup" : "recovery", {
     username: /^[A-Za-z0-9_.-]{3,40}$/.test(username) ? username : "",
     code: /^[A-Za-z0-9_-]{32}$/.test(code) ? code : "",
+    invited,
   });
   return true;
 }
@@ -1866,7 +1880,7 @@ function changePassword() {
     await api("/api/account/password", values);
     const {username} = state.session;
     state.session = null;
-    showLogin(false, {username});
+    showLogin("sign-in", {username});
     message("Password saved. Sign in with your new password.");
   });
 }
@@ -1933,8 +1947,9 @@ function deleteAccount(key) {
 }
 
 const handlers = {
-  "forgot-password": () => showLogin(true, {username: formValues(root.querySelector("#login-form")).username}),
-  "back-to-login": () => showLogin(false, {username: formValues(root.querySelector("#login-form")).username}),
+  "set-up-account": () => showLogin("setup", {username: formValues(root.querySelector("#login-form")).username}),
+  "forgot-password": () => showLogin("recovery", {username: formValues(root.querySelector("#login-form")).username}),
+  "back-to-login": () => showLogin("sign-in", {username: formValues(root.querySelector("#login-form")).username}),
   "add-account": addAccount,
   "change-password": changePassword,
   "personal-code": () => issueRecoveryCode(),
@@ -2064,7 +2079,7 @@ root.addEventListener("change", event => {
       render().then(() => root.querySelector("#language-select")?.focus()).catch(error => message(error.message));
     } else {
       const form = root.querySelector("#login-form");
-      showLogin(form.dataset.recovery === "true", formValues(form));
+      showLogin(form.dataset.mode, {...formValues(form), invited: form.dataset.invited === "true"});
       root.querySelector("#language-select")?.focus();
     }
     return;
