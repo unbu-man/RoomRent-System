@@ -17,6 +17,7 @@ import zxingcpp
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 from playwright.sync_api import Error as BrowserError, sync_playwright
 
+from .meter_digits import FIVE_DIGITS, suggest_five_digits, trim_red_wheel
 from .store import MAX_PHOTO_BYTES, FormError, money_text, one, photo_bytes, photo_mime_type, require
 
 KHMER_DIGITS = str.maketrans("០១២៣៤៥៦៧៨៩", "0123456789")
@@ -158,7 +159,7 @@ def meter_window(image, corners):
                            Image.Transform.QUAD, quad, Image.Resampling.BICUBIC)
 
 
-def ocr(value, kind, *, corners=None, find_window=False):
+def ocr(value, kind, *, corners=None, find_window=False, black_digits=False):
     automatic = kind == "meter" and corners is None and find_window is True
     focused = kind == "meter" and (corners is not None or automatic)
     image = Image.open(io.BytesIO(photo_bytes(value, lossless=focused)))
@@ -173,7 +174,7 @@ def ocr(value, kind, *, corners=None, find_window=False):
             if not automatic:
                 raise
             return {"suggestions": []}
-        return focused_meter_ocr(window, corners, automatic)
+        return focused_meter_ocr(window, corners, automatic, black_digits is True)
 
     gray = ImageOps.autocontrast(ImageOps.grayscale(image))
     scans = (("11", gray),) if kind == "identity" else (("6", gray), ("7", gray))
@@ -190,10 +191,12 @@ def ocr(value, kind, *, corners=None, find_window=False):
     return detected
 
 
-def focused_meter_ocr(window, corners, automatic):
+def focused_meter_ocr(window, corners, automatic, black_digits=False):
     # Try the other orientation for outlined photos. Keep the preview available
     # even if the OCR cannot agree on every digit.
     previews = [window, window.transpose(Image.Transpose.ROTATE_180)] if automatic else [window]
+    if black_digits:
+        previews = [trim_red_wheel(preview) for preview in previews]
     scans = []
     for preview in previews:
         gray = ImageOps.autocontrast(ImageOps.grayscale(preview), cutoff=2)
@@ -210,7 +213,8 @@ def focused_meter_ocr(window, corners, automatic):
         matches = []
         for index in range(len(previews)):
             first, second = text[index * 2:index * 2 + 2]
-            if first == second and re.fullmatch(r"[0-9]+(?:[.,][0-9]+)*", first):
+            valid = FIVE_DIGITS.fullmatch(first) if black_digits else re.fullmatch(r"[0-9]+(?:[.,][0-9]+)*", first)
+            if first == second and valid:
                 reading = meter_suggestions(first)["suggestions"]
                 if len(reading) == 1:
                     matches.append((index, reading))
@@ -218,6 +222,11 @@ def focused_meter_ocr(window, corners, automatic):
             orientation, suggestions = matches[0]
     except FormError as error:
         extra["message"] = str(error)
+
+    if black_digits and not automatic and not suggestions:
+        if possible := suggest_five_digits(previews[0]):
+            suggestions = [possible]
+            extra = {"tentative": True}
 
     output = io.BytesIO()
     previews[orientation].filter(ImageFilter.UnsharpMask(radius=1.5, percent=100, threshold=3)).save(

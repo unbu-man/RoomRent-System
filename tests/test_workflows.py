@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 from PIL import Image, ImageDraw, ImageFont
 
-from roomrent import backup, business, media, tasks
+from roomrent import backup, business, media, meter_digits, tasks
 from roomrent.app import app
 from roomrent.store import database, today
 
@@ -631,6 +631,32 @@ class RentWorkflow(unittest.TestCase):
             result = self.write("/api/scan/meter", {"photo": photo})
         self.assertEqual(result["suggestions"], ["00139.6"])
         self.assertEqual([call.args[0][4] for call in run.call_args_list], ["6", "7"])
+
+    def test_black_digit_scan_omits_the_red_wheel_and_returns_a_review_suggestion(self):
+        self.login("staff")
+        image = Image.new("RGB", (500, 120), "#262626")
+        ImageDraw.Draw(image).rectangle((414, 0, 499, 119), fill="#a92a23")
+        output = io.BytesIO()
+        image.save(output, "PNG")
+        body = {
+            "photo": data_url(output.getvalue(), "image/png"),
+            "corners": [[0, 0], [1, 0], [1, 1], [0, 1]],
+            "black_digits": True,
+        }
+        votes = [("02787", 0.81)] * 4 + [("02797", 0.84), ("0277", 0.96)]
+        with patch.object(media, "scan_text", return_value=iter(["0277", "0277"])), \
+                patch.object(meter_digits, "digit_predictions", return_value=votes) as predict:
+            result = self.write("/api/scan/meter", body)
+        sent_crop = predict.call_args.args[0]
+        self.assertLess(sent_crop.width, 560)
+        self.assertLess(sent_crop.getpixel((sent_crop.width - 5, sent_crop.height // 2))[0], 65)
+        self.assertEqual(result["suggestions"], ["02787"])
+        self.assertIs(result["tentative"], True)
+        uncertain = [("02787", 0.80)] * 3 + [("02797", 0.80)] * 3
+        with patch.object(media, "scan_text", return_value=iter(["", ""])), \
+                patch.object(meter_digits, "digit_predictions", return_value=uncertain):
+            result = self.write("/api/scan/meter", body)
+        self.assertEqual(result["suggestions"], [])
 
     def test_meter_scan_finds_an_outlined_register_and_ignores_a_green_room_sign(self):
         if not shutil.which("tesseract"):

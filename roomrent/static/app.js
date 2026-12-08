@@ -830,6 +830,7 @@ function meterPhotoBox(key = "display") {
       <button type="button" class="btn small" data-remove-picture hidden>${tx("Remove photo")}</button></div>
     <small class="meter-scan-note" aria-live="polite" data-scan-note>${tx("Photo optional. Include the decimal digits.")}</small>
     <div data-meter-window hidden>
+      <label class="inline"><input type="checkbox" data-black-digits> ${tx("Five black digits only")}</label>
       <div class="actions photo-actions">
         <button type="button" class="btn small" data-zoom-window>${tx("Zoom in")}</button>
         <button type="button" class="btn small" data-undo-corner disabled>${tx("Undo corner")}</button>
@@ -850,7 +851,7 @@ function meterPhotoBox(key = "display") {
       </div>
       <div class="meter-result">
         <div class="meter-suggestion">
-          <span>${tx("Detected reading")}</span>
+          <span data-meter-result-label>${tx("Detected reading")}</span>
           <strong data-meter-value></strong>
         </div>
         <div class="actions">
@@ -1056,6 +1057,8 @@ function captureMeter(form, key = "display", field = "value") {
   const undo = find("undo-corner");
   const scanButton = find("scan-closeup");
   const guide = find("meter-guide");
+  const blackDigits = find("black-digits");
+  const resultLabel = find("meter-result-label");
   const detection = find("meter-detection");
   const crop = find("meter-crop");
   const value = find("meter-value");
@@ -1068,7 +1071,7 @@ function captureMeter(form, key = "display", field = "value") {
     "Tap below the last digit.",
     "Tap below the first digit.",
   ];
-  const zoomLevels = [1, 2, 4, 8];
+  const zoomLevels = [1, 2, 4, 6, 8];
   let zoomIndex = 0;
   let points = [];
   let detectedCorners = null;
@@ -1122,9 +1125,11 @@ function captureMeter(form, key = "display", field = "value") {
     undo.disabled = !points.length;
     scanButton.hidden = points.length > 0;
     scanButton.disabled = scanning;
+    blackDigits.disabled = scanning;
     scanButton.textContent = tr(zoomed ? "Scan green box" : "Scan whole photo");
-    if (!scanning) note.textContent = tr(guide.hidden
-      ? instructions[points.length] : "Drag the photo to center the digits in the green box, then scan.");
+    if (!scanning) note.textContent = tr(guide.hidden ? instructions[points.length]
+      : blackDigits.checked ? "Center the five black digits in the green box, then scan."
+      : "Drag the photo to center the digits in the green box, then scan.");
   }
 
   function selectWindow() {
@@ -1147,7 +1152,7 @@ function captureMeter(form, key = "display", field = "value") {
     note.textContent = tr(corners ? "Reading the digit window…" : "Looking for an outlined digit window…");
     try {
       const result = await api("/api/scan/meter", corners
-        ? {photo: meterImage(false), corners}
+        ? {photo: meterImage(false), corners, black_digits: blackDigits.checked}
         : {photo: meterImage(false), find_window: true});
       if (version !== scanVersion) return;
       if (!result.preview) {
@@ -1162,12 +1167,14 @@ function captureMeter(form, key = "display", field = "value") {
       value.textContent = result.suggestions?.[0] || "";
       const found = !!value.textContent;
       if (!found) value.textContent = tr("Reading unavailable");
+      resultLabel.textContent = tr(result.tentative ? "Possible reading" : "Detected reading");
       useReading.hidden = !found;
-      enterReading.hidden = found;
+      enterReading.hidden = found && !result.tentative;
       detection.hidden = false;
-      note.textContent = localizeIssue(result.message || (found
-        ? "Compare the reading with the close-up before saving."
-        : "Could not confirm the digits. Enter the reading manually or take a closer photo."));
+      const scanNote = result.tentative ? "Check all five digits in the photo before using this reading."
+        : found ? "Compare the reading with the close-up before saving."
+        : "Could not confirm the digits. Enter the reading manually or take a closer photo.";
+      note.textContent = localizeIssue(result.message || scanNote);
       detection.scrollIntoView({block: "nearest"});
     } catch (error) {
       if (version !== scanVersion) return;
@@ -1202,6 +1209,7 @@ function captureMeter(form, key = "display", field = "value") {
     paint();
     updateSelection();
   });
+  blackDigits.addEventListener("change", updateSelection);
   undo.addEventListener("click", () => {
     scanVersion++;
     scanning = false;
