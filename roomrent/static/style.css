@@ -145,9 +145,12 @@ form .form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-
 .photo-picker:focus-within { outline: 2px solid var(--green); outline-offset: 2px }
 .meter-scan .meter-scan-note { margin: 6px 0; line-height: 1.45 }
 .meter-scan button { min-height: 40px; white-space: normal }
+.meter-window-stage { position: relative }
 .meter-window-view { max-height: min(48vh, 480px); overflow: auto; border-radius: 10px; background: #19251e }
 .meter-window-view canvas { display: block; width: 100%; height: auto; cursor: crosshair }
-.meter-window-view.zoomed canvas { width: 200% }
+.meter-scan-guide { pointer-events: none; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+                    width: 76%; height: min(50%, 64px); min-height: 22px; border: 2px solid #64ef8d;
+                    border-radius: 6px; box-shadow: 0 0 0 1px #10291e }
 .meter-detection { display: grid; gap: 10px; margin-top: 8px; min-width: 0 }
 .meter-preview-frame { min-width: 0; padding: 8px 10px 10px; border-radius: 10px; background: #192b25; color: #eef8f0 }
 .meter-preview-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px }

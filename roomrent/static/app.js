@@ -835,7 +835,10 @@ function meterPhotoBox(key = "display") {
         <button type="button" class="btn small" data-undo-corner disabled>${tx("Undo corner")}</button>
         <button type="button" class="btn small" data-scan-closeup>${tx("Scan close-up")}</button>
       </div>
-      <div class="meter-window-view"><canvas data-meter-canvas aria-label="${tx("Mark the four corners around the meter digits")}"></canvas></div>
+      <div class="meter-window-stage">
+        <div class="meter-window-view"><canvas data-meter-canvas aria-label="${tx("Mark the four corners around the meter digits")}"></canvas></div>
+        <div class="meter-scan-guide" data-meter-guide hidden aria-hidden="true"></div>
+      </div>
     </div>
     <div class="meter-detection" data-meter-detection hidden>
       <div class="meter-preview-frame">
@@ -846,7 +849,7 @@ function meterPhotoBox(key = "display") {
         <img class="meter-window-preview" alt="${tx("Straightened meter digits")}" data-meter-crop>
       </div>
       <div class="meter-result">
-        <div class="meter-suggestion" data-meter-suggestion hidden>
+        <div class="meter-suggestion">
           <span>${tx("Detected reading")}</span>
           <strong data-meter-value></strong>
         </div>
@@ -1051,9 +1054,10 @@ function captureMeter(form, key = "display", field = "value") {
   const view = canvas.parentElement;
   const zoom = find("zoom-window");
   const undo = find("undo-corner");
+  const scanButton = find("scan-closeup");
+  const guide = find("meter-guide");
   const detection = find("meter-detection");
   const crop = find("meter-crop");
-  const suggestion = find("meter-suggestion");
   const value = find("meter-value");
   const useReading = find("use-reading");
   const enterReading = find("enter-reading");
@@ -1064,6 +1068,8 @@ function captureMeter(form, key = "display", field = "value") {
     "Tap below the last digit.",
     "Tap below the first digit.",
   ];
+  const zoomLevels = [1, 2, 4, 8];
+  let zoomIndex = 0;
   let points = [];
   let detectedCorners = null;
   let scanning = false;
@@ -1072,7 +1078,6 @@ function captureMeter(form, key = "display", field = "value") {
   function paint() {
     const context = canvas.getContext("2d");
     context.drawImage(photo, 0, 0, canvas.width, canvas.height);
-    undo.disabled = !points.length;
     if (!points.length) return;
     const scale = canvas.width / canvas.clientWidth;
     const pixels = points.map(([x, y]) => [x * canvas.width, y * canvas.height]);
@@ -1111,20 +1116,33 @@ function captureMeter(form, key = "display", field = "value") {
     value.textContent = "";
   }
 
+  function updateSelection() {
+    const zoomed = zoomIndex > 0;
+    guide.hidden = !zoomed || points.length > 0;
+    undo.disabled = !points.length;
+    scanButton.hidden = points.length > 0;
+    scanButton.disabled = scanning;
+    scanButton.textContent = tr(zoomed ? "Scan green box" : "Scan whole photo");
+    if (!scanning) note.textContent = tr(guide.hidden
+      ? instructions[points.length] : "Drag the photo to center the digits in the green box, then scan.");
+  }
+
   function selectWindow() {
     points = [];
+    zoomIndex = 0;
     clearResult();
     zoom.textContent = tr("Zoom in");
-    view.classList.remove("zoomed");
+    canvas.style.width = "";
     view.scrollTo(0, 0);
     photo.hidden = true;
     editor.hidden = false;
     paint();
-    note.textContent = tr(instructions[0]);
+    updateSelection();
   }
 
   async function scanWindow(corners = null) {
     scanning = true;
+    updateSelection();
     const version = ++scanVersion;
     note.textContent = tr(corners ? "Reading the digit window…" : "Looking for an outlined digit window…");
     try {
@@ -1133,6 +1151,7 @@ function captureMeter(form, key = "display", field = "value") {
         : {photo: meterImage(false), find_window: true});
       if (version !== scanVersion) return;
       if (!result.preview) {
+        scanning = false;
         selectWindow();
         return;
       }
@@ -1142,15 +1161,17 @@ function captureMeter(form, key = "display", field = "value") {
       detectedCorners = result.corners;
       value.textContent = result.suggestions?.[0] || "";
       const found = !!value.textContent;
-      suggestion.hidden = !found;
+      if (!found) value.textContent = tr("Reading unavailable");
       useReading.hidden = !found;
       enterReading.hidden = found;
       detection.hidden = false;
       note.textContent = localizeIssue(result.message || (found
         ? "Compare the reading with the close-up before saving."
-        : "Could not confirm the digits. Check the close-up or take a clearer photo."));
+        : "Could not confirm the digits. Enter the reading manually or take a closer photo."));
+      detection.scrollIntoView({block: "nearest"});
     } catch (error) {
       if (version !== scanVersion) return;
+      scanning = false;
       selectWindow();
       note.textContent = localizeIssue(error.message);
     } finally {
@@ -1167,22 +1188,40 @@ function captureMeter(form, key = "display", field = "value") {
     points.push([x, y]);
     paint();
     if (points.length === 4) scanWindow(points);
-    else note.textContent = tr(instructions[points.length]);
+    else updateSelection();
   });
   zoom.addEventListener("click", () => {
-    const zoomed = view.classList.toggle("zoomed");
-    zoom.textContent = tr(zoomed ? "Zoom out" : "Zoom in");
+    if (scanning) return;
+    const x = (view.scrollLeft + view.clientWidth / 2) / canvas.clientWidth;
+    const y = (view.scrollTop + view.clientHeight / 2) / canvas.clientHeight;
+    zoomIndex = (zoomIndex + 1) % zoomLevels.length;
+    canvas.style.width = `${zoomLevels[zoomIndex] * 100}%`;
+    view.scrollTo(x * canvas.clientWidth - view.clientWidth / 2, y * canvas.clientHeight - view.clientHeight / 2);
+    const next = zoomLevels[zoomIndex + 1];
+    zoom.textContent = next ? tr("Zoom in ({level}×)", {level: next}) : tr("Zoom out");
     paint();
+    updateSelection();
   });
   undo.addEventListener("click", () => {
     scanVersion++;
     scanning = false;
     points.pop();
     paint();
-    note.textContent = tr(instructions[points.length]);
+    updateSelection();
   });
-  find("scan-closeup").addEventListener("click", () => {
-    if (!scanning) scanWindow([[0, 0], [1, 0], [1, 1], [0, 1]]);
+  scanButton.addEventListener("click", () => {
+    if (scanning || points.length) return;
+    if (guide.hidden) {
+      scanWindow([[0, 0], [1, 0], [1, 1], [0, 1]]);
+      return;
+    }
+    const image = canvas.getBoundingClientRect();
+    const frame = guide.getBoundingClientRect();
+    const left = Math.max(0, (frame.left - image.left) / image.width);
+    const top = Math.max(0, (frame.top - image.top) / image.height);
+    const right = Math.min(1, (frame.right - image.left) / image.width);
+    const bottom = Math.min(1, (frame.bottom - image.top) / image.height);
+    if (right > left && bottom > top) scanWindow([[left, top], [right, top], [right, bottom], [left, bottom]]);
   });
   find("select-window").addEventListener("click", () => {
     scanVersion++;
