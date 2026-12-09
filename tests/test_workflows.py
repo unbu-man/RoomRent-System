@@ -1017,6 +1017,55 @@ class RentWorkflow(unittest.TestCase):
         self.assertIn("Reported move-in: 08-09-2025", review)
         self.assertEqual(buttons, {"remove_keyboard": True})
 
+    def test_profit_loss_allocates_billed_revenue_and_expenses_to_service_months(self):
+        self.setup_property()
+        lease = self.book("Profit test tenant", "001", "2025-01-20")
+        self.write(f"/api/agreements/{lease}/move-in", {
+            "start_on": "2025-01-20", "rent_currency": "USD", "rent_received": "10", "rent_method": "cash",
+            "readings": {"electricity": {"value": "10"}, "water": {"value": "20"}},
+        })
+        for meter in self.read("/api/overview")["meters"]:
+            if meter["room"] == "001":
+                self.write("/api/readings", {"meter": meter["id"], "on_date": "2025-02-20",
+                                             "value": "10" if meter["kind"] == "electricity" else "20"})
+        self.write("/api/invoices/generate", {})
+        invoice = next(item["id"] for item in self.read("/api/invoices?room=001") if item["period_end"] == "2025-02-20")
+        self.write(f"/api/invoices/{invoice}/issue", {})
+        self.write("/api/accounting/expenses", {
+            "description": "Property services", "currency": "USD", "amount": "30",
+            "starts_in": "2025-01", "months": 2, "paid_on": "2025-02-28",
+        })
+        self.write("/api/accounting/expenses", {
+            "description": "Supplies", "currency": "KHR", "amount": "10000", "starts_in": "2025-01", "months": 1,
+        })
+        jan_path = "/api/accounting?month=2025-01&khr_per_usd=4000"
+        january = self.read(jan_path)
+        report = january["profit_loss"]
+        self.assertEqual(report["revenue"]["rent"]["USD"], 1941)
+        self.assertEqual(report["income"], {"USD": 1941, "KHR": 5817})
+        self.assertEqual(report["expenses"], {"USD": 1500, "KHR": 10000})
+        self.assertEqual(report["net"], {"USD": 441, "KHR": -4183})
+        self.assertEqual(report["net_usd"], 336)
+        self.assertEqual(january["cash"]["received"]["USD"], 1000)
+        self.assertEqual(january["cash"]["deposits_received"]["USD"], 5000)
+        february = self.read("/api/accounting?month=2025-02")["profit_loss"]
+        self.assertEqual(february["income"], {"USD": 3059, "KHR": 9183})
+        self.assertEqual(february["net"]["USD"], 1559)
+        self.assertEqual(february["drafts"], 1)
+        print_path = "/print/profit-loss/2025-01?khr_per_usd=4000"
+        printout = self.client.get(print_path)
+        self.assertEqual(printout.status_code, 200)
+        for snippet in ("4.41 USD", "-4,183 រៀល", "3.36 USD", "?pdf=true&amp;khr_per_usd=4000"):
+            self.assertIn(snippet, printout.text)
+        self.assertEqual(self.client.get("/api/accounting?month=2025-01&khr_per_usd=0").status_code, 422)
+        with patch.object(media, "pdf_bytes", return_value=b"%PDF-test"):
+            pdf = self.client.get(f"{print_path}&pdf=true")
+        self.assertIn("roomrent-profit-loss-2025-01.pdf", pdf.headers["content-disposition"])
+        self.write(f"/api/invoices/{invoice}/void", {"reason": "Billing correction"})
+        self.assertEqual(self.read(jan_path)["profit_loss"]["income"], {"USD": 0, "KHR": 0})
+        self.login("staff")
+        self.assertEqual(self.client.get(print_path).status_code, 403)
+
     def test_monthly_expenses_track_coverage_and_cash_by_currency(self):
         endpoint = "/api/accounting/expenses"
         wifi = {"description": "Wi-Fi", "amount": "90.01", "currency": "USD", "starts_in": "2025-10",

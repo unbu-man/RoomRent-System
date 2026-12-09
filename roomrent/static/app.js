@@ -5,7 +5,7 @@ const modal = document.querySelector("#dialog");
 const toast = document.querySelector("#toast");
 const state = {session: null, overview: null, page: "", floor: "", meterFloor: "", excel: null, meterImport: null,
   tenantImport: null, billSearch: "", billFilter: "", billFrom: "", billTo: "", roomSearch: "", roomFilter: "",
-  accountingMonth: "", accounting: null, tenantDetails: false, billReportMonth: "", billReportYear: "", billReportPeriod: "month",
+  accountingMonth: "", khrPerUsd: "", accounting: null, tenantDetails: false, billReportMonth: "", billReportYear: "", billReportPeriod: "month",
   readingMonth: "", monthlyReadings: null};
 const icons = {
   house: '<path d="M3 10 12 3l9 7v10H3z"/><path d="M9 20v-7h6v7"/>',
@@ -130,6 +130,7 @@ function showLogin(mode = "sign-in", previous = {}) {
   state.meterImport = null;
   state.tenantImport = null;
   state.accounting = null;
+  state.khrPerUsd = "";
   state.tenantDetails = false;
   state.billReportMonth = "";
   state.billReportYear = "";
@@ -240,18 +241,21 @@ async function render() {
   const page = pages[wanted] && (owner() || ["overview", "rooms", "meters", "tasks", "account"].includes(wanted)) ? wanted : "overview";
   state.page = page;
   const month = state.accountingMonth || currentDay().slice(0, 7);
+  const khrPerUsd = state.khrPerUsd;
   const readingMonth = state.readingMonth || currentDay().slice(0, 7);
   const home = page === "overview";
   const staffHome = home && !owner();
   const urls = {rooms: "/api/agreements", tenants: "/api/tenants", billing: "/api/invoices?include_move_in=true",
-    settings: "/api/settings", tasks: "/api/tasks", accounting: `/api/accounting?month=${encodeURIComponent(month)}`};
+    settings: "/api/settings", tasks: "/api/tasks",
+    accounting: `/api/accounting?month=${encodeURIComponent(month)}&khr_per_usd=${encodeURIComponent(khrPerUsd)}`};
   const [overview, content, telegram] = await Promise.all([
     api(home && !staffHome ? `/api/overview?include_actions=true&meter_month=${encodeURIComponent(readingMonth)}` : "/api/overview"),
     staffHome ? api(`/api/monthly-readings?month=${encodeURIComponent(readingMonth)}`) :
       urls[page] && (owner() || page === "tasks") ? api(urls[page]) : null,
     page === "account" ? api("/api/account/telegram") : null,
   ]);
-  if (state.page !== page || !state.session || (page === "accounting" && month !== (state.accountingMonth || currentDay().slice(0, 7)))) return;
+  if (state.page !== page || !state.session) return;
+  if (page === "accounting" && (month !== (state.accountingMonth || currentDay().slice(0, 7)) || khrPerUsd !== state.khrPerUsd)) return;
   if (home && readingMonth !== (state.readingMonth || currentDay().slice(0, 7))) return;
   state.overview = overview;
   const views = {
@@ -356,7 +360,7 @@ function overviewView() {
     dateStyle: "long", timeZone: "Asia/Phnom_Penh",
   });
   const start = action("Record reading", "reading", {classes: "primary", icon: "meter"}) +
-    (owner() ? action("Book a room", "book", {icon: "room"}) + link("Review bills", "#billing") : "") +
+    (owner() ? action("Book a room", "book", {icon: "room"}) + link("Review bills", "#billing") + link("Profit and loss", "#accounting") : "") +
     link("Staff tasks", "#tasks");
   const setup = owner() && rooms.some(room => !room.floor)
     ? `<div class="setup-line"><span>${tx("Assign the 11 ground-floor rooms to finish room setup.")}</span>${action("Assign floors", "floors", {classes: "small"})}</div>`
@@ -365,7 +369,7 @@ function overviewView() {
     <div class="metrics">${metric("Occupied rooms", occupied)}${metric("Vacant rooms", vacant)}
     <article class="metric"><span>${tx("Meters read")}</span><strong>${progress.recorded} / ${progress.total}</strong>
       <div class="meter-report-controls">${input("Reading month", "reading_month", progress.month,
-        'id="reading-month" type="month" min="2000-01" max="2100-12" required')}${meterReportLink(progress.month)}</div>
+        'id="reading-month" type="month" min="2000-01" max="2100-12" required')}</div>
     </article>
     ${owner() ? metric("Draft bills", counts.draft) : ""}</div>
     ${setup}${owner() ? ownerActionList(state.overview.actions) : ""}
@@ -475,8 +479,23 @@ function tenantImportPreview(result) {
 function accountingView(report) {
   state.accounting = report;
   const tools = action("Add expense", "add-expense", {classes: "primary", icon: "plus"});
+  const result = report.profit_loss;
+  const rateQuery = result.khr_per_usd ? `?khr_per_usd=${encodeURIComponent(result.khr_per_usd)}` : "";
+  const printReport = `<a class="btn" href="/print/profit-loss/${esc(report.month)}${esc(rateQuery)}" target="_blank" rel="noopener">${tx("Print profit and loss")}</a>`;
   const month = `<div class="filters">${input("Reporting month", "month", report.month,
-    'id="accounting-month" type="month" min="2000-01" max="2100-12" placeholder="YYYY-MM"')}</div>`;
+    'id="accounting-month" type="month" min="2000-01" max="2100-12" placeholder="YYYY-MM"')}${printReport}</div>`;
+  const income = Object.entries(result.revenue).map(([kind, values]) => [
+    esc(label(kind)), money(values.USD, "USD"), money(values.KHR, "KHR"),
+  ]);
+  const summary = [
+    ["Total income", result.income], ["Cost for this month", result.expenses], ["Net profit or loss", result.net],
+  ].map(([title, amounts]) => [`<strong>${tx(title)}</strong>`, money(amounts.USD, "USD"), money(amounts.KHR, "KHR")]);
+  const profitLoss = table(["Description", "USD", "KHR"], [...income, ...summary], "") +
+    `<div class="filters">${input("KHR per USD (optional)", "khr_per_usd", result.khr_per_usd || "",
+      'id="profit-loss-rate" type="number" min="0.01" step="0.01" max="999999999999" inputmode="decimal"')}
+      ${result.net_usd != null ? `<p>${tx("Combined net in USD")} <strong>${money(result.net_usd, "USD")}</strong></p>` : ""}</div>` +
+    `<p class="muted">${tx("Issued bills are allocated by service days. Expenses are allocated to the months they cover.")}</p>` +
+    (result.drafts ? `<p class="muted">${tx("Draft bills covering this month")} · ${result.drafts}</p>` : "");
   const totals = `<div class="expense-totals">
     ${metric("Cost for this month", twoMoney(report.covered))}${metric("Paid this month", twoMoney(report.paid))}</div>`;
   const expenses = table(["Expense", "Months covered", "Bill total", "This month's share", "Date paid", ""], report.expenses.map(item => [
@@ -495,7 +514,7 @@ function accountingView(report) {
     ["Net cash movement", `<strong>${twoMoney(cash.net)}</strong>`],
   ]);
   return head("Accounting", "Record property bills and track which months each payment covers.", tools) +
-    month + panel("Monthly cash report", `<p class="muted">${tx("Cash and bank transfers by the date received or paid.")}</p>` +
+    month + panel("Monthly profit and loss", profitLoss) + panel("Monthly cash report", `<p class="muted">${tx("Cash and bank transfers by the date received or paid.")}</p>` +
       cashReport) + panel("Property expenses", totals + expenses);
 }
 
@@ -2278,6 +2297,12 @@ root.addEventListener("change", event => {
   if (field.id === "accounting-month") {
     if (field.value && !field.validity.valid) return;
     state.accountingMonth = field.value;
+    render().catch(error => message(error.message));
+    return;
+  }
+  if (field.id === "profit-loss-rate") {
+    if (!field.validity.valid) return;
+    state.khrPerUsd = field.value;
     render().catch(error => message(error.message));
     return;
   }

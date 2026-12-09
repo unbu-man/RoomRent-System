@@ -763,6 +763,15 @@ def print_meter_report(month: str, pdf: bool = False, user=Depends(property_user
     return printed(html, f"roomrent-meter-report-{month}", pdf)
 
 
+@app.get("/print/profit-loss/{month}")
+def print_profit_loss(month: str, pdf: bool = False, khr_per_usd: str | None = None, user=Depends(owner)):
+    with database() as db:
+        db.execute("BEGIN")
+        report = accounting.expenses_for_month(db, month, khr_per_usd)
+        html = media.profit_loss_document(db, report)
+    return printed(html, f"roomrent-profit-loss-{month}", pdf)
+
+
 @app.get("/print/invoice/{invoice_id}")
 def print_invoice(invoice_id: int, pdf: bool = False, user=Depends(owner)):
     with database() as db:
@@ -890,10 +899,10 @@ def health():
 
 
 @app.get("/api/accounting")
-def monthly_expenses(month: str | None = None, user=Depends(owner)):
+def monthly_expenses(month: str | None = None, khr_per_usd: str | None = None, user=Depends(owner)):
     with database() as db:
         db.execute("BEGIN")
-        return accounting.expenses_for_month(db, month if month is not None else today().isoformat()[:7])
+        return accounting.expenses_for_month(db, month if month is not None else today().isoformat()[:7], khr_per_usd)
 
 
 @app.get("/api/backup")

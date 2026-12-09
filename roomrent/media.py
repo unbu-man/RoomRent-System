@@ -350,13 +350,13 @@ def invoice_font():
     )
 
 
-def document(title, body, *, printing_tools=False, test_print=False):
+def document(title, body, *, printing_tools=False, test_print=False, pdf_href="?pdf=true"):
     settings_link = '<a href="/#settings">កែព័ត៌មានផ្ទះជួល</a>' if test_print else ""
     toolbar = f"""
 <div class="print-tools">
   {settings_link}
   <button type="button" id="print-page">បោះពុម្ព</button>
-  <a href="?pdf=true">ទាញយក PDF</a>
+  <a href="{escape(pdf_href)}">ទាញយក PDF</a>
 </div>
 <script src="/print.js" defer></script>""" if printing_tools else ""
     return f"""<!doctype html><html lang="km"><head><meta charset="utf-8"><title>{escape(title)}</title>
@@ -501,6 +501,40 @@ def bill_amount(value, currency):
     if currency == "KHR":
         return f"{value:,} រៀល"
     return f"{money_text(value, currency).removeprefix('$')} USD"
+
+
+def profit_loss_document(db, report):
+    title = "របាយការណ៍ចំណេញ និងខាតប្រចាំខែ"
+    year, month = report["month"].split("-")
+    property_name = one(db, "SELECT business_name FROM configuration WHERE id=1")["business_name"]
+    result = report["profit_loss"]
+
+    def row(label, amounts):
+        return (f'<tr><th scope="row">{label}</th><td class="bill-amount">{bill_amount(amounts["USD"], "USD")}</td>'
+                f'<td class="bill-amount">{bill_amount(amounts["KHR"], "KHR")}</td></tr>')
+
+    labels = {"rent": "ថ្លៃជួល", "electricity": "ថ្លៃភ្លើង", "water": "ថ្លៃទឹក", "wifi": "ថ្លៃ Wi-Fi", "trash": "ថ្លៃសំរាម"}
+    income_rows = "".join(row(labels[kind], amounts) for kind, amounts in result["revenue"].items())
+    combined = ""
+    pdf_href = "?pdf=true"
+    if rate := result.get("khr_per_usd"):
+        pdf_href += f"&khr_per_usd={rate}"
+        combined = (f'<p><strong>ចំណេញ ឬខាតសរុបគិតជា USD៖ {bill_amount(result["net_usd"], "USD")}</strong>'
+                    f' · អត្រា {escape(rate)} KHR សម្រាប់ 1 USD</p>')
+    draft_note = f'<p>វិក្កយបត្រព្រាងដែលពាក់ព័ន្ធនឹងខែនេះ៖ {result["drafts"]}</p>' if result["drafts"] else ""
+    body = f"""
+<header><h1>{title}</h1><p>{escape(property_name)}</p><p>ខែ {month}/{year}</p></header>
+<table class="bill-items">
+  <thead><tr><th scope="col" style="width: 48%">បរិយាយ</th><th scope="col">USD</th><th scope="col">KHR</th></tr></thead>
+  <tbody>{income_rows}{row("ចំណូលសរុប", result["income"])}{row("ចំណាយសម្រាប់ខែនេះ", result["expenses"])}</tbody>
+  <tfoot>{row("ចំណេញ ឬខាតសុទ្ធ", result["net"])}</tfoot>
+</table>
+{combined}
+<p>ចំណូលពីវិក្កយបត្រដែលបានចេញ ត្រូវបានបែងចែកតាមថ្ងៃក្នុងរយៈពេលគិតថ្លៃ។
+ចំណាយត្រូវបានគិតតាមខែដែលចំណាយនោះគ្របដណ្តប់។</p>
+{draft_note}
+"""
+    return document(title, body, printing_tools=True, pdf_href=pdf_href)
 
 
 def invoice_document(db, invoice):

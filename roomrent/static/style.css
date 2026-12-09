@@ -64,7 +64,6 @@ small,.muted { color: var(--muted) }
 .metric strong { font-size: 26px; display: block; margin-top: 5px; letter-spacing: -.05em; line-height: 1.2; overflow-wrap: anywhere }
 .meter-report-controls { display: grid; gap: 7px; margin-top: 9px; }
 .meter-report-controls input { min-width: 0; }
-.meter-report-controls .btn { justify-self: start; }
 .panel { padding: 16px 18px; margin-bottom: 16px }
 .panel > header { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 14px }
 .panel > header p,.panel > header h2 { margin-bottom: 0 }
