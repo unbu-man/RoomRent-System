@@ -155,8 +155,9 @@ def collect_photo(bot_key, chat_id, entry):
         photo = telegram_meters.fetch_photo(file_id)
         value = room_from_photo(photo) if kind == "room" else telegram_meters.guess_reading(
             photo, kind, confident_only=False)
-    except (tasks.TelegramError, FormError):
-        value = None
+    except (tasks.TelegramError, FormError, OSError):
+        send_message(chat_id, f"I could not open that photo. {UPLOAD_PROMPT[kind]}", reply_to=message_id)
+        return True
     with database(write=True) as db:
         linked = linked_worker(db, bot_key, chat_id)
         if not linked or linked["id"] != account["id"] or progress_for(db, linked["id"]) != state:
@@ -191,6 +192,7 @@ def save_record(db, state, username, photos):
             continue
         meter = business.lease_meter(db, room, kind, day)
         business.save_daily(db, {"meter": meter["id"], "on_date": on, "value": value, "photo": photos[kind]}, username)
+    business.complete_reading_tasks(db, room, on, username)
     billing_period = next(((start, end) for start, end in business.periods(lease, day) if end == day), None)
     if not billing_period:
         return None
@@ -202,7 +204,7 @@ def save_record(db, state, username, photos):
     return invoice["id"]
 
 
-def deliver_invoice(bot_key, chat_id, invoice_id, room):
+def deliver_invoice(bot_key, chat_id, invoice_id):
     try:
         with database(write=True) as db:
             if not (account := linked_worker(db, bot_key, chat_id)):
@@ -217,10 +219,11 @@ def deliver_invoice(bot_key, chat_id, invoice_id, room):
             if invoice["status"] != "issued" or not linked_worker(db, bot_key, chat_id):
                 return
             html = media.invoice_document(db, business.invoice_detail(db, invoice))
+            room = invoice["room"]
             number = invoice["number"]
             remaining = queue_text(due_today(db, today().isoformat()))
     except FormError as error:
-        send_message(chat_id, f"Room {room} readings saved. Invoice needs attention: {error}\nSend /retryinvoice after it is ready.")
+        send_message(chat_id, f"Readings saved. Invoice needs attention: {error}\nSend /retryinvoice after it is ready.")
         return
     try:
         pdf = media.pdf_bytes(html)
@@ -249,7 +252,7 @@ def process_text(bot_key, chat_id, text, message_id):
                 if linked_worker(db, bot_key, chat_id) != account or progress_for(db, account["id"]) != state:
                     return
                 update_progress(db, account["id"], state, message_id)
-            deliver_invoice(bot_key, chat_id, state["invoice"], state["values"]["room"])
+            deliver_invoice(bot_key, chat_id, state["invoice"])
         else:
             send_message(chat_id, "There is no invoice from your latest room record to send.")
         return
@@ -259,7 +262,7 @@ def process_text(bot_key, chat_id, text, message_id):
             if linked_worker(db, bot_key, chat_id) != account or progress_for(db, account["id"]) != state:
                 return
             rows = due_today(db, day)
-            state = {"day": day, "files": {}, "values": {}}
+            state = {"day": day, "files": {}, "values": {}, "invoice": state.get("invoice") if state else None}
             update_progress(db, account["id"], state, message_id)
         send_message(chat_id, f"{queue_text(rows)}\n{UPLOAD_PROMPT['room']}\nSend the electricity and water photos next, in that order.")
         return
@@ -287,13 +290,15 @@ def process_text(bot_key, chat_id, text, message_id):
                 if linked_worker(db, bot_key, chat_id) != account or progress_for(db, account["id"]) != state:
                     return
                 invoice = save_record(db, state, account["username"], photos)
-                state.update(recorded=True, invoice=invoice)
+                state["recorded"] = True
+                if invoice:
+                    state["invoice"] = invoice
                 update_progress(db, account["id"], state, message_id)
         except (FormError, tasks.TelegramError) as error:
             send_message(chat_id, f"Room record could not be saved. {error}")
             return
         if invoice:
-            deliver_invoice(bot_key, chat_id, invoice, confirm[1])
+            deliver_invoice(bot_key, chat_id, invoice)
         else:
             send_message(chat_id, f"Room {confirm[1]} readings saved. No monthly invoice is due for that room today.")
         return

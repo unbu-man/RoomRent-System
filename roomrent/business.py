@@ -163,11 +163,14 @@ def record_reading(db, meter_id, reading_date, value, user, purpose="daily", lea
         raise FormError("This reading is below an earlier reading. Check the photo or record a meter replacement.")
     if later and Decimal(later["value"]) < raw:
         raise FormError("This reading exceeds a later saved reading. Check the date and value.")
-    return add(db, """
+    reading = add(db, """
         INSERT INTO readings(meter,on_date,value,cumulative,purpose,lease,photo,recorded_by,saved_at)
         VALUES (?,?,?,?,?,?,?,?,?)
     """, (meter_id, on, as_text(raw), as_text(raw + Decimal(meter["offset"])),
           purpose, lease, photo, user, utc_now()))
+    if purpose == "daily":
+        complete_reading_tasks(db, meter["room"], on, user)
+    return reading
 
 
 def save_daily(db, data, user):
@@ -583,6 +586,15 @@ def daily_boundary(db, room, kind, day):
         WHERE m.room=? AND m.kind=? AND r.on_date=? AND r.purpose IN ('daily','installed')
         ORDER BY r.id DESC LIMIT 1
     """, (room, kind, day))
+
+
+def complete_reading_tasks(db, room, day, user):
+    open_tasks = many(db, """
+        SELECT id FROM staff_tasks WHERE state='open' AND due_on=? AND room=? AND kind='meter'
+    """, (day, room))
+    if open_tasks and all(daily_boundary(db, room, kind, day) for kind in UTILITIES):
+        for task in open_tasks:
+            tasks.finish_task(db, task["id"], "done", user)
 
 
 def current_services(db, lease):

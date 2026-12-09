@@ -578,10 +578,7 @@ def save_task_reading(task_id: int, body: dict, user=Depends(property_user)):
         if not any(meter["id"] is not None and meter["id"] == body.get("meter") for meter in request["meters"]):
             raise FormError("This meter does not belong to the task room and date.")
         ledger.save_daily(db, {**body, "on_date": request["due_on"]}, user["username"])
-        complete = all(meter["value"] is not None for meter in meter_request(db, task_id)["meters"])
-        if complete:
-            tasks.change_task(db, task_id, "complete", user["username"])
-        return {"complete": complete}
+        return {"complete": bool(one(db, "SELECT 1 FROM staff_tasks WHERE id=? AND state='done'", (task_id,)))}
 
 
 @app.post("/api/tasks/{task_id}/{action}")

@@ -128,6 +128,7 @@ class RentWorkflow(unittest.TestCase):
             "start_on": start, "billing_day": cutoff.day, "rent_currency": "USD",
             "readings": {"electricity": {"value": "500"}, "water": {"value": "45"}},
         })
+        meter_task = self.write("/api/tasks", {"kind": "meter", "room": "002", "due_on": self.now})["id"]
         self.login("staff")
         self.enterContext(patch.dict(os.environ, {"ROOMRENT_TELEGRAM_TOKEN": "12345678:" + "x" * 30}))
         bot_key = tasks.telegram_bot_key()
@@ -136,7 +137,7 @@ class RentWorkflow(unittest.TestCase):
             db.execute("INSERT INTO telegram_account_links(account_id,bot_key,chat_id) "
                        "SELECT id,?,? FROM accounts WHERE username='staff'", (bot_key, chat_id))
         telegram = self.enterContext(patch.object(tasks, "telegram_call"))
-        self.enterContext(patch.object(telegram_meters, "fetch_photo", lambda file_id: display_photo(file_id)))
+        fetch = self.enterContext(patch.object(telegram_meters, "fetch_photo", side_effect=display_photo))
         self.enterContext(patch.object(telegram_records, "room_from_photo", return_value="002"))
         self.enterContext(patch.object(telegram_meters, "guess_reading", side_effect=["00576", None]))
         pdf = self.enterContext(patch.object(media, "pdf_bytes", return_value=b"%PDF-test"))
@@ -149,40 +150,47 @@ class RentWorkflow(unittest.TestCase):
 
         receive(1, text="/record")
         self.assertIn("1 room to record today: 002", telegram.call_args.args[1]["text"])
-        for number, file_id in enumerate(("002", "00576", "0056"), 2):
+        fetch.side_effect = tasks.TelegramError("Temporary photo download failure.")
+        receive(2, photo=[{"file_id": "002", "width": 650, "height": 190}])
+        self.assertIn("Send photo 1 of 3", telegram.call_args.args[1]["text"])
+        fetch.side_effect = display_photo
+        for number, file_id in enumerate(("002", "00576", "0056"), 3):
             receive(number, photo=[{"file_id": file_id, "width": 650, "height": 190}])
             self.assertIn("Tenant: Telegram room example", telegram.call_args.args[1]["text"])
             self.assertIn(f"Move-in date: {date.fromisoformat(start):%d-%m-%Y}", telegram.call_args.args[1]["text"])
         self.assertIn("Water: Check and enter", telegram.call_args.args[1]["text"])
-        receive(5, text="Confirm room 002")
+        receive(6, text="Confirm room 002")
         with database() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM readings WHERE purpose='daily'").fetchone()[0], 0)
-        receive(6, text="/water 0056")
-        receive(7, text="Confirm room 003")
+        receive(7, text="/water 0056")
+        receive(8, text="Confirm room 003")
         self.assertIn("different room", telegram.call_args.args[1]["text"])
 
         with database(write=True) as db:
             db.execute("UPDATE leases SET start_on=? WHERE id=?", ((cutoff - timedelta(days=2)).isoformat(), lease))
-        receive(8, text="Confirm room 002")
+        receive(9, text="Confirm room 002")
         self.assertIn("The rental agreement changed", telegram.call_args.args[1]["text"])
         with database(write=True) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM readings WHERE purpose='daily'").fetchone()[0], 0)
             db.execute("UPDATE leases SET start_on=? WHERE id=?", (start, lease))
-        receive(9, text="/room 002")
+        receive(10, text="/room 002")
 
         def deliver(method, fields, **kwargs):
             if method == "sendDocument":
                 raise tasks.TelegramError("Temporary delivery failure")
 
         telegram.side_effect = deliver
-        receive(10, text="Confirm room 002")
+        receive(11, text="Confirm room 002")
         self.assertIn("/retryinvoice", telegram.call_args.args[1]["text"])
+        self.assertEqual(next(task["state"] for task in self.read("/api/tasks")["tasks"] if task["id"] == meter_task), "done")
         telegram.side_effect = None
-        receive(11, text="/retryinvoice")
+        receive(12, text="/record")
+        receive(13, text="/retryinvoice")
         self.assertEqual(telegram.call_args.args[0], "sendDocument")
         self.assertEqual(telegram.call_args.kwargs["document"], ("invoice-001.pdf", b"%PDF-test"))
+        self.assertIn("Room 002", telegram.call_args.args[1]["caption"])
         self.assertIn("002", pdf.call_args.args[0])
-        receive(11, text="/retryinvoice")
+        receive(13, text="/retryinvoice")
         self.assertEqual(sum(call.args[0] == "sendDocument" for call in telegram.call_args_list), 2)
         with database() as db:
             readings = db.execute("SELECT value,recorded_by,photo FROM readings WHERE purpose='daily' ORDER BY id").fetchall()
@@ -925,7 +933,8 @@ class RentWorkflow(unittest.TestCase):
         meters = {row["kind"]: row["id"] for row in self.read(path)["meters"]}
         self.write(f"/api/tasks/{task_id}/complete", {}, expected=422)
         self.assertFalse(self.write(path, {"meter": meters["electricity"], "value": "590"})["complete"])
-        self.assertTrue(self.write(path, {"meter": meters["water"], "value": "76"})["complete"])
+        self.assertEqual(self.read("/api/tasks")["tasks"][0]["state"], "open")
+        self.write("/api/readings", {"meter": meters["water"], "on_date": self.now, "value": "76"})
         self.assertEqual(self.read("/api/tasks")["tasks"][0]["state"], "done")
 
     def test_contact_import_links_rooms_without_creating_agreements(self):
