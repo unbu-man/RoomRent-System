@@ -3,6 +3,7 @@
 import io
 import json
 import re
+from datetime import date
 
 from PIL import Image, ImageOps
 
@@ -100,7 +101,7 @@ def review(db, state):
             lines.append(f"Tenant: {name}")
         if move_in:
             label = "Reported move-in" if room["needs_setup"] else "Move-in date"
-            lines.append(f"{label}: {move_in}")
+            lines.append(f"{label}: {date.fromisoformat(move_in):%d-%m-%Y}")
     if pending := next((kind for kind in PHOTO_ORDER if kind not in state["files"]), None):
         return "\n".join([*lines, "", UPLOAD_PROMPT[pending]]) if room else UPLOAD_PROMPT[pending], None
     for label, key in (("Electricity", "electricity"), ("Water", "water")):

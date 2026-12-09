@@ -152,7 +152,7 @@ class RentWorkflow(unittest.TestCase):
         for number, file_id in enumerate(("002", "00576", "0056"), 2):
             receive(number, photo=[{"file_id": file_id, "width": 650, "height": 190}])
             self.assertIn("Tenant: Telegram room example", telegram.call_args.args[1]["text"])
-            self.assertIn(f"Move-in date: {start}", telegram.call_args.args[1]["text"])
+            self.assertIn(f"Move-in date: {date.fromisoformat(start):%d-%m-%Y}", telegram.call_args.args[1]["text"])
         self.assertIn("Water: Check and enter", telegram.call_args.args[1]["text"])
         receive(5, text="Confirm room 002")
         with database() as db:
@@ -934,7 +934,7 @@ class RentWorkflow(unittest.TestCase):
         columns = [cell.value for cell in workbook["Tenants"][1]]
         for room in ("001", "002"):
             fields = {"room_number": room, "name": "Register example", "identity_number": "000012345",
-                      "move_in_date": "2025-01-01", "deposit": "25"}
+                      "move_in_date": "2025-09-08", "deposit": "25"}
             workbook["Tenants"].append([fields.get(column) for column in columns])
         buffer = io.BytesIO()
         workbook.save(buffer)
@@ -955,7 +955,7 @@ class RentWorkflow(unittest.TestCase):
         self.login("staff")
         staff_rooms = self.read("/api/overview")["rooms"]
         self.assertEqual(staff_rooms[0]["registered_name"], "Register example")
-        self.assertEqual(staff_rooms[0]["reported_move_in"], "2025-01-01")
+        self.assertEqual(staff_rooms[0]["reported_move_in"], "2025-09-08")
         self.assertNotIn("registered_tenant", staff_rooms[0])
         self.assertTrue(staff_rooms[0]["needs_setup"])
         self.assertFalse(staff_rooms[2]["needs_setup"])
@@ -964,7 +964,7 @@ class RentWorkflow(unittest.TestCase):
         with database() as db:
             review, buttons = telegram_records.review(db, state)
         self.assertIn("Tenant: Register example", review)
-        self.assertIn("Reported move-in: 2025-01-01", review)
+        self.assertIn("Reported move-in: 08-09-2025", review)
         self.assertEqual(buttons, {"remove_keyboard": True})
 
     def test_monthly_expenses_track_coverage_and_cash_by_currency(self):

@@ -270,6 +270,10 @@ async function done(text) {
 }
 const roomStatus = room => room.needs_setup ? "setup" : room.state;
 
+function displayMoveInDate(date) {
+  return date.replace(/^(\d{4})-(\d{2})-(\d{2})$/, "$3-$2-$1");
+}
+
 function moveInField(room) {
   const date = room.needs_setup ? room.reported_move_in : room.start_on;
   return date ? [room.needs_setup ? "Reported move-in" : "Move-in date", date] : null;
@@ -281,7 +285,7 @@ function occupantFields(room) {
   const moveIn = moveInField(room);
   const fields = [];
   if (name) fields.push(["Tenant", name]);
-  if (moveIn) fields.push(moveIn);
+  if (moveIn) fields.push([moveIn[0], displayMoveInDate(moveIn[1])]);
   return fields;
 }
 
@@ -302,7 +306,7 @@ function floorGroups(rooms) {
         data-room-status="${esc(status)}" data-room-search="${esc(`${room.id} ${tenant}`.toLowerCase())}">
         <span class="room-card-heading"><strong>${esc(room.id)}</strong>${chip(status)}</span>
         ${tenant ? `<span class="room-tenant">${esc(tenant)}</span>` : ""}
-        ${moveIn ? `<span class="room-move-in">${tx(moveIn[0])} <time datetime="${esc(moveIn[1])}">${esc(moveIn[1])}</time></span>` : ""}
+        ${moveIn ? `<span class="room-move-in">${tx(moveIn[0])} <time datetime="${esc(moveIn[1])}">${esc(displayMoveInDate(moveIn[1]))}</time></span>` : ""}
       </button>`;
     }).join("")}</div></section>`;
   }).join("") || empty("No rooms match this filter.");
