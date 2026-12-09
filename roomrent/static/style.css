@@ -80,6 +80,8 @@ small,.muted { color: var(--muted) }
 .room-card-heading { display: flex; gap: 4px 8px; align-items: baseline; justify-content: space-between; flex-wrap: wrap }
 .room-card .status { white-space: normal; overflow-wrap: anywhere }
 .room-tenant { font-weight: 550; line-height: 1.45; overflow-wrap: anywhere }
+.room-move-in { color: var(--muted); font-size: 12px; line-height: 1.4 }
+.room-move-in time { display: block; white-space: nowrap }
 .room-filters input { flex: 1 1 12rem; min-width: 0 }
 .room-floor { margin: 15px 0 7px; font-weight: 650; color: var(--muted); font-size: 12px }
 .status { border-radius: 5px; display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; font-weight: 650; font-size: 11px; background: #edf0ed; color: #465a50; white-space: nowrap }
