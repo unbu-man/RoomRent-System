@@ -29,7 +29,7 @@ SETUP_GUIDE = (
 )
 RECOVERY_GUIDE = (
     "Reset a forgotten password\n"
-    "1. Send /start and tap Recover RoomRent password. You can also send /recover.\n"
+    "1. Send /recover or tap Recover RoomRent password.\n"
     "2. Tap Reset RoomRent password, choose and confirm your new password, then tap Save new password.\n"
     "3. Sign in to RoomRent with your new password.\n\n"
     "If the form button is unavailable, choose Forgot password? on the RoomRent sign-in page "
@@ -41,7 +41,12 @@ DEVELOPER_GUIDE = (
     "2. Send the username and full name in one message, for example sokha Sokha Chan.\n"
     "3. Tap Confirm account and share the invite or setup code privately with the new user. "
     "They can send /setup CODE here to set their first password.\n\n"
-    "For your own Developer password, use your saved recovery code or request one from the RoomRent server terminal."
+    "For an existing Owner or Staff account, send /recover followed by the username, for example /recover owner."
+)
+DEVELOPER_RECOVERY_GUIDE = (
+    "This chat is linked to a RoomRent Developer account.\n\n"
+    "To recover an Owner or Staff account, send /recover and their username. Example: /recover owner\n"
+    "For the Developer password, use your saved recovery code or request one from the RoomRent server terminal."
 )
 
 
@@ -142,7 +147,7 @@ def password_reply(db, account, now):
     setup = not account["password_set"]
     buttons = keyboard([[SET_PASSWORD_BUTTON]]) if setup else account_keyboard(role)
     if role == accounts.DEVELOPER:
-        return "Use your saved RoomRent recovery code or request one from the RoomRent server terminal.", None, buttons
+        return DEVELOPER_RECOVERY_GUIDE, None, buttons
     if account["expires_at"] and account["expires_at"] > now:
         return "Your previous RoomRent code is still valid. Use its message to finish setting your password.", None, buttons
     if account["last_requested"] + REQUEST_WAIT > now:
@@ -151,16 +156,39 @@ def password_reply(db, account, now):
     code_hash = accounts.digest(code)
     db.execute("UPDATE telegram_account_links SET last_requested=?,code_hash=?,expires_at=? WHERE account_id=?",
                (now, code_hash, now + CODE_SECONDS, account["account_id"]))
+    return code_reply(account["username"], code, code_hash, buttons, setup=setup)
+
+
+def code_reply(username, code, code_hash, buttons, *, setup=False):
     title = "Password setup code" if setup else "Password recovery code"
     page = "Set up new account" if setup else "Forgot password?"
-    reply = (f"RoomRent username: {account['username']}\n\n{title}:\n{code}\n\n"
+    reply = (f"RoomRent username: {username}\n\n{title}:\n{code}\n\n"
              f"On the RoomRent sign-in page, choose {page}, enter the code, "
              "and choose and confirm your password within 10 minutes.")
-    if link := password_link(account["username"], code, setup=setup):
+    if link := password_link(username, code, setup=setup):
         button = SET_PASSWORD_BUTTON if setup else "Reset RoomRent password"
         reply += f"\n\nTap {button} to open the form and enter your new password."
         buttons = {"inline_keyboard": [[{"text": button, "url": link}]]}
     return reply, code_hash, buttons
+
+
+def recovery_reply(db, account, username, now):
+    if not username:
+        return password_reply(db, account, now)
+    handle = accounts.username(username)
+    if account["role"] != accounts.DEVELOPER:
+        if handle != account["username"]:
+            return "This chat can recover only the RoomRent account linked to it. Send /recover.", None, None
+        return password_reply(db, account, now)
+    buttons = account_keyboard(account["role"])
+    target = one(db, """
+        SELECT id FROM accounts WHERE username=? AND active=1 AND password_hash IS NOT NULL
+        AND role IN ('owner','staff')
+    """, (handle,))
+    if not target:
+        return "Choose an active Owner or Staff account with a password. Send /users to see usernames.", None, buttons
+    result = accounts.issue_code(db, target["id"], CODE_SECONDS)
+    return code_reply(result["username"], result["code"], accounts.digest(result["code"]), buttons)
 
 
 def keyboard(rows):
@@ -168,7 +196,7 @@ def keyboard(rows):
 
 
 def account_keyboard(role):
-    return keyboard([list(CREATE_BUTTONS), [USERS_BUTTON, COUNT_BUTTON]] if role == accounts.DEVELOPER
+    return keyboard([list(CREATE_BUTTONS), [USERS_BUTTON, COUNT_BUTTON], [RECOVER_BUTTON]] if role == accounts.DEVELOPER
                     else [[RECOVER_BUTTON], [telegram_records.RECORD_BUTTON], [telegram_meters.SCAN_BUTTON]])
 
 
@@ -285,6 +313,10 @@ def private_reply(db, bot_key, chat_id, text, now, bot_name=""):
     if not account:
         if telegram_meters.scan_command(text):
             return "Sign in to RoomRent and choose My account → Link Telegram to scan meter photos here.", None, None
+        if command == "/recover" or text == RECOVER_BUTTON:
+            return ("This chat has no linked RoomRent account. Ask the RoomRent Developer for a recovery code, "
+                    "then use Forgot password? on the sign-in page. To enable future recovery, open My account → Link Telegram.",
+                    None, None)
         reply = (SETUP_GUIDE + "\n\n"
                  "Forgot your password? Ask the RoomRent Developer for a recovery code and use it under Forgot password? "
                  "on the RoomRent sign-in page. "
@@ -317,9 +349,9 @@ def private_reply(db, bot_key, chat_id, text, now, bot_name=""):
         if account["role"] != accounts.DEVELOPER:
             return "Only the RoomRent Developer can view the user list.", None, account_keyboard(account["role"])
         return user_list_reply(db, text), None, None
-    if text in ("/recover", RECOVER_BUTTON):
+    if command == "/recover" or text == RECOVER_BUTTON:
         db.execute("DELETE FROM telegram_account_creation WHERE account_id=?", (account["account_id"],))
-        return password_reply(db, account, now)
+        return recovery_reply(db, account, text.partition(" ")[2].strip() if command == "/recover" else "", now)
     reply, reply_keyboard = creation_reply(db, account, text, now, bot_name)
     return reply, None, reply_keyboard
 
@@ -419,6 +451,10 @@ def process_update(bot_key, update):
                     UPDATE telegram_account_links SET code_hash=NULL,expires_at=NULL,last_requested=0
                     WHERE bot_key=? AND chat_id=? AND code_hash=?
                 """, (bot_key, chat_id, code_hash))
+                db.execute("""
+                    UPDATE accounts SET recovery_hash=NULL,recovery_expires=NULL WHERE recovery_hash=?
+                    AND role IN ('owner','staff')
+                """, (code_hash,))
 
 
 def poll(bot_key, offset):

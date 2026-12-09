@@ -303,6 +303,42 @@ class AccountWorkflows(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM readings").fetchone()[0], 0)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM photos").fetchone()[0], 0)
 
+    def test_developer_bot_recovers_existing_owner_even_if_owner_has_no_telegram_link(self):
+        client = self.enterContext(TestClient(app))
+        self.sign_in(client, "owner", self.password)
+        self.enterContext(patch.dict(os.environ, {"ROOMRENT_TELEGRAM_TOKEN": "12345678:" + "x" * 30}))
+        telegram = self.enterContext(patch.object(tasks, "telegram_call"))
+        bot_key = tasks.telegram_bot_key()
+        with database(write=True) as db:
+            accounts.setup_developer(db, "developer", self.password)
+            for handle, chat_id in (("developer", 12345), ("staff", 12346)):
+                db.execute("INSERT INTO telegram_account_links(account_id,bot_key,chat_id) "
+                           "SELECT id,?,? FROM accounts WHERE username=?", (bot_key, chat_id, handle))
+
+        def recover(text, chat_id=12345):
+            telegram_recovery.process_update(bot_key, {"message": {
+                "chat": {"id": chat_id, "type": "private"}, "from": {"id": chat_id},
+                "date": int(time.time()), "text": text,
+            }})
+            return telegram.call_args.args[1]
+
+        self.assertIn("Choose an active Owner or Staff account", recover("/recover developer")["text"])
+        self.assertIn("only the RoomRent account linked", recover("/recover owner", 12346)["text"])
+        self.assertIn("no linked RoomRent account", recover("/recover owner", 12347)["text"])
+        telegram.side_effect = tasks.TelegramError("Failed to deliver message.")
+        failed = recover("/recover owner")["text"].splitlines()[3]
+        new_password = secrets.token_urlsafe()
+        self.reset(client, "owner", failed, new_password, 422)
+        telegram.side_effect = None
+        payload = recover("/recover owner")
+        self.assertTrue(payload["protect_content"])
+        self.assertIn("RoomRent username: owner", payload["text"])
+        code = payload["text"].splitlines()[3]
+        self.reset(client, "staff", code, new_password, 422)
+        self.reset(client, "owner", code, new_password)
+        self.reset(client, "owner", code, new_password, 422)
+        self.sign_in(client, "owner", new_password)
+
     def test_telegram_recovery_is_private_single_use_and_unlink_revokes_codes(self):
         client = self.enterContext(TestClient(app))
         csrf = self.sign_in(client, "owner", self.password)
@@ -507,12 +543,14 @@ class AccountWorkflows(unittest.TestCase):
         buttons = telegram.call_args.args[1]["reply_markup"]["keyboard"]
         self.assertEqual([entry["text"] for entry in buttons[0]], list(telegram_recovery.CREATE_BUTTONS))
         self.assertEqual(buttons[1], [{"text": "Show users"}, {"text": "Account count"}])
+        self.assertEqual(buttons[2], [{"text": telegram_recovery.RECOVER_BUTTON}])
         receive("Show users")
         self.assertIn("developer · Developer · Active", telegram.call_args.args[1]["text"])
         receive("Account count")
         self.assertEqual(telegram.call_args.args[1]["text"],
                          "RoomRent accounts: 3\nDeveloper: 1\nOwner: 1\nStaff: 1\n\nActive: 3\nSetup pending: 0\nDisabled: 0")
         receive("/recover")
+        self.assertIn("/recover owner", telegram.call_args.args[1]["text"])
         self.assertIn("RoomRent server terminal", telegram.call_args.args[1]["text"])
         with database() as db:
             self.assertIsNone(db.execute("SELECT code_hash FROM telegram_account_links WHERE chat_id=12345").fetchone()[0])
