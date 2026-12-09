@@ -319,8 +319,9 @@ function floorGroups(rooms) {
 function metric(title, value) {
   return `<article class="metric"><span>${tx(title)}</span><strong>${value}</strong></article>`;
 }
-function meterReportLink(month) {
-  return `<a class="btn small" href="/print/meter-report/${esc(month)}" target="_blank" rel="noopener">${tx("Print meter report")}</a>`;
+function monthlyPrintUrl(report, month, rate = "") {
+  const query = rate ? `?khr_per_usd=${encodeURIComponent(rate)}` : "";
+  return `/print/${report}/${encodeURIComponent(month)}${query}`;
 }
 function monthlyReadingsView(board) {
   state.monthlyReadings = board;
@@ -344,7 +345,9 @@ function monthlyReadingsView(board) {
   return head("Monthly readings", "Record water and electricity on each room’s billing cutoff date.",
     action("Quick reading", "reading", {classes: "primary", icon: "meter"})) +
     `<div class="filters">${input("Reading month", "reading_month", board.month,
-      'id="reading-month" type="month" min="2000-01" max="2100-12" placeholder="YYYY-MM" required')}${meterReportLink(board.month)}</div>` +
+      'id="reading-month" type="month" min="2000-01" max="2100-12" placeholder="YYYY-MM" required')}
+      <a class="btn small" data-month-report="meter-report" href="${esc(monthlyPrintUrl("meter-report", board.month))}"
+        target="_blank" rel="noopener">${tx("Print meter report")}</a></div>` +
     panel("Due readings", cards(due) || empty("No monthly readings are due.")) +
     (upcoming.length ? panel("Upcoming readings", cards(upcoming)) : "") +
     (recorded.length ? panel("Recorded this month", cards(recorded)) : "");
@@ -480,8 +483,9 @@ function accountingView(report) {
   state.accounting = report;
   const tools = action("Add expense", "add-expense", {classes: "primary", icon: "plus"});
   const result = report.profit_loss;
-  const rateQuery = result.khr_per_usd ? `?khr_per_usd=${encodeURIComponent(result.khr_per_usd)}` : "";
-  const printReport = `<a class="btn" href="/print/profit-loss/${esc(report.month)}${esc(rateQuery)}" target="_blank" rel="noopener">${tx("Print profit and loss")}</a>`;
+  const printReport = `<a class="btn" data-month-report="profit-loss"
+    href="${esc(monthlyPrintUrl("profit-loss", report.month, result.khr_per_usd))}"
+    target="_blank" rel="noopener">${tx("Print profit and loss")}</a>`;
   const month = `<div class="filters">${input("Reporting month", "month", report.month,
     'id="accounting-month" type="month" min="2000-01" max="2100-12" placeholder="YYYY-MM"')}${printReport}</div>`;
   const income = Object.entries(result.revenue).map(([kind, values]) => [
@@ -2255,6 +2259,20 @@ document.addEventListener("click", async event => {
   try {
     await handler(Number(button.dataset.id) || null, button.dataset.id);
   } catch (error) { message(error.message); }
+});
+root.addEventListener("click", event => {
+  const link = event.target.closest("[data-month-report]");
+  if (!link) return;
+  // Read the live inputs because the screen totals may still be refreshing.
+  const report = link.dataset.monthReport;
+  const accounting = report === "profit-loss";
+  const month = root.querySelector(accounting ? "#accounting-month" : "#reading-month");
+  const rate = accounting ? root.querySelector("#profit-loss-rate") : null;
+  if (!month.reportValidity() || (rate && !rate.reportValidity())) {
+    event.preventDefault();
+    return;
+  }
+  link.href = monthlyPrintUrl(report, month.value || currentDay().slice(0, 7), rate?.value);
 });
 root.addEventListener("change", event => {
   const field = event.target;
