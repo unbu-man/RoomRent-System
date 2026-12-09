@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from fastapi.testclient import TestClient
 
-from roomrent import accounts, backup, tasks, telegram_meters, telegram_recovery
+from roomrent import accounts, backup, tasks, telegram_meters, telegram_records, telegram_recovery
 from roomrent.accounts import digest
 from roomrent.app import app
 from roomrent.store import database
@@ -519,7 +519,8 @@ class AccountWorkflows(unittest.TestCase):
         for chat_id in (12346, 12347):
             receive("/start", chat_id)
             self.assertEqual(telegram.call_args.args[1]["reply_markup"]["keyboard"],
-                             [[{"text": telegram_recovery.RECOVER_BUTTON}], [{"text": telegram_meters.SCAN_BUTTON}]])
+                             [[{"text": telegram_recovery.RECOVER_BUTTON}], [{"text": telegram_records.RECORD_BUTTON}],
+                              [{"text": telegram_meters.SCAN_BUTTON}]])
             receive("Create owner account", chat_id)
             self.assertIn("Only the RoomRent Developer", telegram.call_args.args[1]["text"])
             receive("/count", chat_id)

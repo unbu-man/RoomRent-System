@@ -134,7 +134,13 @@ The restore command creates a new database and verifies its source before copyin
 - Open a room’s rental agreement, then **Services & fees**. Set each of Wi-Fi and trash to **Use property price**, **Custom monthly amount**, or **Exclude from bill**. The chosen rates apply to periods starting on or after the effective date. Use **Settings → Utility and fixed fees** to change the property prices for agreements that use them.
 - To print Room 001, open **Bills**, search for `001`, and choose the period. Review and issue a draft to make **Print Khmer bill** available. The two-copy A4 bill lists rent, water, electricity, and the fixed services selected for that agreement.
 
-## Telegram meter photo test
+## Telegram quick room record
+
+In the private bot chat, a linked Owner or Staff member can tap **Quick room record** or send `/record`. The bot lists rooms with monthly readings due today. Send the room number sign, electricity meter, and water meter photos in that order. The bot shows the detected room and both readings for review. Correct them with `/room 003`, `/electricity 00576`, or `/water 0056`, then tap **Confirm room**. Use `/cancelrecord` to discard the current photo set.
+
+Confirmation saves today's meter readings and photos. For a monthly cutoff, the bot issues that room's invoice when RoomRent has the required readings and billing settings, then sends the PDF to the same private chat. If a billing condition blocks issuance, the bot shows the reason. Send `/retryinvoice` after resolving it or if the PDF could not be delivered. On other dates the bot saves the readings without creating an invoice. Each `/record` starts a new room.
+
+## Telegram single-meter photo test
 
 Linked Owner and Staff accounts can try a meter scan in the private bot chat. Send `/scan 003 water` or `/scan 003 electricity` with the actual room number. When the bot shows the room and meter, take one photo and send it as a reply. You can also attach a photo with the command as its caption. The bot replies to that photo with just the digits when the reading is clear, or asks you to recheck when it is unclear. Compare the digits with the photo, then record the value in RoomRent. This test does not save a reading or photo in the property records.
 

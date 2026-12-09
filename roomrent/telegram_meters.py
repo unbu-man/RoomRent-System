@@ -70,19 +70,27 @@ def fetch_photo(file_id):
     return f"data:image/{subtype};base64," + base64.b64encode(photo).decode("ascii")
 
 
-def read_photo(entry, kind):
+def photo_file_id(entry):
     photos = [photo for photo in entry["photo"] if photo.get("file_id")
               and photo.get("file_size", 0) <= MAX_PHOTO_BYTES]
-    if not photos:
-        return "Send a smaller meter photo to retry."
-    largest = max(photos, key=lambda photo: photo.get("width", 0) * photo.get("height", 0))
-    try:
-        photo = fetch_photo(largest["file_id"])
-        result = media.ocr(photo, "meter", find_window=True, meter_kind=kind)
-    except (tasks.TelegramError, FormError):
-        return "I could not open the photo. Send it again or take a new one."
+    largest = max(photos, key=lambda photo: photo.get("width", 0) * photo.get("height", 0), default=None)
+    return largest["file_id"] if largest else None
+
+
+def guess_reading(photo, kind, *, confident_only=True):
+    result = media.ocr(photo, "meter", find_window=True, meter_kind=kind)
     readings = result["suggestions"]
     pattern = FIVE_DIGITS if kind == "electricity" else FOUR_DIGITS
-    if result.get("confident") is True and len(readings) == 1 and pattern.fullmatch(readings[0]):
+    if (not confident_only or result.get("confident") is True) and len(readings) == 1 and pattern.fullmatch(readings[0]):
         return readings[0]
-    return "I could not read the digits clearly. Check the meter or send a closer photo."
+    return None
+
+
+def read_photo(entry, kind):
+    if not (file_id := photo_file_id(entry)):
+        return "Send a smaller meter photo to retry."
+    try:
+        reading = guess_reading(fetch_photo(file_id), kind)
+    except (tasks.TelegramError, FormError):
+        return "I could not open the photo. Send it again or take a new one."
+    return reading or "I could not read the digits clearly. Check the meter or send a closer photo."

@@ -4,7 +4,7 @@ import secrets
 import time
 from urllib.parse import urlencode, urlsplit
 
-from . import accounts, tasks, telegram_meters
+from . import accounts, tasks, telegram_meters, telegram_records
 from .store import FormError, database, one
 
 CODE_SECONDS = 10 * 60
@@ -169,7 +169,7 @@ def keyboard(rows):
 
 def account_keyboard(role):
     return keyboard([list(CREATE_BUTTONS), [USERS_BUTTON, COUNT_BUTTON]] if role == accounts.DEVELOPER
-                    else [[RECOVER_BUTTON], [telegram_meters.SCAN_BUTTON]])
+                    else [[RECOVER_BUTTON], [telegram_records.RECORD_BUTTON], [telegram_meters.SCAN_BUTTON]])
 
 
 def account_count_reply(db):
@@ -369,10 +369,19 @@ def process_update(bot_key, update):
     if type(date) is not int or not 0 <= now - date < CODE_SECONDS:
         return
     if isinstance(entry.get("photo"), list) and entry["photo"]:
+        message_id = entry.get("message_id")
+        if (type(message_id) is int and message_id > 0 and not telegram_meters.photo_meter(entry)
+                and telegram_records.collect_photo(bot_key, chat_id, entry)):
+            return
         process_meter_photo(bot_key, chat_id, entry)
         return
     text = entry.get("text", "")
     if not isinstance(text, str) or not (text := text.strip()):
+        return
+    if telegram_records.record_command(text):
+        message_id = entry.get("message_id")
+        if type(message_id) is int and message_id > 0:
+            telegram_records.process_text(bot_key, chat_id, text, message_id)
         return
     bot_name = ""
     if text == CONFIRM_BUTTON:

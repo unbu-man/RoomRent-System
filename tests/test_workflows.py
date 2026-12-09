@@ -6,6 +6,7 @@ import secrets
 import shutil
 import sqlite3
 import tempfile
+import time
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
@@ -17,7 +18,7 @@ from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 from PIL import Image, ImageDraw, ImageFont
 
-from roomrent import backup, business, media, meter_digits, tasks
+from roomrent import backup, business, media, meter_digits, tasks, telegram_meters, telegram_records, telegram_recovery
 from roomrent.app import app
 from roomrent.store import database, today
 
@@ -117,6 +118,66 @@ class RentWorkflow(unittest.TestCase):
             "start_on" if event == "move-in" else "end_on": day, "rent_currency": "USD",
             "readings": {"electricity": {"value": electric}, "water": {"value": water}},
         })
+
+    def test_telegram_room_record_saves_after_confirmation_and_retries_its_invoice(self):
+        self.setup_property()
+        cutoff = date.fromisoformat(self.now)
+        start = (cutoff - timedelta(days=1)).isoformat()
+        lease = self.book("Telegram room example", "002", start)
+        self.write(f"/api/agreements/{lease}/move-in", {
+            "start_on": start, "billing_day": cutoff.day, "rent_currency": "USD",
+            "readings": {"electricity": {"value": "500"}, "water": {"value": "45"}},
+        })
+        self.login("staff")
+        self.enterContext(patch.dict(os.environ, {"ROOMRENT_TELEGRAM_TOKEN": "12345678:" + "x" * 30}))
+        bot_key = tasks.telegram_bot_key()
+        chat_id = 12345
+        with database(write=True) as db:
+            db.execute("INSERT INTO telegram_account_links(account_id,bot_key,chat_id) "
+                       "SELECT id,?,? FROM accounts WHERE username='staff'", (bot_key, chat_id))
+        telegram = self.enterContext(patch.object(tasks, "telegram_call"))
+        self.enterContext(patch.object(telegram_meters, "fetch_photo", lambda file_id: display_photo(file_id)))
+        self.enterContext(patch.object(telegram_records, "room_from_photo", return_value="002"))
+        self.enterContext(patch.object(telegram_meters, "guess_reading", side_effect=["00576", None]))
+        pdf = self.enterContext(patch.object(media, "pdf_bytes", return_value=b"%PDF-test"))
+
+        def receive(message_id, **fields):
+            telegram_recovery.process_update(bot_key, {"message": {
+                "chat": {"id": chat_id, "type": "private"}, "from": {"id": chat_id},
+                "date": int(time.time()), "message_id": message_id, **fields,
+            }})
+
+        receive(1, text="/record")
+        self.assertIn("1 room to record today: 002", telegram.call_args.args[1]["text"])
+        for number, file_id in enumerate(("002", "00576", "0056"), 2):
+            receive(number, photo=[{"file_id": file_id, "width": 650, "height": 190}])
+        self.assertIn("Water: Check and enter", telegram.call_args.args[1]["text"])
+        receive(5, text="Confirm room 002")
+        with database() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM readings WHERE purpose='daily'").fetchone()[0], 0)
+        receive(6, text="/water 0056")
+        receive(7, text="Confirm room 003")
+        self.assertIn("different room", telegram.call_args.args[1]["text"])
+
+        def deliver(method, fields, **kwargs):
+            if method == "sendDocument":
+                raise tasks.TelegramError("Temporary delivery failure")
+
+        telegram.side_effect = deliver
+        receive(8, text="Confirm room 002")
+        self.assertIn("/retryinvoice", telegram.call_args.args[1]["text"])
+        telegram.side_effect = None
+        receive(9, text="/retryinvoice")
+        self.assertEqual(telegram.call_args.args[0], "sendDocument")
+        self.assertEqual(telegram.call_args.kwargs["document"], ("invoice-001.pdf", b"%PDF-test"))
+        self.assertIn("002", pdf.call_args.args[0])
+        receive(9, text="/retryinvoice")
+        self.assertEqual(sum(call.args[0] == "sendDocument" for call in telegram.call_args_list), 2)
+        with database() as db:
+            readings = db.execute("SELECT value,recorded_by,photo FROM readings WHERE purpose='daily' ORDER BY id").fetchall()
+            self.assertEqual([(row["value"], row["recorded_by"]) for row in readings], [("576", "staff"), ("56", "staff")])
+            self.assertTrue(all(row["photo"] for row in readings))
+            self.assertEqual([tuple(row) for row in db.execute("SELECT number,status FROM invoices")], [(1, "issued")])
 
     def test_floor_rent_schedule_suggests_rent_by_move_in_date(self):
         self.setup_property()

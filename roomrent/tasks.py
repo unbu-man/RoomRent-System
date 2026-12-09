@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import time
 from datetime import datetime, time as hour
 from urllib.error import HTTPError, URLError
@@ -86,12 +87,23 @@ def telegram_http_error(error, token):
     return TelegramError(message, retry_after=delay, status_code=error.code)
 
 
-def telegram_call(method, fields):
+def telegram_call(method, fields, *, document=None):
     token = bot_token()
     url = f"https://api.telegram.org/bot{token}/{method}"
-    request = Request(url, json.dumps(fields).encode(), {"Content-Type": "application/json"}, method="POST")
+    content_type = "application/json"
+    body = json.dumps(fields).encode()
+    if document:
+        filename, pdf = document
+        boundary = secrets.token_hex(24)
+        content_type = f"multipart/form-data; boundary={boundary}"
+        parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
+                 for key, value in fields.items()]
+        parts.extend((f'--{boundary}\r\nContent-Disposition: form-data; name="document"; filename="{filename}"\r\n'
+                      'Content-Type: application/pdf\r\n\r\n'.encode(), pdf, f"\r\n--{boundary}--\r\n".encode()))
+        body = b"".join(parts)
+    request = Request(url, body, {"Content-Type": content_type}, method="POST")
     try:
-        with urlopen(request, timeout=8) as response:
+        with urlopen(request, timeout=20 if document else 8) as response:
             reply = json.load(response)
     except HTTPError as error:
         raise telegram_http_error(error, token) from None

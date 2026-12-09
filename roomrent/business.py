@@ -771,7 +771,7 @@ def invoice_detail(db, invoice):
     return answer
 
 
-def issue_invoice(db, invoice_id):
+def issue_invoice(db, invoice_id, actor="owner"):
     invoice = invoice_by_id(db, invoice_id)
     if invoice["status"] != "draft":
         raise FormError("Only a draft invoice can be issued.")
@@ -787,7 +787,7 @@ def issue_invoice(db, invoice_id):
         UPDATE invoices SET status='issued',issued_on=?,due_on=?,snapshot=?,
             number=(SELECT COALESCE(MAX(number),0)+1 FROM invoices) WHERE id=?
     """, (issued.isoformat(), due.isoformat(), encode(built), invoice_id))
-    tasks.close_meter_requests(db, invoice["lease"], "done", "owner", invoice=invoice_id)
+    tasks.close_meter_requests(db, invoice["lease"], "done", actor, invoice=invoice_id)
 
 
 def void_invoice(db, invoice_id, data):

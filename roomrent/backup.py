@@ -24,6 +24,8 @@ def snapshot(db, destination_dir=None, *, include_accounts=True):
                 target.execute("UPDATE telegram_account_links SET code_hash=NULL,expires_at=NULL,last_requested=0")
             if "telegram_account_creation" in tables:
                 target.execute("DELETE FROM telegram_account_creation")
+            if "telegram_room_records" in tables:
+                target.execute("DELETE FROM telegram_room_records")
             if not include_accounts:
                 for table in ("telegram_account_pairings", "telegram_account_links", "accounts"):
                     if table in tables:
