@@ -338,7 +338,7 @@ def delete_account(account_id: int, request: Request, body: dict, user=Depends(d
 
 
 @app.get("/api/overview")
-def overview(include_actions: bool = False, user=Depends(property_user)):
+def overview(include_actions: bool = False, meter_month: str | None = None, user=Depends(property_user)):
     with database() as db:
         db.execute("BEGIN")
         rooms = ledger.room_list(db)
@@ -370,6 +370,8 @@ def overview(include_actions: bool = False, user=Depends(property_user)):
             result.update(totals=totals, counts=counts, floor_rents=ledger.floor_rents_on(db, day))
             if include_actions:
                 result["actions"] = ledger.owner_actions(db, day, overdue)
+                report = ledger.monthly_meter_report(db, meter_month if meter_month is not None else day[:7])
+                result["meter_progress"] = {key: report[key] for key in ("month", "recorded", "total")}
         return result
 
 
@@ -750,6 +752,15 @@ def print_test_invoice(pdf: bool = False, user=Depends(owner)):
     with database() as db:
         html = media.test_invoice_document(db, today(), ledger.invoice_template(db))
     return printed(html, "roomrent-test-invoice", pdf)
+
+
+@app.get("/print/meter-report/{month}")
+def print_meter_report(month: str, pdf: bool = False, user=Depends(property_user)):
+    with database() as db:
+        db.execute("BEGIN")
+        report = ledger.monthly_meter_report(db, month)
+        html = media.meter_report_document(db, report)
+    return printed(html, f"roomrent-meter-report-{month}", pdf)
 
 
 @app.get("/print/invoice/{invoice_id}")

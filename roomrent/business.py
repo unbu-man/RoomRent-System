@@ -143,6 +143,29 @@ def meter_list(db):
     """)
 
 
+def monthly_meter_report(db, month):
+    first = calendar_date(f"{month}-01", "Reading month", future=True)
+    last = first.replace(day=calendar.monthrange(first.year, first.month)[1])
+    rows = many(db, """
+        WITH room_meters AS (
+            SELECT DISTINCT room,kind FROM meters
+            WHERE (installed_on IS NULL OR installed_on<=?) AND (retired_on IS NULL OR retired_on>=?)
+        ), monthly_readings AS (
+            SELECT m.room,m.kind,r.value,r.on_date,
+                   ROW_NUMBER() OVER (PARTITION BY m.room,m.kind ORDER BY r.on_date DESC,r.id DESC) AS newest
+            FROM readings r JOIN meters m ON m.id=r.meter WHERE r.on_date BETWEEN ? AND ?
+        )
+        SELECT m.room,m.kind,r.value,r.on_date
+        FROM room_meters m LEFT JOIN monthly_readings r ON r.room=m.room AND r.kind=m.kind AND r.newest=1
+        ORDER BY m.room,m.kind
+    """, (last.isoformat(), first.isoformat(), first.isoformat(), last.isoformat()))
+    rooms = {}
+    for row in rows:
+        rooms.setdefault(row["room"], {})[row["kind"]] = {"value": row["value"], "on_date": row["on_date"]}
+    return {"month": month, "recorded": sum(row["on_date"] is not None for row in rows),
+            "total": len(rows), "rooms": rooms}
+
+
 def record_reading(db, meter_id, reading_date, value, user, purpose="daily", lease=None, photo=None):
     meter = require(one(db, "SELECT * FROM meters WHERE id=?", (meter_id,)), "Meter not found.")
     raw = decimal_value(value, "Meter reading")

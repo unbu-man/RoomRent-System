@@ -232,6 +232,47 @@ class RentWorkflow(unittest.TestCase):
         self.login("staff")
         self.write(path, prices, "PUT", expected=403)
 
+    def test_monthly_meter_progress_and_print_report_use_the_same_readings(self):
+        self.setup_property()
+        path = "/api/overview?include_actions=true"
+        initial = self.read(path)["meter_progress"]
+        self.assertEqual(initial, {"month": self.now[:7], "recorded": 0, "total": 42})
+        meters = {(meter["room"], meter["kind"]): meter["id"] for meter in self.read("/api/overview")["meters"]}
+        electricity = meters["001", "electricity"]
+        self.write("/api/readings", {"meter": electricity, "on_date": "2025-02-01", "value": "119.69"})
+        replacement = self.write(f"/api/meters/{electricity}/replace", {
+            "on_date": "2025-02-19", "final": "140", "initial": "5", "location": "Cabinet",
+        })["id"]
+        for meter, day, value in (
+            (replacement, "2025-02-28", "110.25"),
+            (replacement, "2025-03-01", "200"),
+            (meters["001", "water"], "2025-02-14", "0"),
+            (meters["002", "electricity"], "2025-01-31", "88"),
+            (meters["002", "water"], "2025-02-01", "99"),
+        ):
+            self.write("/api/readings", {"meter": meter, "on_date": day, "value": value})
+        for month, count in (("2025-01", 1), ("2025-02", 3), ("2025-03", 1)):
+            self.assertEqual(self.read(f"{path}&meter_month={month}")["meter_progress"], {
+                "month": month, "recorded": count, "total": 42,
+            })
+        self.assertEqual(self.client.get(f"{path}&meter_month=2025-13").status_code, 422)
+        report_path = "/print/meter-report/2025-02"
+        self.assertEqual(TestClient(app).get(report_path).status_code, 401)
+        self.login("staff")
+        report = self.client.get(report_path)
+        self.assertEqual(report.status_code, 200)
+        self.assertIn("3 / 42", report.text)
+        self.assertIn("110.25 · 28-02-2025", report.text)
+        self.assertIn("0 · 14-02-2025", report.text)
+        self.assertNotIn("119.69 · 01-02-2025", report.text)
+        self.assertNotIn("200 · 01-03-2025", report.text)
+        self.assertEqual(report.text.count('<th scope="row">'), 21)
+        self.assertEqual(self.client.get("/print/meter-report/2025-13").status_code, 422)
+        with patch.object(media, "pdf_bytes", return_value=b"%PDF-test"):
+            pdf = self.client.get(f"{report_path}?pdf=true")
+        self.assertEqual(pdf.headers["content-type"], "application/pdf")
+        self.assertIn("roomrent-meter-report-2025-02.pdf", pdf.headers["content-disposition"])
+
     def test_staff_monthly_readings_show_cutoffs_and_saved_meter_values(self):
         path = "/api/monthly-readings?month=2025-02"
         self.setup_property()

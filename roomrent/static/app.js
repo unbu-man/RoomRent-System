@@ -241,17 +241,18 @@ async function render() {
   state.page = page;
   const month = state.accountingMonth || currentDay().slice(0, 7);
   const readingMonth = state.readingMonth || currentDay().slice(0, 7);
-  const staffHome = page === "overview" && !owner();
+  const home = page === "overview";
+  const staffHome = home && !owner();
   const urls = {rooms: "/api/agreements", tenants: "/api/tenants", billing: "/api/invoices?include_move_in=true",
     settings: "/api/settings", tasks: "/api/tasks", accounting: `/api/accounting?month=${encodeURIComponent(month)}`};
   const [overview, content, telegram] = await Promise.all([
-    api(page === "overview" && owner() ? "/api/overview?include_actions=true" : "/api/overview"),
+    api(home && !staffHome ? `/api/overview?include_actions=true&meter_month=${encodeURIComponent(readingMonth)}` : "/api/overview"),
     staffHome ? api(`/api/monthly-readings?month=${encodeURIComponent(readingMonth)}`) :
       urls[page] && (owner() || page === "tasks") ? api(urls[page]) : null,
     page === "account" ? api("/api/account/telegram") : null,
   ]);
   if (state.page !== page || !state.session || (page === "accounting" && month !== (state.accountingMonth || currentDay().slice(0, 7)))) return;
-  if (staffHome && readingMonth !== (state.readingMonth || currentDay().slice(0, 7))) return;
+  if (home && readingMonth !== (state.readingMonth || currentDay().slice(0, 7))) return;
   state.overview = overview;
   const views = {
     overview: staffHome ? monthlyReadingsView : overviewView, rooms: roomsView, tenants: tenantsView, meters: metersView,
@@ -314,6 +315,9 @@ function floorGroups(rooms) {
 function metric(title, value) {
   return `<article class="metric"><span>${tx(title)}</span><strong>${value}</strong></article>`;
 }
+function meterReportLink(month) {
+  return `<a class="btn small" href="/print/meter-report/${esc(month)}" target="_blank" rel="noopener">${tx("Print meter report")}</a>`;
+}
 function monthlyReadingsView(board) {
   state.monthlyReadings = board;
   const complete = row => row.meters.every(meter => meter.value !== null);
@@ -336,19 +340,18 @@ function monthlyReadingsView(board) {
   return head("Monthly readings", "Record water and electricity on each room’s billing cutoff date.",
     action("Quick reading", "reading", {classes: "primary", icon: "meter"})) +
     `<div class="filters">${input("Reading month", "reading_month", board.month,
-      'id="reading-month" type="month" min="2000-01" max="2100-12" placeholder="YYYY-MM" required')}</div>` +
+      'id="reading-month" type="month" min="2000-01" max="2100-12" placeholder="YYYY-MM" required')}${meterReportLink(board.month)}</div>` +
     panel("Due readings", cards(due) || empty("No monthly readings are due.")) +
     (upcoming.length ? panel("Upcoming readings", cards(upcoming)) : "") +
     (recorded.length ? panel("Recorded this month", cards(recorded)) : "");
 }
 
 function overviewView() {
-  const {rooms, meters, counts} = state.overview;
+  const {rooms, counts, meter_progress: progress} = state.overview;
   const day = currentDay();
   const occupied = rooms.filter(room => room.state === "active" ||
     (room.needs_setup && (!room.reported_move_in || room.reported_move_in <= day))).length;
   const vacant = rooms.filter(room => roomStatus(room) === "vacant").length;
-  const completed = meters.filter(meter => meter.last_date === day).length;
   const date = new Date(`${day}T12:00:00+07:00`).toLocaleDateString(uiLanguage === "km" ? "km-KH" : "en-GB", {
     dateStyle: "long", timeZone: "Asia/Phnom_Penh",
   });
@@ -360,7 +363,10 @@ function overviewView() {
     : "";
   return `<section class="home-banner">${head("Property overview", date)}<div class="actions">${start}</div></section>
     <div class="metrics">${metric("Occupied rooms", occupied)}${metric("Vacant rooms", vacant)}
-    ${metric("Meters read today", `${completed} / ${meters.length}`)}
+    <article class="metric"><span>${tx("Meters read")}</span><strong>${progress.recorded} / ${progress.total}</strong>
+      <div class="meter-report-controls">${input("Reading month", "reading_month", progress.month,
+        'id="reading-month" type="month" min="2000-01" max="2100-12" required')}${meterReportLink(progress.month)}</div>
+    </article>
     ${owner() ? metric("Draft bills", counts.draft) : ""}</div>
     ${setup}${owner() ? ownerActionList(state.overview.actions) : ""}
     ${panel("Rooms by floor", floorGroups(rooms), link("View rooms", "#rooms", "small"))}`;

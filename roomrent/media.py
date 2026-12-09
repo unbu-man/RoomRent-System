@@ -465,6 +465,38 @@ def bill_date(value):
     return date.fromisoformat(value).strftime("%d/%m/%Y")
 
 
+def meter_report_document(db, report):
+    title = "របាយការណ៍កត់លេខកុងទ័រប្រចាំខែ"
+    year, month = report["month"].split("-")
+    property_name = one(db, "SELECT business_name FROM configuration WHERE id=1")["business_name"]
+
+    def meter_cell(meter):
+        if not meter:
+            return "—"
+        if meter["on_date"] is None:
+            return "មិនទាន់កត់"
+        return f'{escape(meter["value"])} · {date.fromisoformat(meter["on_date"]):%d-%m-%Y}'
+
+    rows = "".join(
+        f'<tr><th scope="row">{escape(room)}</th><td>{meter_cell(meters.get("electricity"))}</td>'
+        f'<td>{meter_cell(meters.get("water"))}</td></tr>'
+        for room, meters in report["rooms"].items()
+    )
+    body = f"""
+<header>
+  <h1>{title}</h1>
+  <p>{escape(property_name)}</p>
+  <p>ខែ {month}/{year} · កុងទ័រដែលបានកត់ <strong>{report["recorded"]} / {report["total"]}</strong></p>
+</header>
+<table class="bill-items">
+  <thead><tr><th scope="col" style="width: 17%">បន្ទប់</th><th scope="col">ភ្លើង (kWh)</th>
+  <th scope="col">ទឹក (m³)</th></tr></thead>
+  <tbody>{rows}</tbody>
+</table>
+"""
+    return document(title, body, printing_tools=True)
+
+
 def bill_amount(value, currency):
     if currency == "KHR":
         return f"{value:,} រៀល"
