@@ -344,10 +344,12 @@ function monthlyReadingsView(board) {
 
 function overviewView() {
   const {rooms, meters, counts} = state.overview;
-  const occupied = rooms.filter(room => room.state === "active").length;
+  const day = currentDay();
+  const occupied = rooms.filter(room => room.state === "active" ||
+    (room.needs_setup && (!room.reported_move_in || room.reported_move_in <= day))).length;
   const vacant = rooms.filter(room => roomStatus(room) === "vacant").length;
-  const completed = meters.filter(meter => meter.last_date === currentDay()).length;
-  const date = new Date(`${currentDay()}T12:00:00+07:00`).toLocaleDateString(uiLanguage === "km" ? "km-KH" : "en-GB", {
+  const completed = meters.filter(meter => meter.last_date === day).length;
+  const date = new Date(`${day}T12:00:00+07:00`).toLocaleDateString(uiLanguage === "km" ? "km-KH" : "en-GB", {
     dateStyle: "long", timeZone: "Asia/Phnom_Penh",
   });
   const start = action("Record reading", "reading", {classes: "primary", icon: "meter"}) +
