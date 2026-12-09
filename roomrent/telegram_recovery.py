@@ -187,15 +187,17 @@ def password_reply(db, bot_key, account, now):
     code_hash = accounts.digest(code)
     db.execute("UPDATE telegram_account_links SET last_requested=?,code_hash=?,expires_at=? WHERE account_id=?",
                (now, code_hash, now + CODE_SECONDS, account["account_id"]))
-    return code_reply(account["username"], code, code_hash, buttons, bot_app_origin(db, bot_key), setup=setup)
+    return code_reply(account["username"], code, code_hash, bot_app_origin(db, bot_key), setup=setup)
 
 
-def code_reply(username, code, code_hash, buttons, origin, *, setup=False):
+def code_reply(username, code, code_hash, origin, *, setup=False):
     title = "Password setup code" if setup else "Password recovery code"
     page = "Set up new account" if setup else "Forgot password?"
     reply = (f"RoomRent username: {username}\n\n{title}:\n{code}\n\n"
              f"On the RoomRent sign-in page, choose {page}, enter the code, "
              "and choose and confirm your password within 10 minutes.")
+    copy_label = "Copy setup code" if setup else "Copy recovery code"
+    rows = [[{"text": copy_label, "copy_text": {"text": code}}]]
     if origin:
         fields = {"username": username, "code": code}
         if setup:
@@ -203,8 +205,8 @@ def code_reply(username, code, code_hash, buttons, origin, *, setup=False):
         link = f"{origin}/#set-password?{urlencode(fields)}"
         button = SET_PASSWORD_BUTTON if setup else "Reset RoomRent password"
         reply += f"\n\nRoomRent address: {origin}/\n\nTap {button} to open the form and enter your new password."
-        buttons = {"inline_keyboard": [[{"text": button, "url": link}]]}
-    return reply, code_hash, buttons
+        rows.insert(0, [{"text": button, "url": link}])
+    return reply, code_hash, {"inline_keyboard": rows}
 
 
 def recovery_reply(db, bot_key, account, username, now):
@@ -223,7 +225,7 @@ def recovery_reply(db, bot_key, account, username, now):
     if not target:
         return "Choose an active Owner or Staff account with a password. Send /users to see usernames.", None, buttons
     result = accounts.issue_code(db, target["id"], CODE_SECONDS)
-    return code_reply(result["username"], result["code"], accounts.digest(result["code"]), buttons, bot_app_origin(db, bot_key))
+    return code_reply(result["username"], result["code"], accounts.digest(result["code"]), bot_app_origin(db, bot_key))
 
 
 def keyboard(rows):
@@ -473,15 +475,23 @@ def process_update(bot_key, update):
     try:
         tasks.telegram_call("sendMessage", payload)
     except tasks.TelegramError as error:
-        if buttons and "inline_keyboard" in buttons and error.status_code == 400:
-            # Some Telegram clients or servers may reject a local address.
-            payload.pop("reply_markup")
+        if buttons and (rows := buttons.get("inline_keyboard")) and error.status_code == 400:
+            # Keep the copy button if Telegram rejects a local URL. Plain text
+            # still delivers the protected code if the copy button is rejected.
             payload["text"] = reply.split("\n\nTap ", 1)[0]
-            try:
-                tasks.telegram_call("sendMessage", payload)
-                return
-            except tasks.TelegramError:
-                pass
+            copy_rows = [row for row in rows if all("copy_text" in button for button in row)]
+            alternatives = [{"inline_keyboard": copy_rows}, None] if copy_rows and copy_rows != rows else [None]
+            for markup in alternatives:
+                if markup:
+                    payload["reply_markup"] = markup
+                else:
+                    payload.pop("reply_markup", None)
+                try:
+                    tasks.telegram_call("sendMessage", payload)
+                    return
+                except tasks.TelegramError as retry_error:
+                    if retry_error.status_code != 400:
+                        break
         if code_hash:
             with database(write=True) as db:
                 db.execute("""

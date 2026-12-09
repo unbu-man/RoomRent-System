@@ -334,6 +334,9 @@ class AccountWorkflows(unittest.TestCase):
         self.assertTrue(payload["protect_content"])
         self.assertIn("RoomRent username: owner", payload["text"])
         code = payload["text"].splitlines()[3]
+        self.assertEqual(payload["reply_markup"]["inline_keyboard"], [
+            [{"text": "Copy recovery code", "copy_text": {"text": code}}],
+        ])
         self.reset(client, "staff", code, new_password, 422)
         self.reset(client, "owner", code, new_password)
         self.reset(client, "owner", code, new_password, 422)
@@ -431,9 +434,15 @@ class AccountWorkflows(unittest.TestCase):
         self.assertNotIn("172.20.10.2", recovered["text"])
         telegram.side_effect = [tasks.TelegramError("Button rejected", status_code=400), {}]
         fallback = receive("/recover owner")
-        self.assertNotIn("reply_markup", fallback)
+        self.assertEqual(fallback["reply_markup"]["inline_keyboard"], [[{
+            "text": "Copy recovery code", "copy_text": {"text": fallback["text"].splitlines()[3]},
+        }]])
         self.assertIn(new_origin, fallback["text"])
         self.assertIn("Password recovery code", fallback["text"])
+        telegram.side_effect = [tasks.TelegramError("Button rejected", status_code=400)] * 2 + [{}]
+        fallback = receive("/recover owner")
+        self.assertNotIn("reply_markup", fallback)
+        self.assertTrue(fallback["protect_content"])
         telegram.side_effect = None
         self.assertIn("172.20.10.2:8000", receive("/boturl default")["text"])
 
@@ -470,6 +479,10 @@ class AccountWorkflows(unittest.TestCase):
             route, _, params = url.fragment.partition("?")
             self.assertEqual(route, "set-password")
             code = payload["text"].splitlines()[3]
+            copy_label = "Copy setup code" if setup else "Copy recovery code"
+            self.assertEqual(payload["reply_markup"]["inline_keyboard"][1], [
+                {"text": copy_label, "copy_text": {"text": code}},
+            ])
             expected = {"username": ["new.staff"], "code": [code]}
             if setup:
                 expected["setup"] = ["1"]
