@@ -134,9 +134,13 @@ The restore command creates a new database and verifies its source before copyin
 - Open a room’s rental agreement, then **Services & fees**. Set each of Wi-Fi and trash to **Use property price**, **Custom monthly amount**, or **Exclude from bill**. The chosen rates apply to periods starting on or after the effective date. Use **Settings → Utility and fixed fees** to change the property prices for agreements that use them.
 - To print Room 001, open **Bills**, search for `001`, and choose the period. Review and issue a draft to make **Print Khmer bill** available. The two-copy A4 bill lists rent, water, electricity, and the fixed services selected for that agreement.
 
+## Telegram meter photo test
+
+Linked Owner and Staff accounts can try a meter scan in the private bot chat. Send `/scan 003 water` or `/scan 003 electricity` with the actual room number. When the bot shows the room and meter, take one photo and send it as a reply. You can also attach a photo with the command as its caption. The bot replies to that photo with just the digits when the reading is clear, or asks you to recheck when it is unclear. Compare the digits with the photo, then record the value in RoomRent. This test does not save a reading or photo in the property records.
+
 ## Optional Telegram task alerts
 
-By default the bot handles account creation and password recovery. Staff tasks are available in RoomRent. Set `ROOMRENT_TELEGRAM_TASK_ALERTS=1` in `.env` if you also want task messages in a Telegram group.
+Staff tasks are available in RoomRent. Set `ROOMRENT_TELEGRAM_TASK_ALERTS=1` in `.env` if you also want task messages in a Telegram group.
 
 1. Create a bot with [BotFather](https://t.me/BotFather), add it to your staff Telegram group, and send a command such as `/start@YourBotName` in that group. Set its private token as `ROOMRENT_TELEGRAM_TOKEN` in `.env`.
 2. Recreate the container with `docker compose --env-file .env up -d --build`. Run `docker compose exec app python -m roomrent.tasks` to list group IDs seen by the bot.

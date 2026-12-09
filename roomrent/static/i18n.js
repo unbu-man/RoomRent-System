@@ -436,6 +436,8 @@ const khmer = {
   "Take photo": "ថតរូប",
   "Upload photo": "ផ្ទុករូបថត",
   "Remove photo": "ដករូបថតចេញ",
+  "Retry scan": "ស្កេនម្តងទៀត",
+  "The photo scan did not finish. Retry or enter the reading manually.": "ការស្កេនរូបថតមិនទាន់ចប់។ សូមស្កេនម្តងទៀត ឬវាយលេខកុងទ័រដោយផ្ទាល់។",
   "Photo optional. Include the decimal digits.": "រូបថតជាជម្រើស។ ថតឱ្យឃើញទាំងខ្ទង់ទសភាគ។",
   "Digit window": "ប្រអប់លេខកុងទ័រ",
   "Redraw outline": "គូសស៊ុមឡើងវិញ",

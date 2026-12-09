@@ -4,7 +4,7 @@ import secrets
 import time
 from urllib.parse import urlencode, urlsplit
 
-from . import accounts, tasks
+from . import accounts, tasks, telegram_meters
 from .store import FormError, database, one
 
 CODE_SECONDS = 10 * 60
@@ -168,7 +168,8 @@ def keyboard(rows):
 
 
 def account_keyboard(role):
-    return keyboard([list(CREATE_BUTTONS), [USERS_BUTTON, COUNT_BUTTON]] if role == accounts.DEVELOPER else [[RECOVER_BUTTON]])
+    return keyboard([list(CREATE_BUTTONS), [USERS_BUTTON, COUNT_BUTTON]] if role == accounts.DEVELOPER
+                    else [[RECOVER_BUTTON], [telegram_meters.SCAN_BUTTON]])
 
 
 def account_count_reply(db):
@@ -282,6 +283,8 @@ def private_reply(db, bot_key, chat_id, text, now, bot_name=""):
     listing = text == USERS_BUTTON or command == "/users"
     account = linked_account(db, bot_key, chat_id)
     if not account:
+        if telegram_meters.scan_command(text):
+            return "Sign in to RoomRent and choose My account → Link Telegram to scan meter photos here.", None, None
         reply = (SETUP_GUIDE + "\n\n"
                  "Forgot your password? Ask the RoomRent Developer for a recovery code and use it under Forgot password? "
                  "on the RoomRent sign-in page. "
@@ -301,6 +304,11 @@ def private_reply(db, bot_key, chat_id, text, now, bot_name=""):
             db.execute("DELETE FROM telegram_account_creation WHERE account_id=?", (account["account_id"],))
         guide = DEVELOPER_GUIDE if account["role"] == accounts.DEVELOPER else RECOVERY_GUIDE
         return PAIR_SUCCESS + "\n\n" + guide, None, account_keyboard(account["role"])
+    if telegram_meters.scan_command(text):
+        if account["role"] not in ("owner", "staff"):
+            return "Meter photo scanning is available to linked Owner and Staff accounts.", None, None
+        reply, markup = telegram_meters.photo_prompt(db, text)
+        return reply, None, markup
     if text in ("/count", COUNT_BUTTON):
         if account["role"] != accounts.DEVELOPER:
             return "Only the RoomRent Developer can view account counts.", None, account_keyboard(account["role"])
@@ -314,6 +322,30 @@ def private_reply(db, bot_key, chat_id, text, now, bot_name=""):
         return password_reply(db, account, now)
     reply, reply_keyboard = creation_reply(db, account, text, now, bot_name)
     return reply, None, reply_keyboard
+
+
+def process_meter_photo(bot_key, chat_id, entry):
+    message_id = entry.get("message_id")
+    if type(message_id) is not int or message_id <= 0:
+        return
+    with database() as db:
+        account = linked_account(db, bot_key, chat_id)
+        if not account or not account["password_set"] or account["role"] not in ("owner", "staff"):
+            return
+        selection = telegram_meters.photo_meter(entry)
+        meter = telegram_meters.active_meter(db, *selection) if selection else None
+    if not selection:
+        reply = telegram_meters.SCAN_GUIDE
+    elif not meter:
+        room, kind = selection
+        reply = f"Room {room} has no active {kind} meter."
+    else:
+        reply = telegram_meters.read_photo(entry, selection[1])
+    try:
+        tasks.telegram_call("sendMessage", {"chat_id": chat_id, "text": reply,
+                                            "reply_parameters": {"message_id": message_id}})
+    except tasks.TelegramError:
+        pass
 
 
 def process_update(bot_key, update):
@@ -332,10 +364,15 @@ def process_update(bot_key, update):
         return
     if chat.get("type") != "private" or chat_id <= 0 or entry.get("from", {}).get("id") != chat_id:
         return
-    text = entry.get("text", "")
     date = entry.get("date")
     now = int(time.time())
-    if not isinstance(text, str) or not (text := text.strip()) or type(date) is not int or not 0 <= now - date < CODE_SECONDS:
+    if type(date) is not int or not 0 <= now - date < CODE_SECONDS:
+        return
+    if isinstance(entry.get("photo"), list) and entry["photo"]:
+        process_meter_photo(bot_key, chat_id, entry)
+        return
+    text = entry.get("text", "")
+    if not isinstance(text, str) or not (text := text.strip()):
         return
     bot_name = ""
     if text == CONFIRM_BUTTON:

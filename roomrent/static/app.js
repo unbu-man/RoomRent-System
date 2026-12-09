@@ -100,13 +100,16 @@ function message(text) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { toast.textContent = ""; }, 4400);
 }
-async function api(path, body, method = "POST") {
+async function api(path, body, method = "POST", signal) {
   const config = body === undefined ? {} : {
     method, headers: {"Content-Type": "application/json", "X-CSRF-Token": state.session?.csrf || ""},
     body: JSON.stringify(body),
   };
-  const response = await fetch(path, config);
-  const data = await response.json().catch(() => ({}));
+  const response = await fetch(path, {...config, signal});
+  const data = await response.json().catch(error => {
+    if (signal?.aborted) throw error;
+    return {};
+  });
   if (!response.ok) {
     if (response.status === 401 && path !== "/api/login") { state.session = null; showLogin(); }
     throw Error(data.error || "The request could not be completed.");
@@ -710,6 +713,7 @@ function dialog(title, body, wide = false) {
   modal.classList.toggle("wide", wide);
   modal.innerHTML = `<div class="dialog-head"><h2 id="dialog-title">${tx(title)}</h2><button type="button" aria-label="${tx("Close")}" data-action="close">×</button></div><div class="dialog-body">${body}</div>`;
   if (!modal.open) modal.showModal();
+  modal.scrollTop = 0;
   return modal.querySelector(".dialog-body");
 }
 function formDialog(title, body, button, save, wide = false) {
@@ -724,7 +728,10 @@ function formDialog(title, body, button, save, wide = false) {
     errorLine.textContent = "";
     submits.forEach(submit => { submit.disabled = true; });
     try { await save(form, formValues(form), next); }
-    catch (error) { errorLine.textContent = localizeIssue(error.message); }
+    catch (error) {
+      errorLine.textContent = localizeIssue(error.message);
+      if (form.classList.contains("meter-reading-form")) errorLine.scrollIntoView({block: "nearest"});
+    }
     finally { submits.forEach(submit => { submit.disabled = false; }); }
   });
   return form;
@@ -786,7 +793,8 @@ function dataUrl(file) {
 const photoFormats = ["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif", "image/heic-sequence", "image/heif-sequence"];
 async function pictureUrl(file, preserveDetails = false) {
   if (!file || file.size > 20_000_000) throw Error("Choose a photo up to 20 MB.");
-  if (!photoFormats.includes(file.type) && !(!file.type && /\.(jpe?g|png|webp|heic|heif)$/i.test(file.name)))
+  const genericType = !file.type || file.type === "application/octet-stream" || file.type === "image/jpg";
+  if (!photoFormats.includes(file.type) && !(genericType && /\.(jpe?g|png|webp|heic|heif)$/i.test(file.name)))
     throw Error("Choose a JPEG, PNG, WebP, or HEIC photo.");
   let image;
   let objectUrl;
@@ -796,9 +804,11 @@ async function pictureUrl(file, preserveDetails = false) {
     } catch {
       objectUrl = URL.createObjectURL(file);
       image = new Image();
-      image.src = objectUrl;
-      try { await image.decode(); }
-      catch { throw Error("RoomRent could not open this photo. Take it again or upload a JPEG."); }
+      await new Promise((resolve, reject) => {
+        image.onload = resolve;
+        image.onerror = () => reject(Error("RoomRent could not open this photo. Take it again or upload a JPEG."));
+        image.src = objectUrl;
+      });
     }
     const width = image.naturalWidth || image.width;
     const height = image.naturalHeight || image.height;
@@ -827,12 +837,13 @@ function scanBox(title, key, note = "") {
   <img class="photo-preview" hidden alt="${tx("Selected photo")}" data-scan-image></div>`;
 }
 function meterPhotoBox(key = "display") {
-  const picker = (title, captureMode = "") => `<label class="btn photo-picker">${tx(title)}
-    <input type="file" accept="${photoFormats.join(",")},.heic,.heif" ${captureMode} data-picture></label>`;
+  const picker = (title, camera = false) => `<label class="btn photo-picker">${tx(title)}
+    <input type="file" ${camera ? 'accept="image/*" capture="environment"' : `accept="${photoFormats.join(",")},.heic,.heif"`} data-picture></label>`;
   return `<div class="scan-zone meter-scan" data-scan-box="${esc(key)}">
-    <div class="actions photo-actions">${picker("Take photo", 'capture="environment"')}${picker("Upload photo")}
+    <div class="actions photo-actions">${picker("Take photo", true)}${picker("Upload photo")}
       <button type="button" class="btn small" data-remove-picture hidden>${tx("Remove photo")}</button></div>
     <small class="meter-scan-note" aria-live="polite" data-scan-note>${tx("Photo optional. Keep the digit window in focus.")}</small>
+    <button type="button" class="btn small" data-retry-scan hidden>${tx("Retry scan")}</button>
     <div data-meter-window hidden>
       <label class="inline"><input type="checkbox" data-black-digits> ${tx("Five black digits only")}</label>
       <div class="actions photo-actions">
@@ -1018,6 +1029,7 @@ function openReading(id, day = currentDay(), context = null) {
         openReading(nextMeter, values.on_date);
       }
     });
+  form.classList.add("meter-reading-form");
   if (!context) form.querySelector(".form-actions").insertAdjacentHTML("beforeend",
     `<button class="btn" type="submit" value="next">${tx("Save & add another")}</button>`);
   const selected = () => context?.meter || meters.find(meter => meter.room === byName(form, "room").value &&
@@ -1064,6 +1076,7 @@ function captureMeter(form, key = "display", field = "value") {
   const zoom = find("zoom-window");
   const undo = find("undo-corner");
   const scanButton = find("scan-closeup");
+  const retryScan = find("retry-scan");
   const guide = find("meter-guide");
   const blackDigits = find("black-digits");
   const meterKind = byName(form, "kind");
@@ -1085,8 +1098,9 @@ function captureMeter(form, key = "display", field = "value") {
   let zoomIndex = 0;
   let points = [];
   let detectedCorners = null;
+  let retryCorners = null;
   let scanning = false;
-  let scanVersion = 0;
+  let scanRequest = null;
   let photoReady = false;
   let photoReading = null;
 
@@ -1136,6 +1150,7 @@ function captureMeter(form, key = "display", field = "value") {
 
   function clearResult() {
     detection.hidden = true;
+    retryScan.hidden = true;
     crop.removeAttribute("src");
     detectedCorners = null;
     value.textContent = "";
@@ -1167,20 +1182,32 @@ function captureMeter(form, key = "display", field = "value") {
     updateSelection();
   }
 
+  function cancelScan() {
+    const previous = scanRequest;
+    scanRequest = null;
+    scanning = false;
+    previous?.abort();
+  }
+
   async function scanWindow(corners = null) {
+    cancelScan();
+    const request = new AbortController();
+    scanRequest = request;
+    const current = () => scanRequest === request && form.isConnected && modal.open;
+    const timeout = setTimeout(() => request.abort(), 30000);
     scanning = true;
     clearPhotoReading();
     clearResult();
     updateSelection();
-    const version = ++scanVersion;
     const blackOnly = blackDigits.checked;
     note.textContent = tr(corners ? "Reading the digit window…"
       : "Finding the meter digits…");
     try {
-      const result = await api("/api/scan/meter", corners
+      const payload = corners
         ? {photo: meterImage(false), corners, black_digits: blackOnly}
-        : {photo: meterImage(false), find_window: true, meter_kind: selectedKind()});
-      if (version !== scanVersion) return;
+        : {photo: meterImage(false), find_window: true, meter_kind: selectedKind()};
+      const result = await api("/api/scan/meter", payload, "POST", request.signal);
+      if (!current()) return;
       if (!result.preview) {
         scanning = false;
         selectWindow();
@@ -1208,12 +1235,21 @@ function captureMeter(form, key = "display", field = "value") {
       note.textContent = localizeIssue(result.message || scanNote);
       if (!clear) detection.scrollIntoView({block: "nearest"});
     } catch (error) {
-      if (version !== scanVersion) return;
+      if (!current()) return;
       scanning = false;
       selectWindow();
-      note.textContent = localizeIssue(error.message);
+      retryCorners = corners;
+      retryScan.hidden = false;
+      const message = request.signal.aborted || error instanceof TypeError
+        ? "The photo scan did not finish. Retry or enter the reading manually."
+        : error.message;
+      note.textContent = localizeIssue(message);
     } finally {
-      if (version === scanVersion) scanning = false;
+      clearTimeout(timeout);
+      if (scanRequest === request) {
+        scanRequest = null;
+        scanning = false;
+      }
     }
   }
 
@@ -1241,9 +1277,9 @@ function captureMeter(form, key = "display", field = "value") {
     updateSelection();
   });
   blackDigits.addEventListener("change", updateSelection);
+  retryScan.addEventListener("click", () => scanWindow(retryCorners));
   undo.addEventListener("click", () => {
-    scanVersion++;
-    scanning = false;
+    cancelScan();
     points.pop();
     paint();
     updateSelection();
@@ -1263,8 +1299,7 @@ function captureMeter(form, key = "display", field = "value") {
     if (right > left && bottom > top) scanWindow([[left, top], [right, top], [right, bottom], [left, bottom]]);
   });
   find("select-window").addEventListener("click", () => {
-    scanVersion++;
-    scanning = false;
+    cancelScan();
     selectWindow();
   });
   find("rotate-window").addEventListener("click", () => {
@@ -1272,7 +1307,10 @@ function captureMeter(form, key = "display", field = "value") {
     scanWindow(detectedCorners.slice(2).concat(detectedCorners.slice(0, 2)));
   });
   reading.addEventListener("input", () => { photoReading = null; });
-  enterReading.addEventListener("click", () => reading.focus());
+  enterReading.addEventListener("click", () => {
+    reading.focus({preventScroll: true});
+    reading.scrollIntoView({block: "center"});
+  });
   useReading.addEventListener("click", () => {
     fillReading(value.textContent);
     note.textContent = tr("Reading copied. You can edit it before saving.");
@@ -1286,14 +1324,13 @@ function captureMeter(form, key = "display", field = "value") {
 
   const meterImage = capture(form, key, async (_, current) => {
     await photo.decode();
-    if (!current()) return "";
+    if (!current() || !form.isConnected || !modal.open) return "";
     canvas.width = photo.naturalWidth;
     canvas.height = photo.naturalHeight;
     photoReady = true;
     await scanSelectedMeter();
   }, () => {
-    scanVersion++;
-    scanning = false;
+    cancelScan();
     photoReady = false;
     points = [];
     editor.hidden = true;

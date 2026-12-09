@@ -164,7 +164,7 @@ form .form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-
 .meter-suggestion strong { font-size: clamp(1.35rem, 5vw, 1.8rem); font-variant-numeric: tabular-nums;
                            line-height: 1.25; letter-spacing: .045em; overflow-wrap: anywhere }
 .record-photo { max-height: 120px; border-radius: 5px; background: #f3f6f3 }
-dialog { width: min(660px,calc(100vw - 26px)); max-height: calc(100dvh - 28px); border: 1px solid var(--line); border-radius: 14px; padding: 0; color: var(--ink); background: white }
+dialog { width: min(660px,calc(100vw - 26px)); max-height: calc(100vh - 28px); max-height: calc(100dvh - 28px); border: 1px solid var(--line); border-radius: 14px; padding: 0; color: var(--ink); background: white }
 dialog.wide { width: min(950px,calc(100vw - 26px)) }
 dialog::backdrop { background: #14282099 }
 .dialog-head { display: flex; justify-content: space-between; align-items: center; padding: 14px 16px; border-bottom: 1px solid var(--line); background: #f7faf6 }
@@ -221,10 +221,23 @@ dt { color: var(--muted) } dd { margin: 0; overflow-wrap: anywhere }
   .bill-row .actions { grid-column: 1/-1; justify-content: flex-start }
   .btn.small,.dialog-head button { min-height: 42px }
   input,select { font-size: 16px }
+  .meter-reading-form input:not([type=checkbox]),.meter-reading-form select { min-width: 0; max-width: 100%; min-height: 44px }
+  .meter-scan .btn { min-height: 44px; min-width: 0; white-space: normal }
+  .meter-scan .photo-picker { flex: 1 1 7.5rem }
+  dialog:has(.meter-reading-form) { scroll-padding-bottom: 116px; overscroll-behavior: contain }
+  .meter-reading-form .form-actions {
+    position: sticky; bottom: 0; z-index: 1; display: grid; grid-template-columns: repeat(2,minmax(0,1fr));
+    background: var(--surface); border-top: 1px solid var(--line); margin-inline: -16px; padding: 8px 16px;
+  }
+  .meter-reading-form .form-actions .btn { min-width: 0; min-height: 44px; white-space: normal }
+  .meter-reading-form .form-actions [value=next] { grid-column: 1/-1 }
 }
 @media(max-width: 410px) {
   form .row,form .row.three { grid-template-columns: minmax(0,1fr); gap: 0 }
   form .form-actions { flex-wrap: wrap }
+}
+@media(min-width: 360px) and (max-width: 410px) {
+  form.meter-reading-form .row { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px }
 }
 
 [hidden] { display: none !important }

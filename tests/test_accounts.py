@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from fastapi.testclient import TestClient
 
-from roomrent import accounts, backup, tasks, telegram_recovery
+from roomrent import accounts, backup, tasks, telegram_meters, telegram_recovery
 from roomrent.accounts import digest
 from roomrent.app import app
 from roomrent.store import database
@@ -259,6 +259,50 @@ class AccountWorkflows(unittest.TestCase):
             self.sign_in(client, "owner", self.password)
             self.sign_in(client, "staff", self.password)
 
+    def test_telegram_meter_scan_replies_to_the_photo_without_saving(self):
+        client = self.enterContext(TestClient(app))
+        self.sign_in(client, "staff", self.password)
+        self.enterContext(patch.dict(os.environ, {"ROOMRENT_TELEGRAM_TOKEN": "12345678:" + "x" * 30}))
+        telegram = self.enterContext(patch.object(tasks, "telegram_call"))
+        download = self.enterContext(patch.object(telegram_meters, "fetch_photo", return_value="meter photo"))
+        ocr = self.enterContext(patch.object(telegram_meters.media, "ocr", return_value={
+            "confident": True, "suggestions": ["0056"],
+        }))
+        bot_key = tasks.telegram_bot_key()
+        chat_id = 12345
+
+        def receive(**fields):
+            telegram_recovery.process_update(bot_key, {"message": {
+                "chat": {"id": chat_id, "type": "private"}, "from": {"id": chat_id},
+                "date": int(time.time()), **fields,
+            }})
+
+        photo = [{"file_id": "thumb", "width": 90, "height": 90}, {"file_id": "largest", "width": 960, "height": 1280}]
+        receive(message_id=12, photo=photo, caption="/scan 003 water")
+        download.assert_not_called()
+        telegram.assert_not_called()
+        with database(write=True) as db:
+            db.execute("INSERT INTO telegram_account_links(account_id,bot_key,chat_id) "
+                       "SELECT id,?,? FROM accounts WHERE username='staff'", (bot_key, chat_id))
+        receive(text="/scan 3 water")
+        prompt = telegram.call_args.args[1]
+        self.assertTrue(prompt["text"].startswith("Room 003 · Water\n"))
+        self.assertEqual(prompt["reply_markup"], {"force_reply": True})
+        receive(message_id=13, photo=photo, reply_to_message={
+            "text": prompt["text"], "from": {"id": 12345678, "is_bot": True},
+        })
+        download.assert_called_once_with("largest")
+        ocr.assert_called_once_with("meter photo", "meter", find_window=True, meter_kind="water")
+        self.assertEqual(telegram.call_args.args, ("sendMessage", {
+            "chat_id": chat_id, "text": "0056", "reply_parameters": {"message_id": 13},
+        }))
+        ocr.return_value = {"confident": False, "suggestions": ["00597"]}
+        receive(message_id=14, photo=photo, caption="/scan 003 electricity")
+        self.assertIn("could not read the digits clearly", telegram.call_args.args[1]["text"])
+        with database() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM readings").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM photos").fetchone()[0], 0)
+
     def test_telegram_recovery_is_private_single_use_and_unlink_revokes_codes(self):
         client = self.enterContext(TestClient(app))
         csrf = self.sign_in(client, "owner", self.password)
@@ -475,7 +519,7 @@ class AccountWorkflows(unittest.TestCase):
         for chat_id in (12346, 12347):
             receive("/start", chat_id)
             self.assertEqual(telegram.call_args.args[1]["reply_markup"]["keyboard"],
-                             [[{"text": telegram_recovery.RECOVER_BUTTON}]])
+                             [[{"text": telegram_recovery.RECOVER_BUTTON}], [{"text": telegram_meters.SCAN_BUTTON}]])
             receive("Create owner account", chat_id)
             self.assertIn("Only the RoomRent Developer", telegram.call_args.args[1]["text"])
             receive("/count", chat_id)
