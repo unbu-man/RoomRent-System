@@ -73,7 +73,7 @@ def owner_actions(db, day, overdue):
     return {"overdue": overdue, "readings": missing_readings, "refunds": refunds, "staff": staff}
 
 
-def room_list(db):
+def room_list(db, room_id=None):
     return many(db, """
         SELECT r.id, r.floor, COALESCE(l.state, 'vacant') AS state,
                l.id AS lease, l.start_on, l.billing_day, l.rent, l.rent_currency,
@@ -81,8 +81,9 @@ def room_list(db):
                rg.reported_move_in, (l.id IS NULL AND rg.tenant IS NOT NULL) AS needs_setup
         FROM rooms r LEFT JOIN leases l ON l.room=r.id AND l.state IN ('active','reserved')
         LEFT JOIN tenants t ON l.tenant=t.id LEFT JOIN room_registrations rg ON rg.room=r.id
-        LEFT JOIN tenants rt ON rg.tenant=rt.id ORDER BY r.id
-    """)
+        LEFT JOIN tenants rt ON rg.tenant=rt.id
+        WHERE (? IS NULL OR r.id=?) ORDER BY r.id
+    """, (room_id, room_id))
 
 
 def set_floors(db, data):
@@ -389,8 +390,9 @@ def monthly_readings(db, month):
     """, month_bounds)}
     result = []
     for lease in many(db, """
-        SELECT l.id,l.room,l.billing_day,l.billing_start_on,l.end_on,r.floor FROM leases l
-        JOIN rooms r ON r.id=l.room WHERE l.state IN ('active','closed')
+        SELECT l.id,l.room,l.start_on,l.billing_day,l.billing_start_on,l.end_on,r.floor,t.name AS tenant
+        FROM leases l JOIN rooms r ON r.id=l.room JOIN tenants t ON t.id=l.tenant
+        WHERE l.state IN ('active','closed')
         AND l.billing_start_on<=? AND (l.end_on IS NULL OR l.end_on>?)
         ORDER BY l.room,l.id
     """, (month_bounds[1], month_bounds[0])):
@@ -407,6 +409,7 @@ def monthly_readings(db, month):
                     meter = lease_meter(db, lease["room"], kind, end, required=False)
                     meters.append({"id": meter["id"] if meter else None, "kind": kind, "value": None})
             result.append({"lease": lease["id"], "room": lease["room"], "floor": lease["floor"], "on_date": day,
+                           "tenant": lease["tenant"], "start_on": lease["start_on"],
                            "task": open_tasks.get((lease["id"], day)), "meters": meters})
     return {"month": month, "rooms": sorted(result, key=lambda item: (item["on_date"], item["room"]))}
 

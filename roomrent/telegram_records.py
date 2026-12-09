@@ -88,16 +88,31 @@ def room_from_photo(photo):
     return None
 
 
-def review(state):
-    if pending := next((kind for kind in PHOTO_ORDER if kind not in state["files"]), None):
-        return UPLOAD_PROMPT[pending], None
+def review(db, state):
     values = state["values"]
-    fields = [("Room", "room"), ("Electricity", "electricity"), ("Water", "water")]
-    lines = [f"{label}: {values.get(key) or 'Check and enter'}" for label, key in fields]
+    room_id = values.get("room")
+    room = next(iter(business.room_list(db, room_id)), None) if room_id else None
+    lines = [f"Room: {room_id or 'Check and enter'}"]
+    if room:
+        name = room["registered_name"] if room["needs_setup"] else room["tenant"]
+        move_in = room["reported_move_in"] if room["needs_setup"] else room["start_on"]
+        if name:
+            lines.append(f"Tenant: {name}")
+        if move_in:
+            label = "Reported move-in" if room["needs_setup"] else "Move-in date"
+            lines.append(f"{label}: {move_in}")
+    if pending := next((kind for kind in PHOTO_ORDER if kind not in state["files"]), None):
+        return "\n".join([*lines, "", UPLOAD_PROMPT[pending]]) if room else UPLOAD_PROMPT[pending], None
+    for label, key in (("Electricity", "electricity"), ("Water", "water")):
+        lines.append(f"{label}: {values.get(key) or 'Check and enter'}")
     lines.extend(("", CHECK_PROMPT, "To correct a value, send /room 003, /electricity 00576, or /water 0056."))
-    ready = all(values.get(key) for key in PHOTO_ORDER)
+    state["reviewed_agreement"] = None
     buttons = None
-    if ready:
+    if room and room["state"] != "active":
+        lines.append("An active rental agreement is required to confirm readings in Telegram.")
+        buttons = {"remove_keyboard": True}
+    elif room and all(values.get(key) for key in PHOTO_ORDER):
+        state["reviewed_agreement"] = [room["lease"], room["start_on"]]
         button = f"Confirm room {values['room']}"
         lines.append(f"Tap {button} to save the readings and issue the invoice if it is due and ready.")
         buttons = {"keyboard": [[{"text": button}], [{"text": RECORD_BUTTON}]], "resize_keyboard": True}
@@ -149,8 +164,8 @@ def collect_photo(bot_key, chat_id, entry):
             value = None
         state["files"][kind] = file_id
         state["values"][kind] = value
+        text, buttons = review(db, state)
         update_progress(db, linked["id"], state, message_id)
-    text, buttons = review(state)
     send_message(chat_id, text, buttons, reply_to=message_id)
     return True
 
@@ -164,6 +179,8 @@ def save_record(db, state, username, photos):
     lease = one(db, "SELECT * FROM leases WHERE room=? AND state='active' AND billing_start_on<=?", (room, on))
     if not lease:
         raise FormError(f"Room {room} has no active rental agreement today. Check the room number.")
+    if state.get("reviewed_agreement") != [lease["id"], lease["start_on"]]:
+        raise FormError(f"The rental agreement changed. Send /room {room} to review it before confirming.")
     for kind in UTILITIES:
         value = state["values"][kind]
         existing = business.daily_boundary(db, room, kind, on)
@@ -255,6 +272,14 @@ def process_text(bot_key, chat_id, text, message_id):
         if confirm[1] != state["values"]["room"]:
             send_message(chat_id, "That confirmation is for a different room. Check the latest room review.")
             return
+        if not state.get("reviewed_agreement"):
+            with database(write=True) as db:
+                if linked_worker(db, bot_key, chat_id) != account or progress_for(db, account["id"]) != state:
+                    return
+                reply = review(db, state)
+                update_progress(db, account["id"], state, message_id)
+            send_message(chat_id, *reply)
+            return
         try:
             photos = {kind: telegram_meters.fetch_photo(state["files"][kind]) for kind in UTILITIES}
             with database(write=True) as db:
@@ -296,10 +321,11 @@ def process_text(bot_key, chat_id, text, message_id):
             else:
                 state["values"][kind] = value
                 error = None
+                reply = review(db, state)
         update_progress(db, account["id"], state, message_id)
     if state.get("cancelled"):
         send_message(chat_id, "Room record cancelled. Send /record to start again.")
     elif error:
         send_message(chat_id, error)
     else:
-        send_message(chat_id, *review(state))
+        send_message(chat_id, *reply)

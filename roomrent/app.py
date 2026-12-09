@@ -344,10 +344,11 @@ def overview(include_actions: bool = False, user=Depends(property_user)):
         rooms = ledger.room_list(db)
         result = {"rooms": rooms, "meters": ledger.meter_list(db)}
         if user["role"] == "staff":
-            for room in rooms:
-                for key in ("tenant", "lease", "start_on", "billing_day", "rent", "rent_currency",
-                            "registered_tenant", "registered_name", "reported_move_in"):
-                    room.pop(key, None)
+            result["rooms"] = [
+                {key: room[key] for key in ("id", "floor", "state", "needs_setup", "tenant", "start_on")}
+                | ({key: room[key] for key in ("registered_name", "reported_move_in")} if room["needs_setup"] else {})
+                for room in rooms
+            ]
         else:
             totals = {"USD": 0, "KHR": 0}
             counts = {"draft": 0, "overdue": 0}
@@ -549,8 +550,10 @@ def new_staff_task(body: dict, user=Depends(owner)):
 
 def meter_request(db, task_id, *, open_only=True):
     task = require(one(db, """
-        SELECT room,due_on,state FROM staff_tasks
-        WHERE id=? AND kind='meter' AND room IS NOT NULL AND (?=0 OR state='open')
+        SELECT s.room,s.due_on,s.state,t.name AS tenant,l.start_on FROM staff_tasks s
+        LEFT JOIN meter_requests r ON r.task=s.id
+        LEFT JOIN leases l ON l.id=r.lease LEFT JOIN tenants t ON t.id=l.tenant
+        WHERE s.id=? AND s.kind='meter' AND s.room IS NOT NULL AND (?=0 OR s.state='open')
     """, (task_id, open_only)), "Meter task is closed or missing.")
     day = calendar_date(task["due_on"], future=True)
     task["meters"] = []

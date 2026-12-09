@@ -270,6 +270,20 @@ async function done(text) {
 }
 const roomStatus = room => room.needs_setup ? "setup" : room.state;
 
+function occupantFields(room) {
+  if (!room) return [];
+  const name = room.needs_setup ? room.registered_name : room.tenant;
+  const moveIn = room.needs_setup ? room.reported_move_in : room.start_on;
+  const fields = [];
+  if (name) fields.push(["Tenant", name]);
+  if (moveIn) fields.push([room.needs_setup ? "Reported move-in" : "Move-in date", moveIn]);
+  return fields;
+}
+
+function occupantSummary(room) {
+  return occupantFields(room).map(([title, value]) => `${tr(title)} · ${value}`).join(" · ");
+}
+
 function floorGroups(rooms) {
   return ["ground", "upper", "unknown"].map(floor => {
     const group = rooms.filter(room => (room.floor || "unknown") === floor);
@@ -277,7 +291,7 @@ function floorGroups(rooms) {
     return `<section class="room-group" data-room-group><h3 class="room-floor">${esc(label(floor))} · <span data-room-count>${group.length}</span></h3>
     <div class="room-grid">${group.map(room => {
       const status = roomStatus(room);
-      const tenant = room.tenant || room.registered_name || "";
+      const tenant = (room.needs_setup ? room.registered_name : room.tenant) || "";
       return `<button class="room-card ${esc(status)}" type="button" data-action="room" data-id="${esc(room.id)}"
         data-room-status="${esc(status)}" data-room-search="${esc(`${room.id} ${tenant}`.toLowerCase())}">
         <span class="room-card-heading"><strong>${esc(room.id)}</strong>${chip(status)}</span>
@@ -297,7 +311,8 @@ function monthlyReadingsView(board) {
   const recorded = board.rooms.filter(complete);
   const cards = rooms => rooms.map(row => `<article class="staff-task"><div>
     <strong>${tx("Room {room}", {room: row.room})} · ${esc(label(row.floor || "unknown"))}</strong>
-    <small>${tx("Reading date")} · ${esc(row.on_date)}</small></div>
+    <small>${tx("Reading date")} · ${esc(row.on_date)}</small>
+    <small>${esc(occupantSummary(row))}</small></div>
     <div class="actions">${row.meters.map(meter => {
       const name = esc(label(meter.kind));
       if (meter.value !== null) return `<span class="status paid">${name} · ${esc(meter.value)} ${unit(meter.kind)}</span>`;
@@ -773,7 +788,8 @@ async function openRoom(roomId) {
   dialog(tr("Room {room}", {room: room.id}), detail([
     ["Floor", esc(label(room.floor || "unknown"))],
     ["Occupancy", chip(roomStatus(room))],
-    ...(contact ? [["Tenant", esc(contact.name)], ["Phone", esc(contact.phone || "—")], ["Reported move-in", esc(room.reported_move_in || "—")]] : []),
+    ...occupantFields(room).map(([title, value]) => [title, esc(value)]),
+    ...(contact ? [["Phone", esc(contact.phone || "—")]] : []),
     ...(baseRent ? [["Base rent", tx("{amount} per month", {amount: `${baseRent.rate} ${baseRent.currency}`})]] : []),
   ]) + (contact ? `<p class="muted">${tx("Finish the agreement to confirm occupancy and start billing.")}</p>` : "") + `<div class="actions">
    ${owner() ? action(registered ? "Set up agreement" : "Book room", "book", {id: room.id, classes: "primary"}) : ""}
@@ -1006,6 +1022,7 @@ function openReading(id, day = currentDay(), context = null) {
   const form = formDialog("Record meter reading",
     row(select("Room", "room", roomOptions, readingMeter?.room, context ? "disabled" : "required"),
       select("Meter", "kind", utilityKeys.map(kind => [kind, label(kind)]), readingMeter?.kind || "electricity", context ? "disabled" : "")) +
+    '<p class="muted" data-reading-occupant hidden></p>' +
     '<p class="muted" data-last-reading></p>' +
     row(input("Confirmed reading", "value", "", decimalFormat), input("Reading date", "on_date", day, context ? 'type="date" readonly' : dateFormat)) +
     meterPhotoBox() +
@@ -1036,6 +1053,10 @@ function openReading(id, day = currentDay(), context = null) {
     meter.kind === byName(form, "kind").value);
   const summarize = () => {
     const meter = selected();
+    const room = context ? context.occupant : state.overview.rooms.find(room => room.id === byName(form, "room").value);
+    const occupancy = form.querySelector("[data-reading-occupant]");
+    occupancy.textContent = room?.start_on > byName(form, "on_date").value ? "" : occupantSummary(room);
+    occupancy.hidden = !occupancy.textContent;
     const note = form.querySelector("[data-last-reading]");
     if (context) {
       note.textContent = context.opening == null ? "" : tr("Opening reading {value} {unit} on {date}", {
@@ -1049,6 +1070,7 @@ function openReading(id, day = currentDay(), context = null) {
   };
   byName(form, "room").addEventListener("change", summarize);
   byName(form, "kind").addEventListener("change", summarize);
+  byName(form, "on_date").addEventListener("change", summarize);
   summarize();
   const qrImage = capture(form, "qr", async (photo, current) => {
     const hit = await api("/api/scan/qr", {photo});
@@ -1351,7 +1373,9 @@ async function openTaskReadings(id) {
     return action(meter.kind === "water" ? "Record water" : "Record electricity", "task-reading", {id: `${id}:${meter.kind}`});
   });
   const complete = task.meters.every(meter => meter.value !== null);
-  dialog(tr("Room {room}", {room: task.room}), detail([["Reading date", esc(task.due_on)]]) +
+  dialog(tr("Room {room}", {room: task.room}), detail([
+    ["Reading date", esc(task.due_on)], ...occupantFields(task).map(([title, value]) => [title, esc(value)]),
+  ]) +
     `<div class="actions">${tools.join("")}${complete ? action("Mark done", "task-complete", {id, classes: "primary"}) : ""}</div>` +
     (task.due_on > currentDay() ? empty("Record these readings on the scheduled date.") : ""));
 }
@@ -1361,7 +1385,7 @@ async function openTaskReading(key) {
   const request = await api(`/api/tasks/${task}/readings`);
   const meter = request.meters.find(item => item.kind === kind);
   if (!meter?.id || meter.value !== null) return openTaskReadings(task);
-  openReading(meter.id, request.due_on, {task, meter});
+  openReading(meter.id, request.due_on, {task, meter, occupant: request});
 }
 
 function openMonthlyReading(key) {
@@ -1369,7 +1393,7 @@ function openMonthlyReading(key) {
   const row = state.monthlyReadings.rooms.find(item => String(item.lease) === lease && item.on_date === day);
   const meter = row?.meters.find(item => item.kind === kind);
   if (!meter?.id || meter.value !== null || day > currentDay()) return;
-  openReading(meter.id, day, {monthly: true, task: row.task, meter: {...meter, room: row.room}});
+  openReading(meter.id, day, {monthly: true, task: row.task, meter: {...meter, room: row.room}, occupant: row});
 }
 
 async function openInvoiceReading(key) {
