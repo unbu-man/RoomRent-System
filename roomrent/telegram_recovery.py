@@ -2,6 +2,7 @@ import os
 import re
 import secrets
 import time
+from ipaddress import IPv4Address, IPv4Network
 from urllib.parse import urlencode, urlsplit
 
 from . import accounts, tasks, telegram_meters, telegram_records
@@ -17,6 +18,7 @@ USER_PAGE_SIZE = 10
 CREATE_BUTTONS = {"Create staff account": "staff", "Create owner account": "owner"}
 CONFIRM_BUTTON = "Confirm account"
 CANCEL_BUTTON = "Cancel"
+LAN_NETWORKS = tuple(IPv4Network(network) for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 PAIR_SUCCESS = "Telegram is linked to your RoomRent account."
 SETUP_GUIDE = (
     "Set up a new account\n"
@@ -41,7 +43,8 @@ DEVELOPER_GUIDE = (
     "2. Send the username and full name in one message, for example sokha Sokha Chan.\n"
     "3. Tap Confirm account and share the invite or setup code privately with the new user. "
     "They can send /setup CODE here to set their first password.\n\n"
-    "For an existing Owner or Staff account, send /recover followed by the username, for example /recover owner."
+    "For an existing Owner or Staff account, send /recover followed by the username, for example /recover owner.\n"
+    "Send /boturl to check the address used in password reset links."
 )
 DEVELOPER_RECOVERY_GUIDE = (
     "This chat is linked to a RoomRent Developer account.\n\n"
@@ -126,23 +129,51 @@ def linked_account(db, bot_key, chat_id):
     """, (bot_key, chat_id))
 
 
-def password_link(username, code, *, setup=False):
+def app_origin(value):
+    if any(char.isspace() or char == "\\" for char in value):
+        return None
     try:
-        origin = urlsplit(os.getenv("ROOMRENT_APP_URL", "").strip())
+        origin = urlsplit(value)
         if (origin.scheme not in ("http", "https") or not origin.hostname or origin.username is not None
-                or origin.path not in ("", "/") or origin.query or origin.fragment or origin.port == 0
-                or any(char.isspace() for char in origin.netloc)):
+                or origin.path not in ("", "/") or origin.query or origin.fragment or origin.port == 0):
             return None
     except ValueError:
         return None
-    fields = {"username": username, "code": code}
-    if setup:
-        fields["setup"] = "1"
-    fragment = urlencode(fields)
-    return f"{origin.scheme}://{origin.netloc}/#set-password?{fragment}"
+    return f"{origin.scheme}://{origin.netloc}"
 
 
-def password_reply(db, account, now):
+def bot_app_origin(db, bot_key):
+    setting = one(db, "SELECT app_origin FROM telegram_bot_settings WHERE bot_key=?", (bot_key,))
+    return setting["app_origin"] if setting else app_origin(os.getenv("ROOMRENT_APP_URL", "").strip())
+
+
+def bot_url_reply(db, bot_key, account, value):
+    if not account or account["role"] != accounts.DEVELOPER or not account["password_set"]:
+        return "Only the linked RoomRent Developer can change the bot address."
+    if not value:
+        current = bot_app_origin(db, bot_key) or "No address set"
+        return (f"RoomRent address in this bot: {current}\n\n"
+                "To use your Mac's Wi-Fi address, send /boturl followed by the address and port.")
+    if value == "default":
+        db.execute("DELETE FROM telegram_bot_settings WHERE bot_key=?", (bot_key,))
+        current = bot_app_origin(db, bot_key) or "No address set"
+        return f"Bot is using the server's configured RoomRent address.\n{current}"
+    origin = app_origin(value)
+    try:
+        address = IPv4Address(urlsplit(origin).hostname) if origin else None
+        allowed = address is not None and any(address in network for network in LAN_NETWORKS)
+    except ValueError:
+        allowed = False
+    if not allowed:
+        return "Send your Mac's local RoomRent address. Example: /boturl http://192.168.1.20:8000"
+    db.execute("""
+        INSERT INTO telegram_bot_settings(bot_key,app_origin) VALUES (?,?)
+        ON CONFLICT(bot_key) DO UPDATE SET app_origin=excluded.app_origin
+    """, (bot_key, origin))
+    return f"RoomRent password links now open {origin}/. Send /recover owner for a new code."
+
+
+def password_reply(db, bot_key, account, now):
     role = account["role"]
     setup = not account["password_set"]
     buttons = keyboard([[SET_PASSWORD_BUTTON]]) if setup else account_keyboard(role)
@@ -156,30 +187,34 @@ def password_reply(db, account, now):
     code_hash = accounts.digest(code)
     db.execute("UPDATE telegram_account_links SET last_requested=?,code_hash=?,expires_at=? WHERE account_id=?",
                (now, code_hash, now + CODE_SECONDS, account["account_id"]))
-    return code_reply(account["username"], code, code_hash, buttons, setup=setup)
+    return code_reply(account["username"], code, code_hash, buttons, bot_app_origin(db, bot_key), setup=setup)
 
 
-def code_reply(username, code, code_hash, buttons, *, setup=False):
+def code_reply(username, code, code_hash, buttons, origin, *, setup=False):
     title = "Password setup code" if setup else "Password recovery code"
     page = "Set up new account" if setup else "Forgot password?"
     reply = (f"RoomRent username: {username}\n\n{title}:\n{code}\n\n"
              f"On the RoomRent sign-in page, choose {page}, enter the code, "
              "and choose and confirm your password within 10 minutes.")
-    if link := password_link(username, code, setup=setup):
+    if origin:
+        fields = {"username": username, "code": code}
+        if setup:
+            fields["setup"] = "1"
+        link = f"{origin}/#set-password?{urlencode(fields)}"
         button = SET_PASSWORD_BUTTON if setup else "Reset RoomRent password"
-        reply += f"\n\nTap {button} to open the form and enter your new password."
+        reply += f"\n\nRoomRent address: {origin}/\n\nTap {button} to open the form and enter your new password."
         buttons = {"inline_keyboard": [[{"text": button, "url": link}]]}
     return reply, code_hash, buttons
 
 
-def recovery_reply(db, account, username, now):
+def recovery_reply(db, bot_key, account, username, now):
     if not username:
-        return password_reply(db, account, now)
+        return password_reply(db, bot_key, account, now)
     handle = accounts.username(username)
     if account["role"] != accounts.DEVELOPER:
         if handle != account["username"]:
             return "This chat can recover only the RoomRent account linked to it. Send /recover.", None, None
-        return password_reply(db, account, now)
+        return password_reply(db, bot_key, account, now)
     buttons = account_keyboard(account["role"])
     target = one(db, """
         SELECT id FROM accounts WHERE username=? AND active=1 AND password_hash IS NOT NULL
@@ -188,7 +223,7 @@ def recovery_reply(db, account, username, now):
     if not target:
         return "Choose an active Owner or Staff account with a password. Send /users to see usernames.", None, buttons
     result = accounts.issue_code(db, target["id"], CODE_SECONDS)
-    return code_reply(result["username"], result["code"], accounts.digest(result["code"]), buttons)
+    return code_reply(result["username"], result["code"], accounts.digest(result["code"]), buttons, bot_app_origin(db, bot_key))
 
 
 def keyboard(rows):
@@ -310,6 +345,8 @@ def private_reply(db, bot_key, chat_id, text, now, bot_name=""):
         return SETUP_GUIDE, None, None
     listing = text == USERS_BUTTON or command == "/users"
     account = linked_account(db, bot_key, chat_id)
+    if command == "/boturl":
+        return bot_url_reply(db, bot_key, account, text.partition(" ")[2].strip()), None, None
     if not account:
         if telegram_meters.scan_command(text):
             return "Sign in to RoomRent and choose My account → Link Telegram to scan meter photos here.", None, None
@@ -329,7 +366,7 @@ def private_reply(db, bot_key, chat_id, text, now, bot_name=""):
                     "Choose and confirm your password, then sign in to RoomRent. Send /start if you need another setup message.",
                     None, keyboard([[SET_PASSWORD_BUTTON]]))
         if text in ("/start", SET_PASSWORD_BUTTON, "/recover", RECOVER_BUTTON):
-            return password_reply(db, account, now)
+            return password_reply(db, bot_key, account, now)
         return "Finish setting your RoomRent password first.", None, keyboard([[SET_PASSWORD_BUTTON]])
     if match or text in ("/start", "/help"):
         if text != "/help":
@@ -351,7 +388,7 @@ def private_reply(db, bot_key, chat_id, text, now, bot_name=""):
         return user_list_reply(db, text), None, None
     if command == "/recover" or text == RECOVER_BUTTON:
         db.execute("DELETE FROM telegram_account_creation WHERE account_id=?", (account["account_id"],))
-        return recovery_reply(db, account, text.partition(" ")[2].strip() if command == "/recover" else "", now)
+        return recovery_reply(db, bot_key, account, text.partition(" ")[2].strip() if command == "/recover" else "", now)
     reply, reply_keyboard = creation_reply(db, account, text, now, bot_name)
     return reply, None, reply_keyboard
 

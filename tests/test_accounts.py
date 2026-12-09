@@ -399,6 +399,44 @@ class AccountWorkflows(unittest.TestCase):
         self.assertFalse(client.get("/api/account/telegram").json()["linked"])
         self.reset(client, "owner", code, self.password, 422)
 
+    def test_linked_developer_can_change_password_link_address_from_telegram(self):
+        self.enterContext(TestClient(app))
+        self.enterContext(patch.dict(os.environ, {
+            "ROOMRENT_TELEGRAM_TOKEN": "12345678:" + "x" * 30, "ROOMRENT_APP_URL": "http://172.20.10.2:8000",
+        }))
+        bot_key = tasks.telegram_bot_key()
+        telegram = self.enterContext(patch.object(tasks, "telegram_call"))
+        with database(write=True) as db:
+            accounts.setup_developer(db, "developer", self.password)
+            for username, chat_id in (("developer", 12345), ("owner", 12346)):
+                db.execute("INSERT INTO telegram_account_links(account_id,bot_key,chat_id) "
+                           "SELECT id,?,? FROM accounts WHERE username=?", (bot_key, chat_id, username))
+
+        def receive(text, chat_id=12345):
+            telegram_recovery.process_update(bot_key, {"message": {
+                "chat": {"id": chat_id, "type": "private"}, "from": {"id": chat_id},
+                "date": int(time.time()), "text": text,
+            }})
+            return telegram.call_args.args[1]
+
+        new_origin = "http://192.168.100.75:8000"
+        self.assertIn("Only the linked RoomRent Developer", receive(f"/boturl {new_origin}", 12346)["text"])
+        self.assertIn("local RoomRent address", receive("/boturl https://example.org")["text"])
+        self.assertIn("172.20.10.2:8000", receive("/boturl")["text"])
+        self.assertIn(new_origin, receive(f"/boturl {new_origin}/")["text"])
+        recovered = receive("/recover owner")
+        link = recovered["reply_markup"]["inline_keyboard"][0][0]["url"]
+        self.assertTrue(link.startswith(new_origin + "/#set-password?"))
+        self.assertIn(new_origin, recovered["text"])
+        self.assertNotIn("172.20.10.2", recovered["text"])
+        telegram.side_effect = [tasks.TelegramError("Button rejected", status_code=400), {}]
+        fallback = receive("/recover owner")
+        self.assertNotIn("reply_markup", fallback)
+        self.assertIn(new_origin, fallback["text"])
+        self.assertIn("Password recovery code", fallback["text"])
+        telegram.side_effect = None
+        self.assertIn("172.20.10.2:8000", receive("/boturl default")["text"])
+
     def test_telegram_invite_and_recovery_open_the_same_password_form(self):
         client = self.enterContext(TestClient(app))
         self.enterContext(patch.dict(os.environ, {

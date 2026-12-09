@@ -180,6 +180,10 @@ CREATE TABLE IF NOT EXISTS telegram_staff_groups (
     title TEXT NOT NULL,
     PRIMARY KEY(bot_key, chat_id)
 );
+CREATE TABLE IF NOT EXISTS telegram_bot_settings (
+    bot_key TEXT PRIMARY KEY,
+    app_origin TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS telegram_room_records (
     account_id INTEGER PRIMARY KEY REFERENCES telegram_account_links(account_id) ON DELETE CASCADE,
     progress TEXT NOT NULL
