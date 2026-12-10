@@ -87,23 +87,25 @@ def telegram_http_error(error, token):
     return TelegramError(message, retry_after=delay, status_code=error.code)
 
 
-def telegram_call(method, fields, *, document=None):
+def telegram_call(method, fields, *, document=None, photo=None):
     token = bot_token()
     url = f"https://api.telegram.org/bot{token}/{method}"
     content_type = "application/json"
     body = json.dumps(fields).encode()
-    if document:
-        filename, pdf = document
+    if attachment := document or photo:
+        filename, content = attachment
+        field, mime = ("document", "application/pdf") if document else ("photo", "image/jpeg")
         boundary = secrets.token_hex(24)
         content_type = f"multipart/form-data; boundary={boundary}"
-        parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
+        parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n'
+                 f'{json.dumps(value) if isinstance(value, (dict, list, bool)) else value}\r\n'.encode()
                  for key, value in fields.items()]
-        parts.extend((f'--{boundary}\r\nContent-Disposition: form-data; name="document"; filename="{filename}"\r\n'
-                      'Content-Type: application/pdf\r\n\r\n'.encode(), pdf, f"\r\n--{boundary}--\r\n".encode()))
+        parts.extend((f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; filename="{filename}"\r\n'
+                      f'Content-Type: {mime}\r\n\r\n'.encode(), content, f"\r\n--{boundary}--\r\n".encode()))
         body = b"".join(parts)
     request = Request(url, body, {"Content-Type": content_type}, method="POST")
     try:
-        with urlopen(request, timeout=20 if document else 8) as response:
+        with urlopen(request, timeout=20 if document or photo else 8) as response:
             reply = json.load(response)
     except HTTPError as error:
         raise telegram_http_error(error, token) from None

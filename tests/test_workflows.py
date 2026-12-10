@@ -37,6 +37,29 @@ def display_photo(text):
 
 
 class TelegramDiagnostics(unittest.TestCase):
+    def test_meter_closeup_upload_sends_jpeg_and_json_reply_parameters(self):
+        closeup = media.meter_preview(Image.new("RGB", (900, 30), "white"), None, ["00576"])
+        photo = telegram_meters.digit_closeup(closeup)
+        with Image.open(io.BytesIO(photo)) as image:
+            self.assertEqual(image.size, (900, 50))
+
+        response = io.BytesIO(b'{"ok": true, "result": {}}')
+        with patch.object(tasks, "urlopen", return_value=response) as upload:
+            tasks.telegram_call("sendPhoto", {"chat_id": 12345, "caption": "Meter digits",
+                                              "reply_parameters": {"message_id": 42}},
+                                photo=("meter-digits.jpg", photo))
+        body = upload.call_args.args[0].data
+        self.assertIn(b'name="photo"; filename="meter-digits.jpg"', body)
+        self.assertIn(b'Content-Type: image/jpeg', body)
+        self.assertIn(b'{"message_id": 42}', body)
+        self.assertIn(photo, body)
+
+        with patch.object(tasks, "telegram_call", side_effect=[tasks.TelegramError("Cannot upload"), None]) as send:
+            telegram_records.send_message(12345, "Enter the reading manually", reply_to=42, preview=photo)
+        self.assertEqual(send.call_args.args, (
+            "sendMessage", {"chat_id": 12345, "text": "Enter the reading manually", "reply_parameters": {"message_id": 42}},
+        ))
+
     def test_group_upgrade_error_reports_replacement_id_and_redacts_token(self):
         token = "12345678:" + "x" * 30
         body = json.dumps({"description": f"Group upgraded. {token}",
@@ -139,7 +162,8 @@ class RentWorkflow(unittest.TestCase):
         telegram = self.enterContext(patch.object(tasks, "telegram_call"))
         fetch = self.enterContext(patch.object(telegram_meters, "fetch_photo", side_effect=display_photo))
         self.enterContext(patch.object(telegram_records, "room_from_photo", return_value="002"))
-        self.enterContext(patch.object(telegram_meters, "guess_reading", side_effect=["00576", None]))
+        crop = b"example close-up"
+        self.enterContext(patch.object(telegram_meters, "scan_reading", side_effect=[("00576", crop), (None, crop)]))
         pdf = self.enterContext(patch.object(media, "pdf_bytes", return_value=b"%PDF-test"))
 
         def receive(message_id, **fields):
@@ -156,9 +180,15 @@ class RentWorkflow(unittest.TestCase):
         fetch.side_effect = display_photo
         for number, file_id in enumerate(("002", "00576", "0056"), 3):
             receive(number, photo=[{"file_id": file_id, "width": 650, "height": 190}])
-            self.assertIn("Tenant: Telegram room example", telegram.call_args.args[1]["text"])
-            self.assertIn(f"Move-in date: {date.fromisoformat(start):%d-%m-%Y}", telegram.call_args.args[1]["text"])
-        self.assertIn("Water: Check and enter", telegram.call_args.args[1]["text"])
+            reply = telegram.call_args.args[1]
+            text = reply["text"] if number == 3 else reply["caption"]
+            self.assertIn("Tenant: Telegram room example", text)
+            self.assertIn(f"Move-in date: {date.fromisoformat(start):%d-%m-%Y}", text)
+            if number > 3:
+                self.assertEqual(telegram.call_args.args[0], "sendPhoto")
+                self.assertEqual(telegram.call_args.kwargs["photo"], ("meter-digits.jpg", crop))
+        self.assertIn("Water: Check and enter", text)
+        self.assertIn("send /water followed by the reading", text)
         receive(6, text="Confirm room 002")
         with database() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM readings WHERE purpose='daily'").fetchone()[0], 0)

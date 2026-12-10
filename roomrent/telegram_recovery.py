@@ -405,18 +405,15 @@ def process_meter_photo(bot_key, chat_id, entry):
             return
         selection = telegram_meters.photo_meter(entry)
         meter = telegram_meters.active_meter(db, *selection) if selection else None
+    preview = None
     if not selection:
         reply = telegram_meters.SCAN_GUIDE
     elif not meter:
         room, kind = selection
         reply = f"Room {room} has no active {kind} meter."
     else:
-        reply = telegram_meters.read_photo(entry, selection[1])
-    try:
-        tasks.telegram_call("sendMessage", {"chat_id": chat_id, "text": reply,
-                                            "reply_parameters": {"message_id": message_id}})
-    except tasks.TelegramError:
-        pass
+        reply, preview = telegram_meters.read_photo(entry, selection[1])
+    telegram_records.send_message(chat_id, reply, reply_to=message_id, preview=preview)
 
 
 def process_update(bot_key, update):

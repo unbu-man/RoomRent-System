@@ -160,8 +160,9 @@ form .form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-
 .meter-preview-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px }
 .meter-preview-heading .btn { background: #294a3d; border-color: #547263; color: #eef8f0 }
 .meter-preview-heading .btn:hover { background: #355548 }
-.meter-window-preview { display: block; width: 100%; max-height: 176px; min-height: 66px; object-fit: contain;
-                        background: #101c16; border: 2px solid #64ef8d; border-radius: 8px }
+.meter-crop-view { border: 2px solid #64ef8d; background: #101c16 }
+.meter-window-preview { display: block; width: 100%; height: auto; max-width: none }
+.meter-scan [data-manual-reading]:not(:empty) { margin-top: 10px }
 .meter-result { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px }
 .meter-suggestion { display: grid; gap: 2px; min-width: 0; color: var(--green) }
 .meter-suggestion span { color: var(--muted); font-size: 12px }

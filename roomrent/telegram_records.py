@@ -120,14 +120,20 @@ def review(db, state):
     return "\n".join(lines), buttons
 
 
-def send_message(chat_id, text, buttons=None, reply_to=None):
-    fields = {"chat_id": chat_id, "text": text}
+def send_message(chat_id, text, buttons=None, reply_to=None, preview=None):
+    fields = {"chat_id": chat_id}
     if buttons:
         fields["reply_markup"] = buttons
     if reply_to:
         fields["reply_parameters"] = {"message_id": reply_to}
+    if preview and len(text) <= 1024:
+        try:
+            tasks.telegram_call("sendPhoto", {**fields, "caption": text}, photo=("meter-digits.jpg", preview))
+            return
+        except tasks.TelegramError:
+            pass
     try:
-        tasks.telegram_call("sendMessage", fields)
+        tasks.telegram_call("sendMessage", {**fields, "text": text})
     except tasks.TelegramError:
         pass
 
@@ -153,7 +159,7 @@ def collect_photo(bot_key, chat_id, entry):
         return True
     try:
         photo = telegram_meters.fetch_photo(file_id)
-        value = room_from_photo(photo) if kind == "room" else telegram_meters.guess_reading(
+        value, preview = (room_from_photo(photo), None) if kind == "room" else telegram_meters.scan_reading(
             photo, kind, confident_only=False)
     except (tasks.TelegramError, FormError, OSError):
         send_message(chat_id, f"I could not open that photo. {UPLOAD_PROMPT[kind]}", reply_to=message_id)
@@ -168,7 +174,11 @@ def collect_photo(bot_key, chat_id, entry):
         state["values"][kind] = value
         text, buttons = review(db, state)
         update_progress(db, linked["id"], state, message_id)
-    send_message(chat_id, text, buttons, reply_to=message_id)
+    if kind in UTILITIES:
+        reading = f"Suggested reading: {value}" if value else "Reading unclear"
+        text = (f"{kind.title()} · {reading}\nTap the photo to zoom in. "
+                f"To enter manually, send /{kind} followed by the reading.\n\n{text}")
+    send_message(chat_id, text, buttons, reply_to=message_id, preview=preview)
     return True
 
 

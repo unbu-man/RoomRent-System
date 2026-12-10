@@ -897,15 +897,19 @@ function scanBox(title, key, note = "") {
 function meterPhotoBox(key = "display") {
   const picker = (title, camera = false) => `<label class="btn photo-picker">${tx(title)}
     <input type="file" ${camera ? 'accept="image/*" capture="environment"' : `accept="${photoFormats.join(",")},.heic,.heif"`} data-picture></label>`;
+  const zoomControls = target => `
+    <button type="button" class="btn small" data-${target}-zoom-out disabled>${tx("Zoom out")}</button>
+    <button type="button" class="btn small" data-${target}-zoom-in>${tx("Zoom in")}</button>`;
   return `<div class="scan-zone meter-scan" data-scan-box="${esc(key)}">
     <div class="actions photo-actions">${picker("Take photo", true)}${picker("Upload photo")}
+      <button type="button" class="btn small" data-enter-reading hidden>${tx("Enter manually")}</button>
       <button type="button" class="btn small" data-remove-picture hidden>${tx("Remove photo")}</button></div>
     <small class="meter-scan-note" aria-live="polite" data-scan-note>${tx("Photo optional. Keep the digit window in focus.")}</small>
     <button type="button" class="btn small" data-retry-scan hidden>${tx("Retry scan")}</button>
     <div data-meter-window hidden>
       <label class="inline"><input type="checkbox" data-black-digits> ${tx("Five black digits only")}</label>
       <div class="actions photo-actions">
-        <button type="button" class="btn small" data-zoom-window>${tx("Zoom in")}</button>
+        ${zoomControls("window")}
         <button type="button" class="btn small" data-undo-corner disabled>${tx("Undo corner")}</button>
         <button type="button" class="btn small" data-scan-closeup>${tx("Scan close-up")}</button>
       </div>
@@ -920,7 +924,10 @@ function meterPhotoBox(key = "display") {
           <strong>${tx("Digit window")}</strong>
           <button type="button" class="btn small" data-rotate-window>${tx("Rotate 180°")}</button>
         </div>
-        <img class="meter-window-preview" alt="${tx("Straightened meter digits")}" data-meter-crop>
+        <div class="actions photo-actions">${zoomControls("crop")}</div>
+        <div class="meter-window-view meter-crop-view" tabindex="0" aria-label="${tx("Digit window")}">
+          <img class="meter-window-preview" alt="${tx("Straightened meter digits")}" data-meter-crop>
+        </div>
       </div>
       <div class="meter-result">
         <div class="meter-suggestion">
@@ -929,11 +936,11 @@ function meterPhotoBox(key = "display") {
         </div>
         <div class="actions">
           <button type="button" class="btn primary" data-use-reading hidden>${tx("Use reading")}</button>
-          <button type="button" class="btn" data-enter-reading hidden>${tx("Enter manually")}</button>
           <button type="button" class="btn" data-select-window>${tx("Redraw outline")}</button>
         </div>
       </div>
     </div>
+    <div data-manual-reading></div>
     <img class="photo-preview" hidden alt="${tx("Selected photo")}" data-scan-image></div>`;
 }
 function capture(form, key, apply, clearSuggestion) {
@@ -1129,6 +1136,31 @@ function openReading(id, day = currentDay(), context = null) {
   const meterImage = captureMeter(form);
 }
 
+function meterZoom(image, zoomIn, zoomOut, change) {
+  const view = image.parentElement;
+  const levels = [1, 2, 4, 6, 8];
+  let index = 0;
+  function move(step) {
+    const x = (view.scrollLeft + view.clientWidth / 2) / Math.max(1, image.clientWidth);
+    const y = (view.scrollTop + view.clientHeight / 2) / Math.max(1, image.clientHeight);
+    index += step;
+    image.style.width = `${levels[index] * 100}%`;
+    view.scrollTo(x * image.clientWidth - view.clientWidth / 2, y * image.clientHeight - view.clientHeight / 2);
+    zoomIn.disabled = index === levels.length - 1;
+    zoomOut.disabled = index === 0;
+    change?.(index > 0);
+  }
+  zoomIn.addEventListener("click", () => move(1));
+  zoomOut.addEventListener("click", () => move(-1));
+  return () => {
+    index = 0;
+    image.style.width = "";
+    view.scrollTo(0, 0);
+    zoomIn.disabled = false;
+    zoomOut.disabled = true;
+  };
+}
+
 function captureMeter(form, key = "display", field = "value") {
   const box = form.querySelector(`[data-scan-box="${key}"]`);
   const find = name => box.querySelector(`[data-${name}]`);
@@ -1136,8 +1168,6 @@ function captureMeter(form, key = "display", field = "value") {
   const photo = find("scan-image");
   const editor = find("meter-window");
   const canvas = find("meter-canvas");
-  const view = canvas.parentElement;
-  const zoom = find("zoom-window");
   const undo = find("undo-corner");
   const scanButton = find("scan-closeup");
   const retryScan = find("retry-scan");
@@ -1151,15 +1181,18 @@ function captureMeter(form, key = "display", field = "value") {
   const value = find("meter-value");
   const useReading = find("use-reading");
   const enterReading = find("enter-reading");
+  const enterReadingHome = enterReading.parentElement;
   const reading = byName(form, field);
+  const readingLabel = reading.closest("label");
+  const readingParent = readingLabel.parentElement;
+  const readingNext = readingLabel.nextSibling;
   const instructions = [
     "Tap above the first digit.",
     "Tap above the last digit.",
     "Tap below the last digit.",
     "Tap below the first digit.",
   ];
-  const zoomLevels = [1, 2, 4, 6, 8];
-  let zoomIndex = 0;
+  let zoomed = false;
   let points = [];
   let detectedCorners = null;
   let retryCorners = null;
@@ -1167,6 +1200,12 @@ function captureMeter(form, key = "display", field = "value") {
   let scanRequest = null;
   let photoReady = false;
   let photoReading = null;
+  const resetWindowZoom = meterZoom(canvas, find("window-zoom-in"), find("window-zoom-out"), active => {
+    zoomed = active;
+    paint();
+    updateSelection();
+  });
+  const resetCropZoom = meterZoom(crop, find("crop-zoom-in"), find("crop-zoom-out"));
 
   function clearPhotoReading() {
     if (photoReading !== null && reading.value === photoReading) reading.value = "";
@@ -1213,6 +1252,7 @@ function captureMeter(form, key = "display", field = "value") {
   }
 
   function clearResult() {
+    resetCropZoom();
     detection.hidden = true;
     retryScan.hidden = true;
     crop.removeAttribute("src");
@@ -1221,7 +1261,6 @@ function captureMeter(form, key = "display", field = "value") {
   }
 
   function updateSelection() {
-    const zoomed = zoomIndex > 0;
     guide.hidden = !zoomed || points.length > 0;
     undo.disabled = !points.length;
     scanButton.hidden = points.length > 0;
@@ -1235,13 +1274,12 @@ function captureMeter(form, key = "display", field = "value") {
 
   function selectWindow() {
     points = [];
-    zoomIndex = 0;
+    zoomed = false;
     clearResult();
-    zoom.textContent = tr("Zoom in");
-    canvas.style.width = "";
-    view.scrollTo(0, 0);
+    resetWindowZoom();
     photo.hidden = true;
     editor.hidden = false;
+    scanButton.after(enterReading);
     paint();
     updateSelection();
   }
@@ -1261,6 +1299,7 @@ function captureMeter(form, key = "display", field = "value") {
     const timeout = setTimeout(() => request.abort(), 30000);
     scanning = true;
     clearPhotoReading();
+    if (editor.hidden) enterReadingHome.append(enterReading);
     clearResult();
     updateSelection();
     const blackOnly = blackDigits.checked;
@@ -1290,8 +1329,8 @@ function captureMeter(form, key = "display", field = "value") {
       value.textContent = digits || tr("Reading unavailable");
       resultLabel.textContent = tr(result.tentative ? "Possible reading" : "Detected reading");
       useReading.hidden = !found || inForm;
-      enterReading.hidden = Boolean(clear);
       detection.hidden = false;
+      find("select-window").before(enterReading);
       const scanNote = inForm ? "Reading filled in. You can edit it before saving."
         : clear ? "Reading detected. Your entered value is still in the form."
         : found ? "Check the digits in the close-up before using this reading."
@@ -1328,18 +1367,6 @@ function captureMeter(form, key = "display", field = "value") {
     if (points.length === 4) scanWindow(points);
     else updateSelection();
   });
-  zoom.addEventListener("click", () => {
-    if (scanning) return;
-    const x = (view.scrollLeft + view.clientWidth / 2) / canvas.clientWidth;
-    const y = (view.scrollTop + view.clientHeight / 2) / canvas.clientHeight;
-    zoomIndex = (zoomIndex + 1) % zoomLevels.length;
-    canvas.style.width = `${zoomLevels[zoomIndex] * 100}%`;
-    view.scrollTo(x * canvas.clientWidth - view.clientWidth / 2, y * canvas.clientHeight - view.clientHeight / 2);
-    const next = zoomLevels[zoomIndex + 1];
-    zoom.textContent = next ? tr("Zoom in ({level}×)", {level: next}) : tr("Zoom out");
-    paint();
-    updateSelection();
-  });
   blackDigits.addEventListener("change", updateSelection);
   retryScan.addEventListener("click", () => scanWindow(retryCorners));
   undo.addEventListener("click", () => {
@@ -1372,8 +1399,10 @@ function captureMeter(form, key = "display", field = "value") {
   });
   reading.addEventListener("input", () => { photoReading = null; });
   enterReading.addEventListener("click", () => {
+    if (editor.hidden && detection.hidden) selectWindow();
+    find("manual-reading").append(readingLabel);
     reading.focus({preventScroll: true});
-    reading.scrollIntoView({block: "center"});
+    reading.scrollIntoView({block: "nearest"});
   });
   useReading.addEventListener("click", () => {
     fillReading(value.textContent);
@@ -1392,10 +1421,14 @@ function captureMeter(form, key = "display", field = "value") {
     canvas.width = photo.naturalWidth;
     canvas.height = photo.naturalHeight;
     photoReady = true;
+    enterReading.hidden = false;
     await scanSelectedMeter();
   }, () => {
     cancelScan();
     photoReady = false;
+    enterReading.hidden = true;
+    enterReadingHome.append(enterReading);
+    readingParent.insertBefore(readingLabel, readingNext);
     points = [];
     editor.hidden = true;
     clearPhotoReading();

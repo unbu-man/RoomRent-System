@@ -1,6 +1,9 @@
 import base64
+import io
 import re
 from urllib.request import urlopen
+
+from PIL import Image, ImageOps
 
 from . import media, tasks
 from .meter_digits import FIVE_DIGITS, FOUR_DIGITS
@@ -77,20 +80,37 @@ def photo_file_id(entry):
     return largest["file_id"] if largest else None
 
 
-def guess_reading(photo, kind, *, confident_only=True):
+def digit_closeup(result):
+    if not (preview := result.get("preview")):
+        return None
+    content = base64.b64decode(preview.partition(",")[2])
+    with Image.open(io.BytesIO(content)) as crop:
+        padding = max(0, (crop.width + 17) // 18 - crop.height)
+        if not padding:
+            return content
+        output = io.BytesIO()
+        ImageOps.expand(crop, (0, padding // 2, 0, padding - padding // 2), fill="white").save(output, "JPEG")
+        return output.getvalue()
+
+
+def scan_reading(photo, kind, *, confident_only=True):
     result = media.ocr(photo, "meter", find_window=True, meter_kind=kind)
     readings = result["suggestions"]
     pattern = FIVE_DIGITS if kind == "electricity" else FOUR_DIGITS
+    reading = None
     if (not confident_only or result.get("confident") is True) and len(readings) == 1 and pattern.fullmatch(readings[0]):
-        return readings[0]
-    return None
+        reading = readings[0]
+    return reading, digit_closeup(result)
 
 
 def read_photo(entry, kind):
     if not (file_id := photo_file_id(entry)):
-        return "Send a smaller meter photo to retry."
+        return "Send a smaller meter photo to retry.", None
     try:
-        reading = guess_reading(fetch_photo(file_id), kind)
-    except (tasks.TelegramError, FormError):
-        return "I could not open the photo. Send it again or take a new one."
-    return reading or "I could not read the digits clearly. Check the meter or send a closer photo."
+        reading, preview = scan_reading(fetch_photo(file_id), kind)
+    except (tasks.TelegramError, FormError, OSError):
+        return "I could not open the photo. Send it again or take a new one.", None
+    message = reading or "I could not read the digits clearly. Check the meter or send a closer photo."
+    if preview:
+        message += "\nTap the meter photo to zoom in and check the digits."
+    return message, preview
