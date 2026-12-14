@@ -5,6 +5,7 @@ import logging
 import os
 import secrets
 import sqlite3
+import psycopg
 import time
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
@@ -16,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
 from . import business as ledger
-from . import accounting, accounts, backup, media, tasks, telegram_recovery, workbook
+from . import accounting, accounts, backup, media, tasks, telegram_recovery, workbook, serverless, postgres
 from .store import UTILITIES, FormError, calendar_date, choice, clean, database, initialize, many, one, photo_mime_type, require, today
 
 LOGGER = logging.getLogger(__name__)
@@ -40,7 +41,7 @@ async def billing_loop():
     while True:
         try:
             await asyncio.to_thread(automatic_billing)
-        except sqlite3.Error:
+        except (sqlite3.Error, psycopg.Error):
             LOGGER.exception("Monthly billing could not run.")
         await asyncio.sleep(60)
 
@@ -49,7 +50,7 @@ async def telegram_loop():
     while True:
         try:
             await asyncio.to_thread(tasks.deliver_notifications)
-        except sqlite3.Error:
+        except (sqlite3.Error, psycopg.Error):
             LOGGER.exception("Telegram task notifications could not run.")
         await asyncio.sleep(15)
 
@@ -72,7 +73,7 @@ async def telegram_recovery_loop(bot_key):
             else:
                 LOGGER.warning("Telegram accounts could not read bot updates. HTTP status: %s.", error.status_code or "unavailable")
             delay = max(10, error.retry_after or 10)
-        except sqlite3.Error:
+        except (sqlite3.Error, psycopg.Error):
             LOGGER.exception("Telegram account processing could not run.")
             delay = 30
         await asyncio.sleep(delay)
@@ -80,15 +81,18 @@ async def telegram_recovery_loop(bot_key):
 
 @asynccontextmanager
 async def lifespan(app):
+    serverless.validate()
     initialize()
     accounts.bootstrap()
     app.state.attempts = {}
     app.state.attempts_lock = Lock()
-    workers = [asyncio.create_task(billing_loop())]
-    if tasks.telegram_target():
-        workers.append(asyncio.create_task(telegram_loop()))
-    if bot_key := tasks.telegram_bot_key():
-        workers.append(asyncio.create_task(telegram_recovery_loop(bot_key)))
+    workers = []
+    if not serverless.enabled():
+        workers.append(asyncio.create_task(billing_loop()))
+        if tasks.telegram_target():
+            workers.append(asyncio.create_task(telegram_loop()))
+        if bot_key := tasks.telegram_bot_key():
+            workers.append(asyncio.create_task(telegram_recovery_loop(bot_key)))
     try:
         yield
     finally:
@@ -117,6 +121,7 @@ async def access_error(request, error):
     return JSONResponse({"error": error.message}, status_code=error.code)
 
 
+@app.exception_handler(psycopg.IntegrityError)
 @app.exception_handler(sqlite3.IntegrityError)
 async def write_conflict(request, error):
     return JSONResponse({"error": "A matching record already exists or a required field conflicts. Refresh and check the record."},
@@ -182,6 +187,19 @@ def developer(user=Depends(session)):
 def limit_account_attempts(request, operation):
     site = request.client.host if request.client else "local"
     key = (operation, site)
+    if serverless.enabled():
+        # Use a shared counter rather than resettable per-instance memory.
+        now = int(time.time())
+        with database(write=True) as db:
+            db.execute("DELETE FROM account_attempts WHERE window_start<?", (now - 60,))
+            db.execute("""
+                INSERT INTO account_attempts(operation,site,window_start,attempts) VALUES (?,?,?,1)
+                ON CONFLICT(operation,site) DO UPDATE SET attempts=account_attempts.attempts+1
+            """, (operation, site, now))
+            count = one(db, "SELECT attempts FROM account_attempts WHERE operation=? AND site=?", (operation, site))["attempts"]
+        if count > 12:
+            raise AccessError("Too many attempts. Try again in one minute.", 429)
+        return
     now = time.monotonic()
     attempts = request.app.state.attempts
     with request.app.state.attempts_lock:
@@ -390,7 +408,7 @@ def tenants(user=Depends(owner)):
             (SELECT group_concat(room,', ') FROM (
                 SELECT room FROM leases l WHERE l.tenant=t.id AND l.state IN ('reserved','active')
                 UNION SELECT room FROM room_registrations r WHERE r.tenant=t.id
-            )) AS rooms
+            ) AS room_list) AS rooms
             FROM tenants t ORDER BY name,id
         """)
 
@@ -891,6 +909,32 @@ def meter_history_template(user=Depends(owner)):
 def import_meter_history(body: dict, user=Depends(owner)):
     with database(write=True) as db:
         return workbook.import_meter_history(db, body.get("file"), user["username"], body.get("apply") is True)
+
+
+@app.post("/api/telegram/webhook")
+def telegram_webhook(request: Request, body: dict):
+    if not serverless.enabled() or not serverless.authorized(
+        "ROOMRENT_WEBHOOK_SECRET", request.headers.get("x-telegram-bot-api-secret-token", "")
+    ):
+        raise AccessError("Webhook access denied.", 403)
+    bot_key = tasks.telegram_bot_key()
+    if not bot_key or not serverless.enqueue(bot_key, body):
+        raise FormError("Invalid Telegram update.")
+    # Run one update inside the request; the scheduled drain recovers pending work.
+    serverless.drain(bot_key)
+    return {"ok": True}
+
+
+@app.post("/api/internal/tick")
+def scheduled_tick(request: Request, body: dict):
+    if not serverless.enabled() or not serverless.authorized(
+        "ROOMRENT_JOB_SECRET", request.headers.get("x-roomrent-job-secret", "")
+    ):
+        raise AccessError("Job access denied.", 403)
+    automatic_billing()
+    tasks.deliver_notifications()
+    serverless.drain(tasks.telegram_bot_key(), limit=5)
+    return {"ok": True}
 
 
 @app.get("/health")

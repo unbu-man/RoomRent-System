@@ -1080,8 +1080,9 @@ function openReading(id, day = currentDay(), context = null) {
       qrImage();
       const meter = selected();
       if (!meter) throw Error("Choose a room and meter.");
+      meterImage(false); // Ensure any selected image is ready; do not upload it again.
       const saved = await api(context?.task ? `/api/tasks/${context.task}/readings` : "/api/readings", {
-        meter: meter.id, value: values.value, on_date: context ? day : values.on_date, photo: meterImage(false),
+        meter: meter.id, value: values.value, on_date: context ? day : values.on_date,
       });
       await done(saved.complete ? "Both readings saved and task completed." : "Meter reading saved.");
       if (context?.monthly) return;
@@ -1722,7 +1723,10 @@ async function openHandover(id, movingIn) {
     }).join("") +
       (movingIn ? `<p class="muted">${tx("Leave a reading blank to use the staff reading saved for the move-in date.")}</p>` + advance + task : ""),
     movingIn ? "Complete move-in" : "Close agreement", async (form, values) => {
-      values.readings = Object.fromEntries(utilityKeys.map(kind => [kind, {value: values[kind], photo: captures[kind](false)}]));
+      values.readings = Object.fromEntries(utilityKeys.map(kind => {
+        captures[kind](false);
+        return [kind, {value: values[kind]}];
+      }));
       if (movingIn) {
         values.staff_handover = byName(form, "staff_handover").checked;
         values.use_staff_readings = true;

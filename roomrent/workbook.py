@@ -484,11 +484,21 @@ def import_register(db, value, user, apply=False, *, contacts_only=False, edit_c
 
 
 def import_tenant_contacts(db, value, *, apply=False, token=None):
+    existing = {row["id"] for row in many(db, "SELECT id FROM tenants")}
     db.execute("SAVEPOINT contact_import")
     committed = False
     try:
         result = import_register(db, value, "owner", True, contacts_only=True, edit_contacts=True)
-        payload = json.dumps([value, result["preview"], result["floor_changes"]], ensure_ascii=False)
+        # PostgreSQL identity sequences do not roll back on preview. Sign stable
+        # aliases for newly allocated IDs, while retaining existing tenant IDs.
+        aliases = {}
+        preview = []
+        for row in result["preview"]:
+            identifier = row.get("tenant_id")
+            if identifier is not None and identifier not in existing:
+                identifier = f"new-{aliases.setdefault(identifier, len(aliases) + 1)}"
+            preview.append({**row, "tenant_id": identifier})
+        payload = json.dumps([value, preview, result["floor_changes"]], ensure_ascii=False)
         preview_token = hashlib.sha256(payload.encode()).hexdigest()
         if apply and not result["issues"] and token != preview_token:
             raise FormError("Tenant data changed or this workbook has no preview. Preview the workbook again.")

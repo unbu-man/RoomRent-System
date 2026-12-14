@@ -191,7 +191,7 @@ class RentWorkflow(unittest.TestCase):
         self.assertIn("send /water followed by the reading", text)
         receive(6, text="Confirm room 002")
         with database() as db:
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM readings WHERE purpose='daily'").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) AS n FROM readings WHERE purpose='daily'").fetchone()["n"], 0)
         receive(7, text="/water 0056")
         receive(8, text="Confirm room 003")
         self.assertIn("different room", telegram.call_args.args[1]["text"])
@@ -201,7 +201,7 @@ class RentWorkflow(unittest.TestCase):
         receive(9, text="Confirm room 002")
         self.assertIn("The rental agreement changed", telegram.call_args.args[1]["text"])
         with database(write=True) as db:
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM readings WHERE purpose='daily'").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) AS n FROM readings WHERE purpose='daily'").fetchone()["n"], 0)
             db.execute("UPDATE leases SET start_on=? WHERE id=?", (start, lease))
         receive(10, text="/room 002")
 
@@ -225,8 +225,10 @@ class RentWorkflow(unittest.TestCase):
         with database() as db:
             readings = db.execute("SELECT value,recorded_by,photo FROM readings WHERE purpose='daily' ORDER BY id").fetchall()
             self.assertEqual([(row["value"], row["recorded_by"]) for row in readings], [("576", "staff"), ("56", "staff")])
-            self.assertTrue(all(row["photo"] for row in readings))
-            self.assertEqual([tuple(row) for row in db.execute("SELECT number,status FROM invoices")], [(1, "issued")])
+            self.assertTrue(all(row["photo"] is None for row in readings))
+            self.assertEqual(db.execute("SELECT COUNT(*) AS n FROM photos WHERE kind='meter'").fetchone()["n"], 0)
+            self.assertEqual(fetch.call_count, 4)
+            self.assertEqual([(row["number"], row["status"]) for row in db.execute("SELECT number,status FROM invoices")], [(1, "issued")])
 
     def test_floor_rent_schedule_suggests_rent_by_move_in_date(self):
         self.setup_property()
@@ -386,10 +388,10 @@ class RentWorkflow(unittest.TestCase):
         backup.restore(source, restored)
         with sqlite3.connect(restored) as db:
             self.assertEqual(db.execute("SELECT name FROM tenants").fetchone()[0], "Backup example")
-            photo = db.execute("SELECT COUNT(*) FROM photos").fetchone()[0]
+            photo = db.execute("SELECT COUNT(*) AS n FROM photos").fetchone()[0]
             self.assertEqual(photo, 1)
             self.assertEqual(db.execute("SELECT content FROM agreement_documents").fetchone()[0], document)
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) AS n FROM sessions").fetchone()[0], 0)
         with self.assertRaises(FileExistsError):
             backup.restore(source, restored)
         invalid = source.with_name("invalid.sqlite3")
@@ -756,7 +758,7 @@ class RentWorkflow(unittest.TestCase):
         self.assertIn("00139.6", detected["suggestions"])
         self.write("/api/readings", {"meter": meter["id"], "on_date": self.now, "value": "139.6", "photo": photo})
         reading = self.read(f"/api/meters/{meter['id']}/history")["readings"][0]
-        self.assertEqual(self.client.get(f"/api/photos/{reading['photo']}").headers["Content-Type"], "image/jpeg")
+        self.assertIsNone(reading["photo"])
 
     def test_meter_scan_focuses_on_the_selected_rotated_register(self):
         if not shutil.which("tesseract"):

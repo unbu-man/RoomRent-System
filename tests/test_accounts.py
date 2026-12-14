@@ -132,8 +132,8 @@ class AccountWorkflows(unittest.TestCase):
         path.write_bytes(response.content)
         backup.restore(path)
         with sqlite3.connect(path) as db:
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM accounts").fetchone()[0], 0)
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM telegram_account_links").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) AS n FROM accounts").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) AS n FROM telegram_account_links").fetchone()[0], 0)
         self.assertNotIn(b"project.dev", response.content)
 
     def test_developer_migration_preserves_existing_accounts_and_links(self):
@@ -144,7 +144,7 @@ class AccountWorkflows(unittest.TestCase):
         accounts.bootstrap()
         old_session = secrets.token_urlsafe()
         with database(write=True) as db:
-            account_id = db.execute("SELECT id FROM accounts WHERE username='owner'").fetchone()[0]
+            account_id = db.execute("SELECT id FROM accounts WHERE username='owner'").fetchone()["id"]
             db.execute("INSERT INTO telegram_account_links(account_id,bot_key,chat_id) VALUES (?, 'configured', 12345)",
                        (account_id,))
             db.execute("INSERT INTO sessions(token,role,csrf,expires_at,account_id) VALUES (?,?,?,?,?)",
@@ -154,7 +154,7 @@ class AccountWorkflows(unittest.TestCase):
         self.assertEqual(client.get("/api/session").json()["account_id"], account_id)
         with database(write=True) as db:
             self.assertIsNone(db.execute("PRAGMA foreign_key_check").fetchone())
-            self.assertEqual(db.execute("SELECT account_id FROM telegram_account_links").fetchone()[0], account_id)
+            self.assertEqual(db.execute("SELECT account_id FROM telegram_account_links").fetchone()["account_id"], account_id)
             accounts.setup_developer(db, "developer", self.password)
             with self.assertRaisesRegex(accounts.FormError, "already exists"):
                 accounts.setup_developer(db, "other.developer", self.password)
@@ -219,7 +219,7 @@ class AccountWorkflows(unittest.TestCase):
             self.assertIsNone(db.execute("SELECT id FROM accounts WHERE id=?", (account_id,)).fetchone())
             self.assertIsNone(db.execute("SELECT account_id FROM telegram_account_links WHERE account_id=?", (account_id,)).fetchone())
             self.assertIsNone(db.execute("SELECT account_id FROM telegram_account_pairings WHERE account_id=?", (account_id,)).fetchone())
-            self.assertEqual(db.execute("SELECT recorded_by FROM readings WHERE meter=1").fetchone()[0], handle)
+            self.assertEqual(db.execute("SELECT recorded_by FROM readings WHERE meter=1").fetchone()["recorded_by"], handle)
 
         result = developer.post("/api/accounts", headers=developer_csrf, json={**details, "role": "owner"})
         self.assertEqual(result.status_code, 200, result.text)
@@ -300,8 +300,8 @@ class AccountWorkflows(unittest.TestCase):
         receive(message_id=14, photo=photo, caption="/scan 003 electricity")
         self.assertIn("could not read the digits clearly", telegram.call_args.args[1]["text"])
         with database() as db:
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM readings").fetchone()[0], 0)
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM photos").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) AS n FROM readings").fetchone()["n"], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) AS n FROM photos").fetchone()["n"], 0)
 
     def test_developer_bot_recovers_existing_owner_even_if_owner_has_no_telegram_link(self):
         client = self.enterContext(TestClient(app))
@@ -385,7 +385,7 @@ class AccountWorkflows(unittest.TestCase):
         receive("/recover")
         self.assertIn("previous RoomRent code", telegram.call_args.args[1]["text"])
         with database() as db:
-            self.assertEqual(db.execute("SELECT code_hash FROM telegram_account_links").fetchone()[0], digest(code))
+            self.assertEqual(db.execute("SELECT code_hash FROM telegram_account_links").fetchone()["code_hash"], digest(code))
         new_password = secrets.token_urlsafe()
         self.reset(client, "staff", code, new_password, 422)
         self.reset(client, "owner", code, new_password)
@@ -529,7 +529,7 @@ class AccountWorkflows(unittest.TestCase):
         now = int(time.time())
         with database(write=True) as db:
             result = accounts.create_account(db, {"username": "pending.staff", "name": "Pending", "role": "staff"})
-            account_id = db.execute("SELECT id FROM accounts WHERE username='pending.staff'").fetchone()[0]
+            account_id = db.execute("SELECT id FROM accounts WHERE username='pending.staff'").fetchone()["id"]
             text, _, _ = telegram_recovery.private_reply(db, bot_key, 12345, "/setup " + result["code"], now)
             self.assertIn("Password setup code", text)
             stale_code = text.splitlines()[3]
@@ -604,7 +604,7 @@ class AccountWorkflows(unittest.TestCase):
         self.assertIn("/recover owner", telegram.call_args.args[1]["text"])
         self.assertIn("RoomRent server terminal", telegram.call_args.args[1]["text"])
         with database() as db:
-            self.assertIsNone(db.execute("SELECT code_hash FROM telegram_account_links WHERE chat_id=12345").fetchone()[0])
+            self.assertIsNone(db.execute("SELECT code_hash FROM telegram_account_links WHERE chat_id=12345").fetchone()["code_hash"])
         for chat_id in (12346, 12347):
             receive("/start", chat_id)
             self.assertEqual(telegram.call_args.args[1]["reply_markup"]["keyboard"],
@@ -650,8 +650,8 @@ class AccountWorkflows(unittest.TestCase):
             self.assertEqual(client.get("/api/session").json()["role"], role)
 
         with database() as db:
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM accounts").fetchone()[0], 5)
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM telegram_staff_groups").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) AS n FROM accounts").fetchone()["n"], 5)
+            self.assertEqual(db.execute("SELECT COUNT(*) AS n FROM telegram_staff_groups").fetchone()["n"], 0)
         receive("/count")
         self.assertEqual(telegram.call_args.args[1]["text"],
                          "RoomRent accounts: 5\nDeveloper: 1\nOwner: 2\nStaff: 2\n\nActive: 5\nSetup pending: 0\nDisabled: 0")

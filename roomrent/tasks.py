@@ -289,9 +289,10 @@ def main():
             print(f"Test message sent to Telegram chat {chat_id}.")
             return
         cached = {}
-        if db_path().is_file():
+        from . import postgres
+        if postgres.enabled() or db_path().is_file():
             with database() as db:
-                if one(db, "SELECT 1 FROM sqlite_master WHERE name='telegram_staff_groups' AND type='table'"):
+                if postgres.enabled() or one(db, "SELECT 1 FROM sqlite_master WHERE name='telegram_staff_groups' AND type='table'"):
                     cached = {group["chat_id"]: group["title"] for group in
                               many(db, "SELECT chat_id,title FROM telegram_staff_groups WHERE bot_key=?",
                                    (telegram_bot_key(),))}
@@ -299,6 +300,8 @@ def main():
             for identifier, title in cached.items():
                 print(f"{identifier}  {title}")
             return
+        if os.getenv("ROOMRENT_SERVERLESS") == "1":
+            raise SystemExit("No cached groups yet. Add the bot to a group and send a message after configuring its webhook.")
         updates = telegram_call("getUpdates", {"allowed_updates": ["message", "my_chat_member"]})
     except TelegramError as error:
         raise SystemExit(str(error)) from None

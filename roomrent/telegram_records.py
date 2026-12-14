@@ -170,7 +170,7 @@ def collect_photo(bot_key, chat_id, entry):
             return True
         if kind == "room" and value and not one(db, "SELECT 1 FROM rooms WHERE id=?", (value,)):
             value = None
-        state["files"][kind] = file_id
+        state["files"][kind] = True
         state["values"][kind] = value
         text, buttons = review(db, state)
         update_progress(db, linked["id"], state, message_id)
@@ -182,7 +182,7 @@ def collect_photo(bot_key, chat_id, entry):
     return True
 
 
-def save_record(db, state, username, photos):
+def save_record(db, state, username):
     day = today()
     on = day.isoformat()
     if state["day"] != on:
@@ -201,7 +201,7 @@ def save_record(db, state, username, photos):
                 raise FormError(f"Room {room} already has a different {kind} reading today. Ask the owner to check it in RoomRent.")
             continue
         meter = business.lease_meter(db, room, kind, day)
-        business.save_daily(db, {"meter": meter["id"], "on_date": on, "value": value, "photo": photos[kind]}, username)
+        business.save_daily(db, {"meter": meter["id"], "on_date": on, "value": value}, username)
     business.complete_reading_tasks(db, room, on, username)
     billing_period = next(((start, end) for start, end in business.periods(lease, day) if end == day), None)
     if not billing_period:
@@ -295,11 +295,10 @@ def process_text(bot_key, chat_id, text, message_id):
             send_message(chat_id, *reply)
             return
         try:
-            photos = {kind: telegram_meters.fetch_photo(state["files"][kind]) for kind in UTILITIES}
             with database(write=True) as db:
                 if linked_worker(db, bot_key, chat_id) != account or progress_for(db, account["id"]) != state:
                     return
-                invoice = save_record(db, state, account["username"], photos)
+                invoice = save_record(db, state, account["username"])
                 state["recorded"] = True
                 if invoice:
                     state["invoice"] = invoice

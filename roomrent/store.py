@@ -10,6 +10,8 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from . import postgres
+
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 CAMBODIA = ZoneInfo("Asia/Phnom_Penh")
@@ -37,6 +39,10 @@ def db_path():
 
 @contextmanager
 def database(write=False):
+    if postgres.enabled():
+        with postgres.database(write=write) as db:
+            yield db
+        return
     path = db_path()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     db = sqlite3.connect(path)
@@ -95,6 +101,9 @@ def migrate_accounts(db):
 
 
 def initialize():
+    if postgres.enabled():
+        postgres.initialize()
+        return
     with database() as db:
         os.chmod(db_path(), 0o600)
         db.execute("PRAGMA journal_mode = WAL")
@@ -262,7 +271,7 @@ def photo_bytes(value, *, lossless=False):
 
 
 def save_photo(db, value, kind):
-    if not value:
+    if not value or kind == "meter":
         return None
     return add(db, "INSERT INTO photos(kind, jpg) VALUES (?, ?)",
                (kind, photo_bytes(value, lossless=kind == "payment_qr")))

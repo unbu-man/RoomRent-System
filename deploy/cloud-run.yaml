@@ -1,0 +1,56 @@
+# Template only. Replace IMAGE and SECRET names before manual deployment.
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: roomrent
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "0"
+        autoscaling.knative.dev/maxScale: "2"
+        run.googleapis.com/cpu-throttling: "true"
+    spec:
+      serviceAccountName: roomrent-runtime@PROJECT_ID.iam.gserviceaccount.com
+      containerConcurrency: 2
+      timeoutSeconds: 300
+      containers:
+        - image: IMAGE
+          ports:
+            - containerPort: 8080
+          resources:
+            limits:
+              cpu: "1"
+              memory: 2Gi
+          env:
+            - name: ROOMRENT_SERVERLESS
+              value: "1"
+            - name: ROOMRENT_SECURE_COOKIE
+              value: "1"
+            - name: ROOMRENT_TELEGRAM_TASK_ALERTS
+              value: "1"
+            - name: ROOMRENT_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: roomrent-database-url
+                  key: latest
+            - name: ROOMRENT_TELEGRAM_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: roomrent-telegram-token
+                  key: latest
+            - name: ROOMRENT_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: roomrent-webhook-secret
+                  key: latest
+            - name: ROOMRENT_JOB_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: roomrent-job-secret
+                  key: latest
+            - name: ROOMRENT_OWNER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: roomrent-owner-password
+                  key: latest

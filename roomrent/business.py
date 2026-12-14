@@ -934,7 +934,7 @@ def update_reading(db, reading_id, data, user):
     """, (reading["meter"], reading["on_date"], reading_id))
     if (older and value < Decimal(older["value"])) or (newer and value > Decimal(newer["value"])):
         raise FormError("The corrected value must fall between surrounding readings.")
-    photo = save_photo(db, data.get("photo"), "meter") or reading["photo"]
+    photo = reading["photo"]  # Keep historical evidence, never persist new meter images.
     meter = one(db, "SELECT offset FROM meters WHERE id=?", (reading["meter"],))
     db.execute("""
         INSERT INTO reading_corrections(reading,old_value,old_photo,reason,corrected_by,corrected_at)

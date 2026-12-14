@@ -14,7 +14,24 @@ def snapshot(db, destination_dir=None, *, include_accounts=True):
     path = Path(filename)
     try:
         with closing(sqlite3.connect(path)) as target:
-            db.backup(target)
+            if hasattr(db, "conn"):
+                # Export a portable SQLite snapshot from the consistent PostgreSQL read transaction.
+                from .migrate import TABLES
+                target.executescript(Path(__file__).with_name("schema.sql").read_text())
+                target.execute("PRAGMA foreign_keys=OFF")
+                target.execute("DELETE FROM configuration")
+                target.execute("DELETE FROM invoice_template")
+                for table in TABLES:
+                    for row in db.execute(f'SELECT * FROM "{table}"'):
+                        columns = ",".join(f'"{name}"' for name in row)
+                        placeholders = ",".join("?" for _ in row)
+                        target.execute(f'INSERT INTO "{table}" ({columns}) VALUES ({placeholders})',
+                                       tuple(row.values()))
+                target.commit()
+                target.execute("CREATE UNIQUE INDEX IF NOT EXISTS issued_invoice_number ON invoices(number)")
+                target.execute("CREATE INDEX IF NOT EXISTS sessions_by_account ON sessions(account_id)")
+            else:
+                db.backup(target)
             target.execute("PRAGMA journal_mode = DELETE").fetchone()
             target.execute("PRAGMA secure_delete = ON")
             target.execute("DELETE FROM sessions")
@@ -26,6 +43,9 @@ def snapshot(db, destination_dir=None, *, include_accounts=True):
                 target.execute("DELETE FROM telegram_account_creation")
             if "telegram_room_records" in tables:
                 target.execute("DELETE FROM telegram_room_records")
+            for name in ("telegram_updates", "account_attempts"):
+                if name in tables:
+                    target.execute(f"DELETE FROM {name}")
             if not include_accounts:
                 for table in ("telegram_account_pairings", "telegram_account_links", "accounts"):
                     if table in tables:

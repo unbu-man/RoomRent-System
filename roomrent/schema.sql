@@ -276,3 +276,19 @@ CREATE TABLE IF NOT EXISTS expenses (
     paid_on TEXT,
     note TEXT NOT NULL DEFAULT ''
 );
+
+CREATE TABLE IF NOT EXISTS telegram_updates (
+    bot_key TEXT NOT NULL,
+    update_id INTEGER NOT NULL,
+    payload TEXT,
+    received_at INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(bot_key, update_id)
+);
+CREATE TABLE IF NOT EXISTS account_attempts (
+    operation TEXT NOT NULL,
+    site TEXT NOT NULL,
+    window_start INTEGER NOT NULL,
+    attempts INTEGER NOT NULL,
+    PRIMARY KEY(operation, site)
+);
