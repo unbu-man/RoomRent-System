@@ -250,6 +250,27 @@ def create_booking(db, data):
     return agreement
 
 
+def register_move_in(db, room, data, user):
+    """Create the tenant (if needed), occupancy and bill in one write transaction."""
+    current = require(next(iter(room_list(db, room)), None), "Room not found.")
+    if current["state"] != "vacant" or current["needs_setup"]:
+        raise FormError("This room is no longer vacant. Refresh the room list.")
+    tenant = data.get("tenant")
+    profile = data.get("new_tenant")
+    if tenant not in (None, "") and profile is not None:
+        raise FormError("Choose an existing tenant or enter a new tenant, not both.")
+    if tenant in (None, ""):
+        tenant = save_tenant(db, payload(profile))
+    start = calendar_date(data.get("start_on"), "Move-in date").isoformat()
+    # Reuse the lease and deposit checks. The intermediate state is never
+    # committed: even an invalid opening reading rolls back the whole visit.
+    lease_id = create_booking(db, {
+        **data, "room": room, "tenant": tenant, "booked_on": start,
+    })
+    move_in(db, lease_id, {**data, "billing_start_on": start, "use_staff_readings": True}, user)
+    return lease_id
+
+
 def lease_meter(db, room, kind, day, *, required=True):
     on = day.isoformat()
     meter = one(db, """
@@ -301,6 +322,8 @@ def move_in(db, lease_id, data, user):
     """, (start.isoformat(), billing_start.isoformat(), rent, currency, billing or config["billing_day"] or start.day, lease_id))
     record_move_in_bill(db, lease_id, data)
     tasks.close_meter_requests(db, lease_id, "done", user, day=billing_start.isoformat(), opening=True)
+    if data.get("staff_handover") is True:
+        tasks.create_task(db, {"kind": "handover", "room": lease["room"], "due_on": today().isoformat()})
 
 
 def move_in_snapshot(db, lease):

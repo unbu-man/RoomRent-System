@@ -372,7 +372,7 @@ function overviewView() {
     dateStyle: "long", timeZone: "Asia/Phnom_Penh",
   });
   const start = action("Record reading", "reading", {classes: "primary", icon: "meter"}) +
-    (owner() ? action("Book a room", "book", {icon: "room"}) + link("Review bills", "#billing") + link("Profit and loss", "#accounting") : "") +
+    (owner() ? action("Register tenant", "register-room", {icon: "room"}) + link("Review bills", "#billing") + link("Profit and loss", "#accounting") : "") +
     link("Staff tasks", "#tasks");
   const setup = owner() && rooms.some(room => !room.floor)
     ? `<div class="setup-line"><span>${tx("Assign the 11 ground-floor rooms to finish room setup.")}</span>${action("Assign floors", "floors", {classes: "small"})}</div>`
@@ -421,9 +421,9 @@ function roomsView(agreements) {
     <select aria-label="${tx("Room status")}" id="room-filter">${options([["", "All room statuses"],
       ...["active", "setup", "reserved", "vacant"].map(value => [value, label(value)])], state.roomFilter)}</select></div>`;
   const buttons = owner() ? link("Import tenant register", "#tenant-import") + action("Assign floors", "floors") +
-    action("Book room", "book", {classes: "primary", icon: "plus"}) : "";
+    action("Register tenant", "register-room", {classes: "primary", icon: "plus"}) : "";
   const records = agreements ? agreements.filter(item => !state.floor || (item.floor || "unknown") === state.floor) : [];
-  return head("Rooms", "Manage availability, bookings, and rental agreements.", buttons) +
+  return head("Rooms", "Manage room availability and rental agreements.", buttons) +
     panel("Room list", controls + (owner() && setupCount ? `<p class="muted">${tx("{count} rooms have tenant details. Open a room to finish its agreement.", {count: setupCount})}</p>` : "") +
       (rooms.length ? floorGroups(rooms) : "") + `<div class="empty" id="room-none" hidden>${tx("No rooms match this filter.")}</div>`) + (records.length ? panel("Rental agreements",
       table(["Room", "Tenant", "Status", "Move-in", "Move-out", ""], records.map(item => [
@@ -449,7 +449,8 @@ function filterRoomCards() {
 function tenantsView(tenants) {
   const show = state.tenantDetails;
   return head("Tenants", "Register tenants and manage their contact records.",
-    link("Excel import", "#tenant-import") + action("Register tenant", "tenant", {classes: "primary", icon: "plus"})) + panel("Tenant register",
+    link("Excel import", "#tenant-import") + action("Add contact only", "tenant") +
+    action("Register tenant", "register-room", {classes: "primary", icon: "plus"})) + panel("Tenant register",
     `<label class="inline tenant-detail-toggle"><input type="checkbox" id="tenant-details" ${show ? "checked" : ""}> ${tx("Show contact details")}</label>` +
     table(["Tenant", "Current rooms", ...(show ? ["Phone", "Telegram", "Gender"] : []), ""], tenants.map(item => [
       esc(item.name), esc(item.rooms || "—"),
@@ -846,7 +847,7 @@ async function openRoom(roomId) {
       ? [["Reported deposit", money(room.reported_deposit, room.reported_currency)]] : []),
     ...(baseRent ? [["Base rent", tx("{amount} per month", {amount: `${baseRent.rate} ${baseRent.currency}`})]] : []),
   ]) + (contact ? `<p class="muted">${tx("Finish the agreement to confirm occupancy and start billing.")}</p>` : "") + `<div class="actions">
-   ${owner() ? action(registered ? "Set up agreement" : "Book room", "book", {id: room.id, classes: "primary"}) : ""}
+   ${owner() ? action(registered ? "Set up agreement" : "Register tenant", "register-room", {id: room.id, classes: "primary"}) : ""}
    ${registered ? action("Tenant details", "tenant", {id: room.registered_tenant}) : ""}
    ${owner() ? action("Room history", "room-history", {id: room.id}) : ""}
    ${meters.map(meter => action(meter.kind === "electricity" ? "Record electricity" : "Record water", "reading", {id: meter.id})).join("")}</div>`);
@@ -1010,12 +1011,11 @@ function capture(form, key, apply, clearSuggestion) {
     return data;
   };
 }
-async function openTenant(id, bookingRoom) {
-  const person = id ? await api(`/api/tenants/${id}`) : {};
+function tenantFields(person = {}) {
+  const id = person.id;
   const banks = ["", "ABA", "ACLEDA", "Other"];
   if (person.bank && !banks.includes(person.bank)) banks.push(person.bank);
-  const form = formDialog(id ? "Tenant record" : "Register tenant",
-    row(input("Full name", "name", person.name, 'required maxlength="120"'),
+  return row(input("Full name", "name", person.name, 'required maxlength="120"'),
         input("Phone number", "phone", person.phone, `${!id || person.phone ? "required " : ""}${phoneFormat}`)) +
     input("Gender", "gender", person.gender, 'maxlength="40"') +
     fields("ID card and contact details",
@@ -1027,17 +1027,25 @@ async function openTenant(id, bookingRoom) {
     (person.identity_photo ? `<label class="inline"><input type="checkbox" name="remove_photo"> ${tx("Remove the saved photo")}</label>` : "")) +
     fields("Bank details for refunds", row(select("Bank", "bank", banks.map(bank => [bank, bank || "Select a bank"]), person.bank),
         input("Account holder", "bank_holder", person.bank_holder, 'maxlength="120"')) +
-    input("Account number", "bank_account", person.bank_account, 'maxlength="60"')) +
+    input("Account number", "bank_account", person.bank_account, 'maxlength="60"'));
+}
+
+async function openTenant(id) {
+  const person = id ? await api(`/api/tenants/${id}`) : {};
+  const form = formDialog(id ? "Tenant record" : "Add contact only", tenantFields(person) +
     (person.agreements?.length ? `<hr class="divider"><h3>${tx("Rental agreements")}</h3>` + person.agreements.map(item =>
       action(`${tr("Room {room}", {room: item.room})} · ${label(item.state)}`, "agreement", {id: item.id, classes: "small"})).join(" ") : ""),
-    bookingRoom !== undefined ? "Save and continue" : "Save tenant", async (form, values) => {
-      const photo = image();
-      values.photo = byName(form, "keep_photo").checked ? photo : null;
+    "Save tenant", async (form, values) => {
+      values.photo = identityPhoto();
       values.remove_photo = Boolean(byName(form, "remove_photo")?.checked);
-      const result = id ? await put(`/api/tenants/${id}`, values) : await api("/api/tenants", values);
+      if (id) await put(`/api/tenants/${id}`, values);
+      else await api("/api/tenants", values);
       await done("Tenant record saved.");
-      if (bookingRoom !== undefined) await openBooking(bookingRoom, result.id);
     });
+  const identityPhoto = bindIdentity(form);
+}
+
+function bindIdentity(form) {
   const image = capture(form, "identity", async (photo, current) => {
     const result = await api("/api/scan/identity", {photo});
     if (!current()) return "";
@@ -1046,38 +1054,44 @@ async function openTenant(id, bookingRoom) {
     return result.message || (result.name || result.identity_number
       ? "Confirm the scanned name and ID number before saving." : "No ID fields could be read. Enter them from the card.");
   });
+  return () => byName(form, "keep_photo").checked ? image() : null;
 }
-async function openBooking(roomId, tenantId) {
-  const free = state.overview.rooms.filter(room => room.state === "vacant" && (!room.registered_tenant || room.id === roomId));
-  const registered = free.find(room => room.id === roomId && room.registered_tenant);
-  if (registered?.reported_move_in && registered.reported_move_in <= currentDay()) {
-    return openHandover(null, true, registered);
+
+function openRegistration(roomId) {
+  if (roomId) {
+    const room = state.overview.rooms.find(item => item.id === roomId && item.state === "vacant");
+    if (!room) throw Error("This room is no longer vacant. Refresh the room list.");
+    return openHandover(null, true, room);
   }
-  const tenants = await api("/api/tenants");
-  if (!free.length || !tenants.length) {
-    dialog("Book room", empty(!free.length ? "All rooms have a current reservation or tenant." : "Register a tenant before booking a room.") +
-      (free.length && !tenants.length ? `<p class="actions">${action("Register tenant", "book-new-tenant", {id: roomId || "", classes: "primary"})}</p>` : ""));
-    return;
-  }
-  const form = formDialog("Book room",
-    (registered ? detail([["Room", esc(roomId)], ["Tenant", esc(registered.registered_name)]]) :
-    row(select("Room", "room", free.map(room => [room.id, `${room.id} · ${label(room.floor || "unknown")}`]), roomId),
-        select("Tenant", "tenant", [["", "Choose a tenant"], ...tenants.map(item => [item.id, `${item.name}${item.phone ? ` · ${item.phone}` : ""}`])],
-          tenantId, "required")) +
-    `<p>${action("Register new tenant", "book-new-tenant", {classes: "small"})}</p>`) +
-    input("Booking date", "booked_on", currentDay(), dateFormat) +
-    input("Schedule move-in readings", "planned_move_in", registered?.reported_move_in || "", 'type="date"') +
-    depositFields(registered),
-    "Save reservation", async (_, values) => {
-      if (registered) Object.assign(values, {room: roomId, tenant: registered.registered_tenant});
-      const result = await api("/api/agreements", values);
-      await done("Room reserved.");
-      await openAgreement(result.id);
-    });
-  if (registered) requireDepositDate(form);
-  form.querySelector('[data-action="book-new-tenant"]')?.addEventListener("click", event => {
-    event.currentTarget.dataset.id = byName(form, "room").value;
+  const rooms = state.overview.rooms.filter(room => room.state === "vacant" && !room.needs_setup);
+  dialog("Choose room", rooms.length ? `<div class="actions">${rooms.map(room =>
+    action(tr("Room {room}", {room: room.id}), "register-room", {id: room.id})).join("")}</div>` :
+    empty("No vacant rooms."));
+}
+
+function registrationFields(tenants) {
+  const choices = [["", "New tenant"], ...tenants.map(item =>
+    [item.id, `${item.name}${item.phone ? ` · ${item.phone}` : ""}`])];
+  return (tenants.length ? select("Tenant", "tenant", choices, "") : "") +
+    `<div data-new-tenant>${tenantFields()}</div>`;
+}
+
+function bindRegistration(form) {
+  const profile = form.querySelector("[data-new-tenant]");
+  const tenant = byName(form, "tenant");
+  const photo = bindIdentity(form);
+  tenant?.addEventListener("change", () => {
+    profile.hidden = Boolean(tenant.value);
+    for (const field of profile.querySelectorAll("input,select")) field.disabled = profile.hidden;
   });
+  return values => {
+    if (values.tenant) return;
+    values.new_tenant = {photo: photo()};
+    for (const field of profile.querySelectorAll("[name]")) {
+      values.new_tenant[field.name] = values[field.name];
+      delete values[field.name];
+    }
+  };
 }
 
 function openReading(id, day = currentDay(), context = null) {
@@ -1717,10 +1731,13 @@ function requireDepositDate(form) {
   update();
 }
 
-async function openHandover(id, movingIn, registered = null) {
-  const [agreement, settings] = await Promise.all([
-    registered ? {...registered, room: registered.id} : api(`/api/agreements/${id}`),
+async function openHandover(id, movingIn, room = null) {
+  const registered = room?.needs_setup ? room : null;
+  const walkIn = room && !registered;
+  const [agreement, settings, tenants] = await Promise.all([
+    room ? {...room, room: room.id} : api(`/api/agreements/${id}`),
     movingIn ? api("/api/settings") : null,
+    walkIn ? api("/api/tenants") : null,
   ]);
   const day = registered?.reported_move_in || (movingIn && agreement.opening_task?.due_on) || currentDay();
   const baseRent = movingIn ? floorRentsOn(settings, day)[agreement.floor] : null;
@@ -1733,13 +1750,15 @@ async function openHandover(id, movingIn, registered = null) {
     row(select("Payment method", "rent_method", [["cash", "Cash"], ["bank", "Bank transfer"]], "cash"),
       input("Transfer reference", "rent_reference", "", 'maxlength="100"')) +
     `<p class="muted">${tx("Use the rent currency above. The amount is credited to later rent bills.")}</p>`);
-  const task = `<label class="inline"><input type="checkbox" name="staff_handover" checked> ${tx("Add a staff task to hand over keys and check the room")}</label>`;
-  const title = registered ? "Set up agreement" : movingIn ? "Move in" : "Move out";
+  const task = `<label class="inline"><input type="checkbox" name="staff_handover" ${walkIn ? "" : "checked"}> ${tx("Add a staff task to hand over keys and check the room")}</label>`;
+  const title = walkIn ? "Register tenant" : registered ? "Set up agreement" : movingIn ? "Move in" : "Move out";
   const form = formDialog(`${tr(title)} · ${tr("Room {room}", {room: agreement.room})}`,
+    (walkIn ? registrationFields(tenants) : "") +
     (registered ? detail([["Tenant", esc(registered.registered_name)]]) : "") +
     input(movingIn ? "Move-in date" : "Move-out date", movingIn ? "start_on" : "end_on",
-      day, dateFormat) + rent +
-    (registered ? depositFields(registered) + input("Billing begins", "billing_start_on", currentDay(), dateFormat) +
+      day, `${dateFormat} max="${currentDay()}"`) + rent +
+    (room ? depositFields(registered) : "") +
+    (registered ? input("Billing begins", "billing_start_on", currentDay(), dateFormat) +
       `<p class="muted">${tx("Use readings from the billing start date. Leave them blank to use saved staff readings. Earlier months will not be billed.")}</p>` : "") +
     utilityKeys.map(kind => {
       const meter = tr(kind);
@@ -1747,7 +1766,7 @@ async function openHandover(id, movingIn, registered = null) {
         meterPhotoBox(kind);
     }).join("") +
       (movingIn && !registered ? `<p class="muted">${tx("Leave a reading blank to use the staff reading saved for the move-in date.")}</p>` + advance + task : ""),
-    movingIn ? "Complete move-in" : "Close agreement", async (form, values) => {
+    walkIn ? "Register tenant" : movingIn ? "Complete move-in" : "Close agreement", async (form, values) => {
       values.readings = Object.fromEntries(utilityKeys.map(kind => {
         captures[kind](false);
         return [kind, {value: values[kind]}];
@@ -1756,7 +1775,12 @@ async function openHandover(id, movingIn, registered = null) {
         values.staff_handover = !registered && byName(form, "staff_handover").checked;
         values.use_staff_readings = true;
       }
-      if (registered) {
+      if (walkIn) {
+        collectTenant(values);
+        if (!Number(values.deposit)) values.deposit_on = "";
+        const result = await api(`/api/rooms/${room.id}/register`, values);
+        id = result.id;
+      } else if (registered) {
         const {registered_tenant: tenant, reported_move_in, reported_deposit, reported_currency, reported_deposit_on} = registered;
         values.registration = {tenant, reported_move_in, reported_deposit, reported_currency, reported_deposit_on};
         const result = await api(`/api/room-registrations/${registered.id}/activate`, values);
@@ -1767,7 +1791,8 @@ async function openHandover(id, movingIn, registered = null) {
       await done(movingIn ? "Move-in bill is ready to print." : "Agreement closed. Review the final invoice and deposit.");
       await openAgreement(id);
     });
-  if (registered) requireDepositDate(form);
+  const collectTenant = walkIn ? bindRegistration(form) : null;
+  if (room) requireDepositDate(form);
   if (movingIn) {
     const rentField = byName(form, "rent");
     const currencyField = byName(form, "rent_currency");
@@ -1870,7 +1895,7 @@ async function openSettlement(id) {
   const lease = await api(`/api/agreements/${id}`);
   const bank = [lease.bank.bank, lease.bank.bank_holder, lease.bank.bank_account].filter(Boolean);
   const choices = lease.invoices.filter(invoice => invoice.status === "issued");
-  const form = formDialog("Settle booking deposit", detail([
+  const form = formDialog("Settle deposit", detail([
     ["Deposit remaining", money(lease.held, lease.deposit_currency)],
     ["Bank details", bank.length ? esc(bank.join(" · ")) : tx("No bank details recorded")],
   ]) + row(select("Settlement type", "kind", [["refund", "Refund"], ["deduction", "Agreed deduction"]], "refund"),
@@ -2241,8 +2266,7 @@ const handlers = {
   room: (id, key) => openRoom(key),
   "room-history": (_, room) => openRoomHistory(room),
   tenant: id => openTenant(id),
-  book: (id, key) => openBooking(key),
-  "book-new-tenant": (_, room) => openTenant(null, room ?? ""),
+  "register-room": (_, room) => openRegistration(room),
   agreement: openAgreement,
   services: openServices,
   "move-in": id => openHandover(id, true),

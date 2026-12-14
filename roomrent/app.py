@@ -484,6 +484,12 @@ def get_agreement_document(lease_id: int, download: bool = False, user=Depends(o
     })
 
 
+@app.post("/api/rooms/{room}/register")
+def register_room(room: str, body: dict, user=Depends(owner)):
+    with database(write=True) as db:
+        return {"id": ledger.register_move_in(db, room, body, user["username"])}
+
+
 @app.post("/api/room-registrations/{room}/activate")
 def activate_registration(room: str, body: dict, user=Depends(owner)):
     # Validate the exact registration the owner reviewed. Booking and move-in
@@ -532,11 +538,6 @@ def agreement_action(lease_id: int, action: str, body: dict, user=Depends(owner)
     with database(write=True) as db:
         if action == "move-in":
             ledger.move_in(db, lease_id, body, user["username"])
-            if body.get("staff_handover") is True:
-                lease = ledger.lease_by_id(db, lease_id)
-                tasks.create_task(db, {
-                    "kind": "handover", "room": lease["room"], "due_on": today().isoformat(),
-                })
         elif action == "move-out":
             ledger.move_out(db, lease_id, body, user["username"])
         elif action == "cancel":

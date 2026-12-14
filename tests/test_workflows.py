@@ -1225,6 +1225,64 @@ class RentWorkflow(unittest.TestCase):
         self.assertEqual(self.client.get(path).status_code, 403)
         self.write(path, incoming, expected=403)
 
+    def test_walk_in_creates_one_occupied_room_without_a_separate_reservation(self):
+        self.setup_property()
+        path = "/api/rooms/001/register"
+        body = {
+            "new_tenant": {"name": "Walk-in", "phone": "012345678", "identity_number": "0001234",
+                           "photo": data_url(media.sticker(7), "image/png")},
+            "start_on": self.now, "deposit": "25", "deposit_currency": "USD", "deposit_on": self.now,
+            "rent_received": "20", "rent_method": "cash", "staff_handover": True,
+            "readings": {"electricity": {"value": "100"}, "water": {"value": "25"}},
+        }
+        self.login("staff")
+        self.write(path, body, expected=403)
+        self.login("owner")
+        self.write(path, {**body, "deposit_on": ""}, expected=422)
+        self.write(path, {**body, "readings": {"electricity": {"value": "100"}}}, expected=422)
+        self.write(path, {**body, "start_on": (today() + timedelta(days=1)).isoformat()}, expected=422)
+        self.assertEqual(self.read("/api/tenants"), [])
+        self.assertEqual(self.read("/api/agreements"), [])
+        with database() as db:
+            self.assertIsNone(db.execute("SELECT id FROM photos WHERE kind='identity'").fetchone())
+            self.assertIsNone(db.execute("SELECT id FROM readings").fetchone())
+        lease = self.write(path, body)["id"]
+        self.write(path, body, expected=422)
+        self.assertEqual(len(self.read("/api/agreements")), 1)
+        self.assertEqual(len(self.read("/api/tenants")), 1)
+        agreement = self.read(f"/api/agreements/{lease}")
+        self.assertEqual((agreement["room"], agreement["state"], agreement["start_on"]), ("001", "active", self.now))
+        self.assertEqual((agreement["rent"], agreement["held"], agreement["move_in_bill"]["advance"]), (5000, 2500, 2000))
+        self.assertTrue(agreement["tenant_profile"]["identity_photo"])
+        self.assertEqual(self.client.get(f"/print/move-in/{lease}").status_code, 200)
+        self.assertEqual([item["kind"] for item in self.read("/api/tasks")["tasks"]], ["handover"])
+        self.assertEqual(self.read("/api/overview")["rooms"][0]["state"], "active")
+
+    def test_walk_in_reuses_tenant_and_staff_readings_and_protects_pending_rooms(self):
+        self.setup_property()
+        tenant = self.write("/api/tenants", {"name": "Returning tenant", "phone": "012345678"})["id"]
+        body = {"tenant": tenant, "start_on": self.now, "deposit_currency": "USD"}
+        with database(write=True) as db:
+            db.execute("INSERT INTO room_registrations(room,tenant,reported_deposit,reported_currency) VALUES (?,?,?,?)",
+                       ("001", tenant, 2000, "USD"))
+        self.write("/api/rooms/001/register", {**body, "readings": {
+            "water": {"value": "15"}, "electricity": {"value": "100"}}}, expected=422)
+        self.assertEqual(self.read("/api/overview")["rooms"][0]["reported_deposit"], 2000)
+        self.login("staff")
+        for meter in self.read("/api/overview")["meters"]:
+            if meter["room"] == "012":
+                self.write("/api/readings", {"meter": meter["id"], "on_date": self.now, "value": "15"})
+        self.login("owner")
+        self.write("/api/rooms/012/register", {**body, "new_tenant": {}}, expected=422)
+        lease = self.write("/api/rooms/012/register", body)["id"]
+        agreement = self.read(f"/api/agreements/{lease}")
+        self.assertEqual((agreement["tenant"], agreement["state"], agreement["rent"]), (tenant, "active", 4000))
+        self.assertEqual(len(self.read("/api/tenants")), 1)
+        with database() as db:
+            rows = db.execute("SELECT * FROM readings WHERE lease=? AND purpose='move_in'", (lease,)).fetchall()
+            self.assertEqual(len(rows), 2)
+            self.assertTrue(all(row["recorded_by"] == "staff" and row["photo"] is None for row in rows))
+
     def test_registration_deposits_are_per_room_and_confirmed_once(self):
         self.setup_property()
         path = "/api/excel/tenant-contacts"
