@@ -344,7 +344,7 @@ function monthlyReadingsView(board) {
     }).join("")}</div></article>`).join("");
   return head("Monthly readings", "Record water and electricity on each room’s billing cutoff date.",
     action("Quick reading", "reading", {classes: "primary", icon: "meter"})) +
-    `<div class="filters">${input("Reading month", "reading_month", board.month,
+    `<div class="filters report-filters">${input("Reading month", "reading_month", board.month,
       'id="reading-month" type="month" min="2000-01" max="2100-12" placeholder="YYYY-MM" required')}
       <a class="btn small" data-month-report="meter-report" href="${esc(monthlyPrintUrl("meter-report", board.month))}"
         target="_blank" rel="noopener">${tx("Print meter report")}</a></div>` +
@@ -486,7 +486,7 @@ function accountingView(report) {
   const printReport = `<a class="btn" data-month-report="profit-loss"
     href="${esc(monthlyPrintUrl("profit-loss", report.month, result.khr_per_usd))}"
     target="_blank" rel="noopener">${tx("Print profit and loss")}</a>`;
-  const month = `<div class="filters">${input("Reporting month", "month", report.month,
+  const month = `<div class="filters report-filters">${input("Reporting month", "month", report.month,
     'id="accounting-month" type="month" min="2000-01" max="2100-12" placeholder="YYYY-MM"')}${printReport}</div>`;
   const income = Object.entries(result.revenue).map(([kind, values]) => [
     esc(label(kind)), money(values.USD, "USD"), money(values.KHR, "KHR"),
@@ -612,7 +612,7 @@ function billingView(invoices) {
     `<section class="panel"><div class="filters bill-filters">
       <input type="search" placeholder="${tx("Find room, tenant, invoice or date")}" aria-label="${tx("Find room, tenant, invoice or date")}" id="bill-search" value="${esc(state.billSearch)}">
       <select aria-label="${tx("Bill status")}" id="bill-filter">${options(filter, state.billFilter)}</select>
-    </div><div class="filters bill-dates">
+    </div><div class="filters report-filters bill-dates">
       ${input("From date", "bill_from", state.billFrom, 'id="bill-from" type="date"')}
       ${input("To date", "bill_to", state.billTo, 'id="bill-to" type="date"')}
       ${action("Clear dates", "clear-bill-dates", {classes: "small"})}
