@@ -110,6 +110,10 @@ def initialize():
         db.executescript(Path(__file__).with_name("schema.sql").read_text())
         migrate_accounts(db)
         db.execute("BEGIN IMMEDIATE")
+        columns = {column["name"] for column in db.execute("PRAGMA table_info(room_registrations)")}
+        for field, kind in (("reported_deposit", "INTEGER"), ("reported_currency", "TEXT"), ("reported_deposit_on", "TEXT")):
+            if field not in columns:
+                db.execute(f"ALTER TABLE room_registrations ADD COLUMN {field} {kind}")
         if "gender" not in {column["name"] for column in db.execute("PRAGMA table_info(tenants)")}:
             db.execute("ALTER TABLE tenants ADD COLUMN gender TEXT NOT NULL DEFAULT ''")
         if "payment_qr_label" not in {column["name"] for column in db.execute("PRAGMA table_info(configuration)")}:

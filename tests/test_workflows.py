@@ -1041,6 +1041,7 @@ class RentWorkflow(unittest.TestCase):
         rooms = self.read("/api/overview")["rooms"][:2]
         self.assertEqual([room["registered_name"] for room in rooms], ["Register example"] * 2)
         self.assertTrue(all(room["needs_setup"] for room in rooms))
+        self.assertEqual([room["reported_deposit"] for room in rooms], [2500, 2500])
         self.assertEqual(len(self.read("/api/tenants")), 1)
         self.assertEqual(self.read("/api/agreements"), [])
         self.assertEqual(self.read("/api/invoices?include_move_in=true"), [])
@@ -1049,6 +1050,7 @@ class RentWorkflow(unittest.TestCase):
         self.assertEqual(staff_rooms[0]["registered_name"], "Register example")
         self.assertEqual(staff_rooms[0]["reported_move_in"], "2025-09-08")
         self.assertNotIn("registered_tenant", staff_rooms[0])
+        self.assertNotIn("reported_deposit", staff_rooms[0])
         self.assertTrue(staff_rooms[0]["needs_setup"])
         self.assertFalse(staff_rooms[2]["needs_setup"])
         state = {"files": {kind: kind for kind in telegram_records.PHOTO_ORDER},
@@ -1222,6 +1224,76 @@ class RentWorkflow(unittest.TestCase):
         self.login("staff")
         self.assertEqual(self.client.get(path).status_code, 403)
         self.write(path, incoming, expected=403)
+
+    def test_registration_deposits_are_per_room_and_confirmed_once(self):
+        self.setup_property()
+        path = "/api/excel/tenant-contacts"
+        start = "2025-01-01"
+        mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+        def workbook(usd, khr, received=None):
+            book = load_workbook(io.BytesIO(self.client.get(path).content))
+            sheet = book["Tenants"]
+            sheet.delete_rows(2, sheet.max_row)
+            for number, value, currency, day in [("001", usd, "USD", None), ("012", khr, "KHR", received)]:
+                item = dict(room_number=number, name="Shared tenant", identity_number="001122",
+                            move_in_date=start, deposit=value, deposit_currency=currency, deposit_date=day)
+                sheet.append([item.get(cell.value) for cell in sheet[1]])
+            buffer = io.BytesIO()
+            book.save(buffer)
+            return {"file": data_url(buffer.getvalue(), mime)}
+
+        def apply(incoming):
+            preview = self.write(path, incoming)
+            self.assertEqual(preview["issues"], [])
+            result = self.write(path, {**incoming, "apply": True, "preview_token": preview["preview_token"]})
+            self.assertTrue(result["applied"])
+            return preview["preview"]
+
+        apply(workbook(None, None))
+        rows = apply(workbook(12.35, 80000, start))
+        self.assertEqual([item["status"] for item in rows], ["updated", "updated"])
+        self.assertEqual(rows[0]["deposit"], "$12.35")
+        self.assertEqual(rows[1]["deposit_date"], start)
+        self.assertFalse(self.read("/api/agreements"))
+        self.assertEqual(len(self.read("/api/tenants")), 1)
+        exported = self.client.get(path).content
+        self.assertEqual([item["status"] for item in apply({"file": data_url(exported, mime)})],
+                         ["unchanged", "unchanged"])
+        self.assertTrue(self.write(path, workbook(0, 1.5))["issues"])
+        self.assertTrue(self.write(path, workbook(-1, None))["issues"])
+        apply(workbook(None, None))
+        rooms = self.read("/api/overview")["rooms"]
+        self.assertEqual(rooms[11]["reported_deposit"], 80000)
+        self.assertEqual(rooms[11]["reported_currency"], "KHR")
+        self.assertEqual(rooms[11]["reported_deposit_on"], start)
+        registration = dict(tenant=rooms[0]["registered_tenant"], reported_move_in=start,
+                            reported_deposit=1235, reported_currency="USD", reported_deposit_on=None)
+        activate = "/api/room-registrations/001/activate"
+        body = dict(registration=registration, start_on=start, billing_start_on=self.now, deposit="12.35",
+                    deposit_currency="USD", use_staff_readings=True, readings={"electricity": {"value": "42"}})
+        self.login("staff")
+        self.write(activate, body, expected=403)
+        self.login("owner")
+        self.assertIn("deposit", self.write(activate, body, expected=422)["error"])
+        body["deposit_on"] = start
+        self.assertIn("water", self.write(activate, body, expected=422)["error"])
+        self.assertEqual(self.read("/api/agreements"), [])
+        self.assertEqual(self.read("/api/overview")["rooms"][0]["reported_deposit"], 1235)
+        body["readings"]["water"] = {"value": "12"}
+        self.write(activate, {**body, "registration": {**registration, "reported_deposit": 0}}, expected=422)
+        identifier = self.write(activate, body)["id"]
+        self.write(activate, body, expected=422)
+        rows = apply(workbook(99, 0))
+        self.assertTrue(rows[0]["agreement_locked"])
+        lease = self.read(f"/api/agreements/{identifier}")
+        self.assertEqual((lease["state"], lease["deposit"], lease["deposit_on"]), ("active", 1235, start))
+        self.assertEqual((lease["start_on"], lease["billing_start_on"]), (start, self.now))
+        self.assertEqual(len(self.read("/api/agreements")), 1)
+        rooms = self.read("/api/overview")["rooms"]
+        self.assertFalse(rooms[0]["needs_setup"])
+        self.assertEqual(rooms[11]["reported_deposit"], 0)
+        self.assertIsNone(rooms[11]["reported_deposit_on"])
 
     def test_staff_meter_tasks_move_in_invoice_and_template(self):
         self.setup_property()

@@ -12,7 +12,8 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 
 from .business import create_booking, daily_boundary, lease_meter, move_in, record_reading, room_list, save_tenant, set_floors
-from .store import UTILITIES, FormError, calendar_date, clean, decimal_value, integer, many, one, require
+from .store import (CURRENCIES, UTILITIES, FormError, calendar_date, choice, clean, decimal_value,
+                    integer, many, minor_units, money_text, one, require)
 
 ROOM_HEADERS = ("room_number", "floor")
 TENANT_TEMPLATE_HEADERS = (
@@ -24,7 +25,8 @@ TENANT_HEADERS = (*TENANT_TEMPLATE_HEADERS, "bank", "bank_holder", "bank_account
                   "opening_electricity", "opening_water")
 METER_COLUMNS = {"water_m3": "water", "electricity_kwh": "electricity"}
 METER_HEADERS = ("room_number", "reading_date", *METER_COLUMNS)
-CONTACT_HEADERS = ("room_number", "name", "gender", "phone", "telegram", "identity_number", "move_in_date", "tenant_id")
+CONTACT_HEADERS = ("room_number", "name", "gender", "phone", "telegram", "identity_number", "move_in_date",
+                   "tenant_id", "deposit", "deposit_currency", "deposit_date")
 CONTACT_FIELDS = {"name": ("Full name", 120), "gender": ("Gender", 40), "phone": ("Phone number", 50),
                   "telegram": ("Telegram", 100), "identity_number": ("ID number", 60)}
 
@@ -168,14 +170,19 @@ def export_tenant_contacts(db):
     append(contacts, CONTACT_HEADERS)
     for row in many(db, """
         WITH assignments AS (
-            SELECT room,tenant,start_on AS move_in_date FROM leases WHERE state IN ('reserved','active')
-            UNION ALL SELECT room,tenant,reported_move_in FROM room_registrations
+            SELECT room,tenant,start_on AS move_in_date,deposit,deposit_currency,deposit_on AS deposit_date
+            FROM leases WHERE state IN ('reserved','active')
+            UNION ALL
+            SELECT room,tenant,reported_move_in,reported_deposit,reported_currency,reported_deposit_on
+            FROM room_registrations
         )
         SELECT a.room AS room_number,t.name,t.gender,t.phone,t.telegram,t.identity_number,
-               a.move_in_date,t.id AS tenant_id
+               a.move_in_date,t.id AS tenant_id,a.deposit,a.deposit_currency,a.deposit_date
         FROM tenants t LEFT JOIN assignments a ON a.tenant=t.id
         ORDER BY a.room IS NULL,a.room,t.name,t.id
     """):
+        if row["deposit_currency"] == "USD" and row["deposit"] is not None:
+            row["deposit"] /= 100
         append(contacts, [row[key] for key in CONTACT_HEADERS])
     rooms = book.create_sheet("Rooms")
     append(rooms, ROOM_HEADERS)
@@ -196,6 +203,8 @@ def export_tenant_contacts(db):
         ("New tenant", "Add a row and leave tenant_id blank. Use another row for each additional room."),
         ("Preserve details", "Blank contact fields keep saved values. Correct an existing ID number in the tenant profile."),
         ("Import", "Open Tenants > Excel import in RoomRent, upload the workbook, then preview and apply."),
+        ("Deposit", "Use the amount per room (USD or KHR). Blank keeps the saved amount. Existing agreements are read-only."),
+        ("Deposit date", "Enter the actual receipt date (YYYY-MM-DD) if known. Confirm before billing."),
         ("Room assignment", "Adding a room links the tenant for agreement setup. Set up billing in RoomRent."),
     ):
         append(instructions, row)
@@ -325,20 +334,55 @@ def tenant_from_workbook(db, fields, *, require_phone=True):
     return identifier
 
 
-def import_contact(db, fields):
+def stage_registration(db, room, identifier, fields, changes):
+    """Keep unconfirmed amounts per room, never as a receipt or tenant balance."""
+    current = one(db, "SELECT tenant FROM leases WHERE room=? AND state IN ('active','reserved')", (room,))
+    saved = one(db, "SELECT * FROM room_registrations WHERE room=?", (room,))
+    if any(row and row["tenant"] != identifier for row in (current, saved)):
+        raise FormError("This room is already linked to a different tenant. Verify the records first.")
+    if current:
+        return {"agreement_locked": True}
+
+    old = saved or {}
+    day = calendar_date(fields.get("move_in_date"), "Reported move-in date", optional=True, future=True)
+    move_in_date = day.isoformat() if day else old.get("reported_move_in")
+    deposit, currency = old.get("reported_deposit"), old.get("reported_currency")
+    if fields.get("deposit"):
+        currency = choice(fields.get("deposit_currency") or currency or "USD", CURRENCIES, "Deposit currency")
+        deposit = minor_units(fields["deposit"], currency, "Deposit")
+    elif fields.get("deposit_currency") and currency and fields["deposit_currency"] != currency:
+        raise FormError("Enter the deposit amount when changing currency.")
+    received = calendar_date(fields.get("deposit_date"), "Deposit date", optional=True)
+    if received and not deposit:
+        raise FormError("Enter a positive deposit for the receipt date.")
+    deposit_on = received.isoformat() if received else old.get("reported_deposit_on") if deposit else None
+    formatted = money_text(deposit, currency) if deposit is not None else None
+    if saved:
+        before = money_text(saved["reported_deposit"], saved["reported_currency"]) if saved["reported_deposit"] is not None else None
+        for key, previous, value in (("move_in_date", saved["reported_move_in"], move_in_date),
+                                     ("deposit", before, formatted), ("deposit_date", saved["reported_deposit_on"], deposit_on)):
+            if previous != value:
+                changes.append({"field": key, "before": previous, "after": value})
+    db.execute("""
+        INSERT INTO room_registrations(room,tenant,reported_move_in,reported_deposit,reported_currency,reported_deposit_on)
+        VALUES (?,?,?,?,?,?)
+        ON CONFLICT(room) DO UPDATE SET reported_move_in=excluded.reported_move_in,
+            reported_deposit=excluded.reported_deposit,reported_currency=excluded.reported_currency,
+            reported_deposit_on=excluded.reported_deposit_on
+    """, (room, identifier, move_in_date, deposit, currency, deposit_on))
+    return {"linked": not saved, "deposit": formatted, "deposit_date": deposit_on, "move_in_date": move_in_date}
+
+
+def import_contact(db, fields, used_rooms):
     room = room_code(fields.get("room_number", ""))
     if not one(db, "SELECT id FROM rooms WHERE id=?", (room,)):
         raise FormError("Enter a known room number.")
-    reported = calendar_date(fields.get("move_in_date"), "Reported move-in date", optional=True, future=True)
+    if room in used_rooms:
+        raise FormError("This room is listed more than once in the workbook.")
     identifier = tenant_from_workbook(db, fields, require_phone=False)
-    current = one(db, "SELECT tenant FROM leases WHERE room=? AND state IN ('active','reserved')", (room,))
-    registered = one(db, "SELECT tenant FROM room_registrations WHERE room=?", (room,))
-    if any(record and record["tenant"] != identifier for record in (current, registered)):
-        raise FormError("This room is already linked to a different tenant. Verify the records first.")
-    if not current:
-        db.execute("INSERT OR IGNORE INTO room_registrations(room,tenant,reported_move_in) VALUES (?,?,?)",
-                   (room, identifier, reported.isoformat() if reported else None))
-    return {"room": room, "name": fields["name"], "status": "setup"}
+    details = stage_registration(db, room, identifier, fields, [])
+    used_rooms.add(room)
+    return {"room": room, "name": fields["name"], "status": "setup", **details}
 
 
 def edit_contact_row(db, fields, profiles, used_rooms):
@@ -374,25 +418,15 @@ def edit_contact_row(db, fields, profiles, used_rooms):
     else:
         identifier = save_tenant(db, profile, require_phone=False)
 
-    linked = False
+    details = {}
     if room:
-        current = one(db, "SELECT tenant FROM leases WHERE room=? AND state IN ('active','reserved')", (room,))
-        registered = one(db, "SELECT * FROM room_registrations WHERE room=?", (room,))
-        if any(row and row["tenant"] != identifier for row in (current, registered)):
-            raise FormError("This room is already linked to a different tenant. Verify the records first.")
-        if not current:
-            day = calendar_date(fields.get("move_in_date"), "Reported move-in date", optional=True, future=True)
-            if registered is None:
-                db.execute("INSERT INTO room_registrations(room,tenant,reported_move_in) VALUES (?,?,?)",
-                           (room, identifier, day.isoformat() if day else None))
-                linked = True
-            elif day and day.isoformat() != registered["reported_move_in"]:
-                changes.append({"field": "move_in_date", "before": registered["reported_move_in"], "after": day.isoformat()})
-                db.execute("UPDATE room_registrations SET reported_move_in=? WHERE room=?", (day.isoformat(), room))
+        details = stage_registration(db, room, identifier, fields, changes)
         used_rooms.add(room)
+    elif fields.get("deposit") or fields.get("deposit_date"):
+        raise FormError("Enter a room number for the deposit.")
     profiles[identifier] = profile
-    return {"room": room, "name": profile["name"], "tenant_id": identifier, "changes": changes,
-            "status": "new" if not tenant else "updated" if changes else "linked" if linked else "unchanged"}
+    return {"room": room, "name": profile["name"], "tenant_id": identifier, "changes": changes, **details,
+            "status": "new" if not tenant else "updated" if changes else "linked" if details.get("linked") else "unchanged"}
 
 
 def import_tenant(db, fields, user):
@@ -464,7 +498,7 @@ def import_register(db, value, user, apply=False, *, contacts_only=False, edit_c
                     if edit_contacts:
                         preview.append(edit_contact_row(db, fields, profiles, used_rooms))
                     else:
-                        preview.append(import_contact(db, fields) if contacts_only else import_tenant(db, fields, user))
+                        preview.append(import_contact(db, fields, used_rooms) if contacts_only else import_tenant(db, fields, user))
                 except FormError as error:
                     db.execute("ROLLBACK TO tenant_row")
                     issues.append(f"Tenants row {number}: {error}")

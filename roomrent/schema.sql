@@ -50,7 +50,10 @@ CREATE TABLE IF NOT EXISTS agreement_documents (
 CREATE TABLE IF NOT EXISTS room_registrations (
     room TEXT PRIMARY KEY REFERENCES rooms,
     tenant INTEGER NOT NULL REFERENCES tenants,
-    reported_move_in TEXT
+    reported_move_in TEXT,
+    reported_deposit INTEGER,
+    reported_currency TEXT,
+    reported_deposit_on TEXT
 );
 
 CREATE TABLE IF NOT EXISTS meters (

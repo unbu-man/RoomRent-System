@@ -471,20 +471,25 @@ function tenantImportView() {
     panel("Tenant workbook", upload) + `<div id="tenant-import-preview">${sections}</div>`;
 }
 
+function depositPreview(item) {
+  if (item.agreement_locked) return tx("Agreement unchanged");
+  return [item.deposit, item.deposit_date].filter(Boolean).map(esc).join("<br>") || "—";
+}
+
 function tenantImportPreview(result) {
   const fields = {name: "Full name", phone: "Phone number", gender: "Gender", telegram: "Telegram",
-    identity_number: "ID number", move_in_date: "Reported move-in"};
+    identity_number: "ID number", move_in_date: "Reported move-in", deposit: "Reported deposit", deposit_date: "Deposit date"};
   const changes = {new: "New tenant", updated: "Update", linked: "Link room", unchanged: "Unchanged"};
-  const rows = result.preview.map(item => [esc(item.room || "—"), esc(item.name), tx(changes[item.status]),
+  const rows = result.preview.map(item => [esc(item.room || "—"), esc(item.name), depositPreview(item), tx(changes[item.status]),
     item.changes.map(change => change.field === "identity_number" ? tx("ID number added") :
-      `${tx(fields[change.field])} ${esc(change.before || "—")} → ${esc(change.after)}`).join("<br>") || "—"]);
+      `${tx(fields[change.field])} ${esc(change.before || "—")} → ${esc(change.after ?? "—")}`).join("<br>") || "—"]);
   const problems = result.issues.length ? `<ul class="notice">${result.issues.map(issue => `<li>${esc(localizeIssue(issue))}</li>`).join("")}</ul>` : "";
   const floors = result.floor_changes.length ? `<h3>${tx("Floor changes")}</h3>` + table(["Room", "From", "To"],
     result.floor_changes.map(item => [esc(item.room), esc(label(item.before || "unknown")), esc(label(item.after))]), "") : "";
   const hasChanges = result.floor_changes.length || result.preview.some(item => item.status !== "unchanged");
   const actions = result.preview_token && hasChanges ? `<div class="actions">${action("Apply import", "apply-tenant-workbook", {classes: "primary"})}</div>` : "";
   const noChanges = !result.issues.length && !hasChanges ? `<p class="muted">${tx("No changes to apply.")}</p>` : "";
-  return panel("Import preview", problems + table(["Room", "Tenant", "Action", "Changes"], rows, "No tenant rows.") +
+  return panel("Import preview", problems + table(["Room", "Tenant", "Reported deposit", "Action", "Changes"], rows, "No tenant rows.") +
     floors + noChanges + actions);
 }
 
@@ -837,6 +842,8 @@ async function openRoom(roomId) {
     ["Occupancy", chip(roomStatus(room))],
     ...occupantFields(room).map(([title, value]) => [title, esc(value)]),
     ...(contact ? [["Phone", esc(contact.phone || "—")]] : []),
+    ...(registered && room.reported_deposit != null
+      ? [["Reported deposit", money(room.reported_deposit, room.reported_currency)]] : []),
     ...(baseRent ? [["Base rent", tx("{amount} per month", {amount: `${baseRent.rate} ${baseRent.currency}`})]] : []),
   ]) + (contact ? `<p class="muted">${tx("Finish the agreement to confirm occupancy and start billing.")}</p>` : "") + `<div class="actions">
    ${owner() ? action(registered ? "Set up agreement" : "Book room", "book", {id: room.id, classes: "primary"}) : ""}
@@ -1043,6 +1050,9 @@ async function openTenant(id, bookingRoom) {
 async function openBooking(roomId, tenantId) {
   const free = state.overview.rooms.filter(room => room.state === "vacant" && (!room.registered_tenant || room.id === roomId));
   const registered = free.find(room => room.id === roomId && room.registered_tenant);
+  if (registered?.reported_move_in && registered.reported_move_in <= currentDay()) {
+    return openHandover(null, true, registered);
+  }
   const tenants = await api("/api/tenants");
   if (!free.length || !tenants.length) {
     dialog("Book room", empty(!free.length ? "All rooms have a current reservation or tenant." : "Register a tenant before booking a room.") +
@@ -1050,21 +1060,22 @@ async function openBooking(roomId, tenantId) {
     return;
   }
   const form = formDialog("Book room",
+    (registered ? detail([["Room", esc(roomId)], ["Tenant", esc(registered.registered_name)]]) :
     row(select("Room", "room", free.map(room => [room.id, `${room.id} · ${label(room.floor || "unknown")}`]), roomId),
         select("Tenant", "tenant", [["", "Choose a tenant"], ...tenants.map(item => [item.id, `${item.name}${item.phone ? ` · ${item.phone}` : ""}`])],
-          tenantId ?? registered?.registered_tenant, "required")) +
-    `<p>${action("Register new tenant", "book-new-tenant", {classes: "small"})}</p>` +
+          tenantId, "required")) +
+    `<p>${action("Register new tenant", "book-new-tenant", {classes: "small"})}</p>`) +
     input("Booking date", "booked_on", currentDay(), dateFormat) +
-    input("Schedule move-in readings", "planned_move_in", "", 'type="date"') +
-    row(input("Deposit received", "deposit", "", 'inputmode="decimal"'),
-        select("Deposit currency", "deposit_currency", currencies, "USD")) +
-    input("Deposit received on", "deposit_on", currentDay(), 'type="date"'),
+    input("Schedule move-in readings", "planned_move_in", registered?.reported_move_in || "", 'type="date"') +
+    depositFields(registered),
     "Save reservation", async (_, values) => {
+      if (registered) Object.assign(values, {room: roomId, tenant: registered.registered_tenant});
       const result = await api("/api/agreements", values);
       await done("Room reserved.");
       await openAgreement(result.id);
     });
-  form.querySelector('[data-action="book-new-tenant"]').addEventListener("click", event => {
+  if (registered) requireDepositDate(form);
+  form.querySelector('[data-action="book-new-tenant"]')?.addEventListener("click", event => {
     event.currentTarget.dataset.id = byName(form, "room").value;
   });
 }
@@ -1691,11 +1702,27 @@ function bindFloorRentDate(settings) {
   });
 }
 
-async function openHandover(id, movingIn) {
+function depositFields(room) {
+  const value = room?.reported_deposit == null ? "" : amount(room.reported_deposit, room.reported_currency);
+  const format = room?.reported_deposit == null ? 'inputmode="decimal"' : decimalFormat;
+  return row(input("Deposit received", "deposit", value, format),
+    select("Deposit currency", "deposit_currency", currencies, room?.reported_currency || "USD")) +
+    input("Deposit received on", "deposit_on", room ? room.reported_deposit_on || "" : currentDay(), 'type="date"');
+}
+
+function requireDepositDate(form) {
+  const deposit = byName(form, "deposit");
+  const update = () => { byName(form, "deposit_on").required = Number(deposit.value) > 0; };
+  deposit.addEventListener("input", update);
+  update();
+}
+
+async function openHandover(id, movingIn, registered = null) {
   const [agreement, settings] = await Promise.all([
-    api(`/api/agreements/${id}`), movingIn ? api("/api/settings") : null,
+    registered ? {...registered, room: registered.id} : api(`/api/agreements/${id}`),
+    movingIn ? api("/api/settings") : null,
   ]);
-  const day = (movingIn && agreement.opening_task?.due_on) || currentDay();
+  const day = registered?.reported_move_in || (movingIn && agreement.opening_task?.due_on) || currentDay();
   const baseRent = movingIn ? floorRentsOn(settings, day)[agreement.floor] : null;
   const rent = movingIn ? row(input("Monthly rent", "rent", baseRent?.rate, decimalFormat),
     select("Rent currency", "rent_currency", currencies, baseRent?.currency || "USD")) +
@@ -1707,28 +1734,40 @@ async function openHandover(id, movingIn) {
       input("Transfer reference", "rent_reference", "", 'maxlength="100"')) +
     `<p class="muted">${tx("Use the rent currency above. The amount is credited to later rent bills.")}</p>`);
   const task = `<label class="inline"><input type="checkbox" name="staff_handover" checked> ${tx("Add a staff task to hand over keys and check the room")}</label>`;
-  const form = formDialog(`${tr(movingIn ? "Move in" : "Move out")} · ${tr("Room {room}", {room: agreement.room})}`,
+  const title = registered ? "Set up agreement" : movingIn ? "Move in" : "Move out";
+  const form = formDialog(`${tr(title)} · ${tr("Room {room}", {room: agreement.room})}`,
+    (registered ? detail([["Tenant", esc(registered.registered_name)]]) : "") +
     input(movingIn ? "Move-in date" : "Move-out date", movingIn ? "start_on" : "end_on",
       day, dateFormat) + rent +
+    (registered ? depositFields(registered) + input("Billing begins", "billing_start_on", currentDay(), dateFormat) +
+      `<p class="muted">${tx("Use readings from the billing start date. Leave them blank to use saved staff readings. Earlier months will not be billed.")}</p>` : "") +
     utilityKeys.map(kind => {
       const meter = tr(kind);
       return input(tr("Confirmed {meter} reading ({unit})", {meter, unit: unit(kind)}), kind, "", movingIn ? 'inputmode="decimal"' : decimalFormat) +
         meterPhotoBox(kind);
     }).join("") +
-      (movingIn ? `<p class="muted">${tx("Leave a reading blank to use the staff reading saved for the move-in date.")}</p>` + advance + task : ""),
+      (movingIn && !registered ? `<p class="muted">${tx("Leave a reading blank to use the staff reading saved for the move-in date.")}</p>` + advance + task : ""),
     movingIn ? "Complete move-in" : "Close agreement", async (form, values) => {
       values.readings = Object.fromEntries(utilityKeys.map(kind => {
         captures[kind](false);
         return [kind, {value: values[kind]}];
       }));
       if (movingIn) {
-        values.staff_handover = byName(form, "staff_handover").checked;
+        values.staff_handover = !registered && byName(form, "staff_handover").checked;
         values.use_staff_readings = true;
       }
-      await api(`/api/agreements/${id}/move-${movingIn ? "in" : "out"}`, values);
+      if (registered) {
+        const {registered_tenant: tenant, reported_move_in, reported_deposit, reported_currency, reported_deposit_on} = registered;
+        values.registration = {tenant, reported_move_in, reported_deposit, reported_currency, reported_deposit_on};
+        const result = await api(`/api/room-registrations/${registered.id}/activate`, values);
+        id = result.id;
+      } else {
+        await api(`/api/agreements/${id}/move-${movingIn ? "in" : "out"}`, values);
+      }
       await done(movingIn ? "Move-in bill is ready to print." : "Agreement closed. Review the final invoice and deposit.");
       await openAgreement(id);
     });
+  if (registered) requireDepositDate(form);
   if (movingIn) {
     const rentField = byName(form, "rent");
     const currencyField = byName(form, "rent_currency");
@@ -1971,7 +2010,9 @@ function excelView() {
   const preview = imported ? `<hr class="divider"><h3>${tx("Import preview")}</h3>
     ${imported.contactsOnly ? `<p>${tx("This import links tenant records to rooms for agreement setup.")}</p>` : ""}
     ${issues.length ? `<ul class="notice">${issues.map(issue => `<li>${esc(localizeIssue(issue))}</li>`).join("")}</ul>` : ""}
-    ${table(["Room", "Tenant", "Status"], imported.result.preview.map(row => [esc(row.room), esc(row.name), chip(row.status)]), "No tenant rows. The workbook may contain floor assignments only.")}
+    ${table(["Room", "Tenant", "Status", ...(imported.contactsOnly ? ["Reported deposit"] : [])],
+      imported.result.preview.map(row => [esc(row.room), esc(row.name), row.agreement_locked ? tx("Agreement unchanged") : chip(row.status),
+        ...(imported.contactsOnly ? [row.agreement_locked ? "—" : depositPreview(row)] : [])]), "No tenant rows. The workbook may contain floor assignments only.")}
     ${issues.length ? "" : `<div class="actions">${action("Apply import", "apply-excel", {classes: "primary"})}</div>`}` : "";
   const exportForm = `<form id="excel-export">
   ${select("Floor", "floor", [["", "All floors"], ["ground", "Ground floor"], ["upper", "First floor"]], "")}

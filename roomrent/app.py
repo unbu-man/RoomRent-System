@@ -484,6 +484,27 @@ def get_agreement_document(lease_id: int, download: bool = False, user=Depends(o
     })
 
 
+@app.post("/api/room-registrations/{room}/activate")
+def activate_registration(room: str, body: dict, user=Depends(owner)):
+    # Validate the exact registration the owner reviewed. Booking and move-in
+    # must roll back together if either opening reading or any date is invalid.
+    with database(write=True) as db:
+        registration = one(db, """
+            SELECT tenant,reported_move_in,reported_deposit,reported_currency,reported_deposit_on
+            FROM room_registrations WHERE room=?
+        """, (room,))
+        if not registration or registration != body.get("registration"):
+            raise FormError("Room details changed. Refresh the page and review the agreement again.")
+        if registration["reported_deposit"] is not None and body.get("deposit") in (None, ""):
+            raise FormError("Confirm the deposit amount. Enter 0 for no deposit.")
+        calendar_date(body.get("billing_start_on"), "Start billing on")
+        identifier = ledger.create_booking(db, {
+            **body, "room": room, "tenant": registration["tenant"], "booked_on": body.get("start_on"),
+        })
+        ledger.move_in(db, identifier, body, user["username"])
+        return {"id": identifier}
+
+
 @app.post("/api/agreements")
 def booking(body: dict, user=Depends(owner)):
     with database(write=True) as db:
