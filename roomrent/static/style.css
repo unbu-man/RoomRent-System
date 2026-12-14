@@ -99,9 +99,13 @@ small,.muted { color: var(--muted) }
 .expense-totals .metric strong { font-size: clamp(16px, 3vw, 23px) }
 .expense-note { display: block; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 28ch; color: var(--muted) }
 .bill-filters input { flex: 1; width: 16rem; min-width: min(100%, 14rem) }
-.report-filters { align-items: flex-end }
-.report-filters > label { margin-bottom: 0 }
-.report-filters input,.filters.report-filters > .btn { min-height: 44px }
+.report-month-label { margin-bottom: 5px }
+/* Also match older report rows where the month input is inside its label. */
+.report-filters,.filters:has(> [data-month-report]) { align-items: flex-end }
+.report-filters > label,.filters:has(> [data-month-report]) > label { margin-bottom: 0 }
+.report-filters input,.filters.report-filters > .btn,
+.filters:has(> [data-month-report]) :is(input,.btn) { min-height: 44px }
+.report-filters > input { font-weight: 650; min-width: 0 }
 .bill-dates { margin-bottom: 0 }
 .bill-date-help { margin: 6px 0 14px; font-size: 12px }
 .bill-month { color: var(--muted); font-size: 14px; margin: 16px 0 6px }

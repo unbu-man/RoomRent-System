@@ -323,6 +323,18 @@ function monthlyPrintUrl(report, month, rate = "") {
   const query = rate ? `?khr_per_usd=${encodeURIComponent(rate)}` : "";
   return `/print/${report}/${encodeURIComponent(month)}${query}`;
 }
+function monthReportControls(report, month, rate = "") {
+  const accounting = report === "profit-loss";
+  const id = accounting ? "accounting-month" : "reading-month";
+  return `<label class="report-month-label" for="${id}">${tx(accounting ? "Reporting month" : "Reading month")}</label>
+    <div class="filters report-filters">
+      <input id="${id}" type="month" name="${accounting ? "month" : "reading_month"}" value="${esc(month)}"
+        min="2000-01" max="2100-12" placeholder="YYYY-MM" ${accounting ? "" : "required"}>
+      <a class="btn${accounting ? "" : " small"}" data-month-report="${report}"
+        href="${esc(monthlyPrintUrl(report, month, rate))}" target="_blank" rel="noopener">
+        ${tx(accounting ? "Print profit and loss" : "Print meter report")}</a>
+    </div>`;
+}
 function monthlyReadingsView(board) {
   state.monthlyReadings = board;
   const complete = row => row.meters.every(meter => meter.value !== null);
@@ -344,10 +356,7 @@ function monthlyReadingsView(board) {
     }).join("")}</div></article>`).join("");
   return head("Monthly readings", "Record water and electricity on each room’s billing cutoff date.",
     action("Quick reading", "reading", {classes: "primary", icon: "meter"})) +
-    `<div class="filters report-filters">${input("Reading month", "reading_month", board.month,
-      'id="reading-month" type="month" min="2000-01" max="2100-12" placeholder="YYYY-MM" required')}
-      <a class="btn small" data-month-report="meter-report" href="${esc(monthlyPrintUrl("meter-report", board.month))}"
-        target="_blank" rel="noopener">${tx("Print meter report")}</a></div>` +
+    monthReportControls("meter-report", board.month) +
     panel("Due readings", cards(due) || empty("No monthly readings are due.")) +
     (upcoming.length ? panel("Upcoming readings", cards(upcoming)) : "") +
     (recorded.length ? panel("Recorded this month", cards(recorded)) : "");
@@ -483,11 +492,7 @@ function accountingView(report) {
   state.accounting = report;
   const tools = action("Add expense", "add-expense", {classes: "primary", icon: "plus"});
   const result = report.profit_loss;
-  const printReport = `<a class="btn" data-month-report="profit-loss"
-    href="${esc(monthlyPrintUrl("profit-loss", report.month, result.khr_per_usd))}"
-    target="_blank" rel="noopener">${tx("Print profit and loss")}</a>`;
-  const month = `<div class="filters report-filters">${input("Reporting month", "month", report.month,
-    'id="accounting-month" type="month" min="2000-01" max="2100-12" placeholder="YYYY-MM"')}${printReport}</div>`;
+  const month = monthReportControls("profit-loss", report.month, result.khr_per_usd);
   const income = Object.entries(result.revenue).map(([kind, values]) => [
     esc(label(kind)), money(values.USD, "USD"), money(values.KHR, "KHR"),
   ]);
