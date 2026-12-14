@@ -342,22 +342,26 @@ class RentWorkflow(unittest.TestCase):
         self.login("owner")
         self.assertFalse(self.read(f"/api/invoices/{invoice}")["issues"])
 
-    def test_signed_agreement_stays_with_lease_and_requires_owner(self):
+    def legacy_document(self, lease, mime, content):
+        # Simulate a document from a previous release without enabling uploads.
+        with database(write=True) as db:
+            db.execute("INSERT INTO agreement_documents(lease,mime,content,uploaded_on) VALUES (?,?,?,?)",
+                       (lease, mime, content, self.now))
+
+    def test_signed_agreement_is_read_only_and_requires_owner(self):
         self.setup_property()
         old = self.book("Previous tenant", "001", "2025-01-01")
         path = f"/api/agreements/{old}/document"
         self.assertIsNone(self.read(f"/api/agreements/{old}")["document"])
-        self.write(path, {"file": display_photo("Agreement")}, "PUT")
-        photo = self.client.get(path)
-        self.assertEqual(photo.headers["Content-Type"], "image/jpeg")
-        self.assertTrue(photo.headers["Content-Disposition"].startswith("inline"))
-        self.assertEqual(self.read(f"/api/agreements/{old}")["document"]["uploaded_on"], self.now)
+        self.write(path, {"file": display_photo("Agreement")}, "PUT", expected=405)
+        self.assertIsNone(self.read(f"/api/agreements/{old}")["document"])
 
         buffer = io.BytesIO()
         Image.new("RGB", (200, 300), "white").save(buffer, "PDF")
         pdf = buffer.getvalue()
-        self.write(path, {"file": data_url(pdf, "application/pdf")}, "PUT")
-        self.write(path, {"file": data_url(b"not a PDF", "application/pdf")}, "PUT", expected=422)
+        self.legacy_document(old, "application/pdf", pdf)
+        self.assertEqual(self.read(f"/api/agreements/{old}")["document"]["uploaded_on"], self.now)
+        self.write(path, {"file": data_url(pdf + b"\n", "application/pdf")}, "PUT", expected=405)
         downloaded = self.client.get(f"{path}?download=true")
         self.assertEqual(downloaded.headers["Content-Disposition"], f'attachment; filename="agreement-{old}.pdf"')
         self.assertEqual(downloaded.headers["Content-Type"], "application/pdf")
@@ -371,13 +375,19 @@ class RentWorkflow(unittest.TestCase):
 
         self.login("staff")
         self.assertEqual(self.client.get(path).status_code, 403)
-        self.write(path, {"file": data_url(pdf, "application/pdf")}, "PUT", expected=403)
+        self.write(path, {"file": data_url(pdf, "application/pdf")}, "PUT", expected=405)
 
     def test_owner_backup_restores_a_standalone_database(self):
         self.setup_property()
         agreement = self.book("Backup example", "001", "2025-01-01")
-        self.write(f"/api/agreements/{agreement}/document", {"file": display_photo("Signed")}, "PUT")
-        document = self.client.get(f"/api/agreements/{agreement}/document").content
+        buffer = io.BytesIO()
+        Image.new("RGB", (200, 300), "white").save(buffer, "JPEG")
+        document = buffer.getvalue()
+        self.legacy_document(agreement, "image/jpeg", document)
+        photo = self.client.get(f"/api/agreements/{agreement}/document")
+        self.assertEqual(photo.headers["Content-Type"], "image/jpeg")
+        self.assertTrue(photo.headers["Content-Disposition"].startswith("inline"))
+        self.assertEqual(photo.content, document)
         response = self.client.get("/api/backup")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["Content-Disposition"], f'attachment; filename="roomrent-{self.now}.sqlite3"')

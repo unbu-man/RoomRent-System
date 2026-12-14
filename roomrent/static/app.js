@@ -1637,23 +1637,12 @@ async function openAgreement(id) {
     table(["Action", "Amount", "Date", "Details", ""], settlements, "No deposit settlements yet."), true);
 }
 function agreementDocument(record) {
+  if (!record.document) return "";
   const path = `/api/agreements/${record.id}/document`;
-  return `<hr class="divider"><h3>${tx("Signed agreement")}</h3>` +
-    (record.document ? `<p class="muted">${tx("Uploaded on {date}", {date: record.document.uploaded_on})}</p>`
-      : `<p class="muted">${tx("No signed agreement has been uploaded.")}</p>`) +
-    `<div class="actions">${record.document ? `<a class="btn" href="${path}" target="_blank" rel="noopener">${tx("View agreement")}</a>` +
-      link("Download agreement", `${path}?download=true`) : ""}${action(record.document ? "Replace signed agreement" : "Upload signed agreement",
-      "upload-agreement", {id: record.id, icon: "up"})}</div>`;
-}
-function uploadAgreement(id) {
-  formDialog("Upload signed agreement",
-    `<label>${tx("Photo or PDF")}<input name="file" type="file" accept="image/jpeg,image/png,image/webp,application/pdf" required></label>
-     <p class="muted">${tx("Choose one photo or PDF up to 6 MB. Use one PDF for multiple pages.")}</p>`,
-    "Save agreement file", async form => {
-      await put(`/api/agreements/${id}/document`, {file: await dataUrl(byName(form, "file").files[0])});
-      message("Signed agreement saved.");
-      await openAgreement(id);
-    });
+  return `<hr class="divider"><h3>${tx("Signed agreement")}</h3>
+    <p class="muted">${tx("Uploaded on {date}", {date: record.document.uploaded_on})}</p>
+    <div class="actions"><a class="btn" href="${path}" target="_blank" rel="noopener">${tx("View agreement")}</a>
+      ${link("Download agreement", `${path}?download=true`)}</div>`;
 }
 function roomInvoiceTable(invoices) {
   return table(["Invoice", "Tenant", "Period", "Status", ""], invoices.map(item => [
@@ -2214,7 +2203,6 @@ const handlers = {
   book: (id, key) => openBooking(key),
   "book-new-tenant": (_, room) => openTenant(null, room ?? ""),
   agreement: openAgreement,
-  "upload-agreement": uploadAgreement,
   services: openServices,
   "move-in": id => openHandover(id, true),
   "opening-request": requestOpeningReadings,

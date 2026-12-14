@@ -2,6 +2,10 @@
 
 RoomRent-System manages rooms, tenants, meter readings, Khmer invoices, payments, and deposit refunds for a 21-room property in Cambodia.
 
+For [Cloud Run deployment](deploy/README.md), Telegram uses immediate webhooks. One
+Cloud Scheduler job checks billing, pending notifications and retries every five
+minutes. The local Docker setup below still uses polling.
+
 ## Run the app
 
 ### With Docker
@@ -82,7 +86,7 @@ The default database is `data/roomrent.sqlite3`. For staff access from phones, r
 - On the Owner dashboard, choose a **Reading month** to see how many room meters have a reading in that month. On the staff **Monthly readings** screen, **Print meter report** shows the latest electricity and water readings and their dates.
 - Staff can open **Monthly readings → Quick reading**, choose the room and meter, then tap **Take photo** or **Upload photo**. RoomRent automatically crops the mechanical counter and fills a clear reading. Supported automatic scans use five whole-unit digits beside the red band for electricity and four whole-unit digits on framed water counters. Use **Zoom in** and **Zoom out** on the photo or the close-up. Tap **Enter manually** to type the value beside the image. If the crop misses the digits, take a closer photo or frame the row using the green box or its four corners. **Save reading** stores the confirmed value, date and staff member; the meter photo is not stored.
 - **Bills** groups move-in and monthly invoices by month. Search by room, tenant, invoice number or date. Use **From date** and **To date** to filter by the issue date or the billing cutoff for drafts. Each room also has its own invoice history. Use **Edit invoice template** to change the headings and payment reminder on new invoices. **Test print** uses the saved property details and a demo QR. Use **កែព័ត៌មានផ្ទះជួល** in the preview to edit the property header in **Settings**. You can print the sample or download the PDF without saving an invoice.
-- In **Tenants**, use **Show contact details** to reveal phone numbers, Telegram and gender. Use **Open** to view the complete record. In a room's rental agreement, select **Upload signed agreement** to keep a photo or PDF up to 6 MB. Use one PDF for a multi-page agreement. The owner can view or download the file, including from **Room history** after move-out.
+- In **Tenants**, use **Show contact details** to reveal phone numbers, Telegram and gender. Use **Open** to view the complete record. RoomRent stores the rental details needed for billing, not new signed contract files. The owner can still view or download older documents, including from **Room history** after move-out. A signed file is not required for move-in.
 - Open **Bills → Bill report**, then choose **Monthly** for individual invoices or **Yearly** for totals by month. Both views show regular and final invoices by issue date, current payments and credits applied to those invoices, and what is still due. The report shows USD and KHR separately and counts drafts by their cutoff date.
 
 The app supports manual cash and confirmed bank-transfer records. The payment QR is for display, and refunds are marked in the app after staff return the money. Review OCR suggestions against the original ID or meter display before saving. Test with the actual meter and ID formats during the property pilot.

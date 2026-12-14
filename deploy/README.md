@@ -3,9 +3,11 @@
 No cloud resources are created by these files. Local Docker Compose remains supported
 with SQLite and Telegram polling; the serverless mode uses PostgreSQL, request-based
 Cloud Run and a single Scheduler job. No permanent meter image storage or external
-OCR service is needed. Tenant identity images, signed agreements and bank QR images
+OCR service is needed. Tenant identity images, existing signed agreements and bank QR images
 remain in the private PostgreSQL database (BYTEA), protected by the current account
-permissions. Monitor space and arrange encrypted backups.
+permissions. New signed agreement uploads and replacements are disabled. Existing
+files are not deleted and still use database space. Monitor space and arrange
+encrypted backups.
 
 ## 1. Prepare a private database
 
@@ -91,13 +93,31 @@ is bounded (five attempts or 24 hours); private messages retain the existing
 not exactly-once. If a delivery fails permanently, inspect logs (no payloads) and
 ask staff to repeat or use /retryinvoice. Meter image bytes are processed in RAM.
 
-Create one Cloud Scheduler HTTP job via Cloud Console:
-* Cron: `* * * * *` (every minute); timezone Asia/Phnom_Penh.
+Create **one** Cloud Scheduler HTTP job per environment via Cloud Console.
+If a job already exists, edit it instead of adding another.
+* Cron: `*/5 * * * *` (every five minutes); timezone `Asia/Phnom_Penh`.
 * URL: the service's HTTPS URL followed by /api/internal/tick.
 * Method POST, body `{}`, headers Content-Type application/json and
   X-RoomRent-Job-Secret containing the scheduler secret.
 * Set a 300-second attempt deadline and retry policy. Restrict scheduler job
   configuration visibility to administrators (it contains a secret).
+
+For an existing job, verify the project, region, job name and target URL before
+running this schedule-only update. Do not run it against a production job during staging.
+
+```sh
+gcloud scheduler jobs update http "$JOB_NAME" \
+  --project="$PROJECT_ID" --location="$REGION" \
+  --schedule='*/5 * * * *' --time-zone='Asia/Phnom_Penh' \
+  --format='value(schedule,timeZone)'
+```
+
+Pulling code or redeploying Cloud Run does not change an existing Scheduler job.
+This schedule makes 8,640 scheduled calls in 30 days instead of 43,200, excluding
+retries. It does not guarantee lower charges. Telegram still calls the webhook
+directly on each update. Background work can wait until the next five-minute
+tick; failed or queued messages may take longer. Monitor delivery failures,
+particularly for time-sensitive private messages.
 
 Tick creates due invoice drafts, dispatches pending notifications, and retries
 queued Telegram updates. The existing notification claim and invoice constraints

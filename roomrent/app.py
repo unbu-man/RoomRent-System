@@ -472,18 +472,6 @@ def agreement(lease_id: int, user=Depends(owner)):
         return item
 
 
-@app.put("/api/agreements/{lease_id}/document")
-def upload_agreement_document(lease_id: int, body: dict, user=Depends(owner)):
-    mime, content = media.agreement_document(body.get("file"))
-    with database(write=True) as db:
-        ledger.lease_by_id(db, lease_id)
-        db.execute("""
-            INSERT INTO agreement_documents (lease,mime,content,uploaded_on) VALUES (?,?,?,?)
-            ON CONFLICT(lease) DO UPDATE SET mime=excluded.mime,content=excluded.content,uploaded_on=excluded.uploaded_on
-        """, (lease_id, mime, content, today().isoformat()))
-    return {"ok": True}
-
-
 @app.get("/api/agreements/{lease_id}/document")
 def get_agreement_document(lease_id: int, download: bool = False, user=Depends(owner)):
     with database() as db:
