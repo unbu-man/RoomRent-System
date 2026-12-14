@@ -44,7 +44,7 @@ def queue_text(rows):
 
 def linked_worker(db, bot_key, chat_id):
     return one(db, """
-        SELECT a.id, a.username FROM telegram_account_links l JOIN accounts a ON a.id=l.account_id
+        SELECT a.id, a.username, a.role FROM telegram_account_links l JOIN accounts a ON a.id=l.account_id
         WHERE l.bot_key=? AND l.chat_id=? AND a.active=1 AND a.password_hash IS NOT NULL
         AND a.role IN ('owner','staff')
     """, (bot_key, chat_id))

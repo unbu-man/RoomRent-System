@@ -5,7 +5,7 @@ import time
 from ipaddress import IPv4Address, IPv4Network
 from urllib.parse import urlencode, urlsplit
 
-from . import accounts, tasks, telegram_meters, telegram_records
+from . import accounts, tasks, telegram_group, telegram_meters, telegram_records
 from .store import FormError, database, one
 
 CODE_SECONDS = 10 * 60
@@ -417,6 +417,9 @@ def process_meter_photo(bot_key, chat_id, entry):
 
 
 def process_update(bot_key, update):
+    if isinstance(update.get("callback_query"), dict):
+        telegram_group.callback(bot_key, update["callback_query"])
+        return
     entry = update.get("message") or update.get("my_chat_member") or {}
     chat = entry.get("chat", {})
     chat_id = chat.get("id")
@@ -429,6 +432,9 @@ def process_update(bot_key, update):
                     INSERT INTO telegram_staff_groups(bot_key,chat_id,title) VALUES (?,?,?)
                     ON CONFLICT(bot_key,chat_id) DO UPDATE SET title=excluded.title
                 """, (bot_key, chat_id, chat.get("title", "")))
+            if ("message" in update and str(chat_id) == tasks.telegram_target()
+                    and type(entry.get("date")) is int and 0 <= time.time() - entry["date"] < CODE_SECONDS):
+                telegram_group.message(bot_key, chat_id, entry)
         return
     if chat.get("type") != "private" or chat_id <= 0 or entry.get("from", {}).get("id") != chat_id:
         return
@@ -502,7 +508,7 @@ def process_update(bot_key, update):
 
 
 def poll(bot_key, offset):
-    options = {"allowed_updates": ["message", "my_chat_member"] if tasks.telegram_task_alerts_enabled() else ["message"],
+    options = {"allowed_updates": ["message", "my_chat_member", "callback_query"] if tasks.telegram_task_alerts_enabled() else ["message"],
                "timeout": 5}
     if offset is not None:
         options["offset"] = offset

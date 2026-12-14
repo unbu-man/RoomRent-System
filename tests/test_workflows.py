@@ -230,6 +230,139 @@ class RentWorkflow(unittest.TestCase):
             self.assertEqual(fetch.call_count, 4)
             self.assertEqual([(row["number"], row["status"]) for row in db.execute("SELECT number,status FROM invoices")], [(1, "issued")])
 
+    def test_khmer_group_cutoff_photos_edit_cancel_and_invoice(self):
+        self.setup_property()
+        day = today()
+        start = (day - timedelta(days=1)).isoformat()
+        for room in ("009", "012"):
+            lease = self.book("Private tenant " + room, room, start)
+            self.write(f"/api/agreements/{lease}/move-in", {
+                "start_on": start, "billing_day": day.day, "rent_currency": "USD",
+                "readings": {"electricity": {"value": "1200"}, "water": {"value": "45"}},
+            })
+        group, staff, owner = -9000001, 1001, 1002
+        self.enterContext(patch.dict(os.environ, {
+            "ROOMRENT_TELEGRAM_TOKEN": "12345678:" + secrets.token_urlsafe(24),
+            "ROOMRENT_TELEGRAM_CHAT_ID": str(group),
+        }))
+        key = tasks.telegram_bot_key()
+        with database(write=True) as db:
+            for name, sender in (("staff", staff), ("owner", owner)):
+                db.execute("INSERT INTO telegram_account_links(account_id,bot_key,chat_id) "
+                           "SELECT id,?,? FROM accounts WHERE username=?", (key, sender, name))
+            business.create_drafts(db, day)
+        sent, docs, answers = [], [], []
+
+        def simulate(method, fields, **kwargs):
+            if method == "answerCallbackQuery":
+                answers.append(fields)
+                return True
+            self.assertEqual(int(fields["chat_id"]), group)
+            if method == "sendDocument":
+                docs.append(kwargs["document"])
+                if len(docs) == 1:
+                    raise tasks.TelegramError("Network failure")
+            else:
+                self.assertIn(method, ("sendMessage", "editMessageText"))
+                sent.append(fields)
+            return {"message_id": len(sent)}
+
+        self.enterContext(patch.object(tasks, "telegram_call", side_effect=simulate))
+        fetch = self.enterContext(patch.object(telegram_meters, "fetch_photo", return_value="temporary"))
+        scan = self.enterContext(patch.object(telegram_meters, "scan_reading",
+                                              side_effect=[(None, None), ("0054", None), ("01395", None)]))
+        render = self.enterContext(patch.object(media, "pdf_bytes", return_value=b"%PDF-test"))
+        tasks.deliver_notifications()
+        tasks.deliver_notifications()
+        self.assertEqual(len(sent), 1)
+        self.assertIn("009 និង 012", sent[0]["text"])
+        self.assertNotIn("Private tenant", sent[0]["text"])
+
+        def action(label, index=-1):
+            button = next(btn for row in sent[index]["reply_markup"]["inline_keyboard"]
+                          for btn in row if label in btn["text"])
+            self.assertLessEqual(len(button["callback_data"].encode()), 64)
+            return button["callback_data"]
+
+        def tap(data, user=staff, chat=group):
+            telegram_recovery.process_update(key, {"callback_query": {
+                "id": str(len(answers) + 1), "data": data, "from": {"id": user},
+                "message": {"chat": {"type": "supergroup", "id": chat}, "message_id": len(sent)},
+            }})
+
+        def reply(text=None, user=staff, parent=None):
+            entry = {"chat": {"type": "supergroup", "id": group}, "from": {"id": user},
+                     "date": int(time.time()), "message_id": 500 + len(sent),
+                     "reply_to_message": {"message_id": parent or len(sent)}}
+            if text is None:
+                entry["photo"] = [{"file_id": "sensitive-file-id", "width": 650, "height": 190}]
+            else:
+                entry["text"] = text
+            telegram_recovery.process_update(key, {"message": entry})
+
+        first, second = action("០០៩"), action("០១២")
+        tap(first, user=999)
+        tap(first, chat=-98765)
+        self.assertEqual(len(sent), 1)
+        self.assertTrue(all(item["show_alert"] for item in answers))
+        tap(first)
+        self.assertIn("ទឹក", sent[-1]["text"])
+        reply(parent=999)
+        reply(user=999)
+        fetch.assert_not_called()
+        reply()
+        self.assertIn("មិនអាចអាន", sent[-1]["text"])
+        prompt = len(sent)
+        reply()
+        reply(parent=prompt)
+        self.assertIn("ភ្លើង", sent[-1]["text"])
+        reply()
+        self.assertEqual([call.args[1] for call in scan.call_args_list], ["water", "water", "electricity"])
+        self.assertIn("🏠 បន្ទប់លេខ ០០៩", sent[-1]["text"])
+        self.assertIn("💧 ទឹក៖ ៥៤", sent[-1]["text"])
+        original = action("បញ្ជាក់")
+        tap(action("កែប្រែ"))
+        tap(action("ភ្លើង"))
+        reply("១៣៩៦")
+        self.assertIn("⚡ ភ្លើង៖ ១៣៩៦", sent[-1]["text"])
+        tap(original)
+        self.assertTrue(answers[-1]["show_alert"])
+        with database() as db:
+            self.assertIsNone(db.execute("SELECT id FROM readings WHERE purpose='daily'").fetchone())
+            draft = db.execute("SELECT progress FROM telegram_meter_drafts").fetchone()["progress"]
+            self.assertNotIn("sensitive-file-id", draft)
+        confirm = action("បញ្ជាក់")
+        tap(confirm, user=owner)
+        self.assertIn("មិនអាចផ្ញើ", sent[-1]["text"])
+        retry = action("ម្ដងទៀត")
+        tap(confirm)
+        tap(retry, user=owner)
+        tap(retry, user=owner)
+        self.assertEqual(docs, [("invoice-001.pdf", b"%PDF-test")] * 2)
+        self.assertIn("009", render.call_args.args[0])
+        tap(second)
+        reply("52")
+        reply("1380")
+        stale = action("បញ្ជាក់")
+        tap(action("បោះបង់"))
+        self.assertIn("បានលុប", sent[-1]["text"])
+        self.assertIn("message_id", sent[-1])
+        tap(stale)
+        self.assertEqual(len(docs), 2)
+        with database() as db:
+            self.assertIsNone(db.execute("SELECT task FROM telegram_meter_drafts").fetchone())
+            saved = db.execute("SELECT * FROM readings WHERE purpose='daily' ORDER BY id").fetchall()
+            self.assertEqual([(r["value"], r["recorded_by"], r["photo"]) for r in saved],
+                             [("1396", "owner", None), ("54", "owner", None)])
+            self.assertIsNone(db.execute("SELECT id FROM photos WHERE kind='meter'").fetchone())
+            invoices = db.execute("SELECT number,status FROM invoices WHERE status='issued'").fetchall()
+            self.assertEqual([(i["number"], i["status"]) for i in invoices], [(1, "issued")])
+        tap(action("បន្ទប់ត្រូវកត់ថ្ងៃនេះ"))
+        self.assertIn("012", sent[-1]["text"])
+        reply("កត់ត្រា")
+        self.assertIn("012", sent[-1]["text"])
+        self.assertNotIn("009", sent[-1]["text"])
+
     def test_floor_rent_schedule_suggests_rent_by_move_in_date(self):
         self.setup_property()
         path = "/api/floor-rents"
@@ -1392,7 +1525,7 @@ class RentWorkflow(unittest.TestCase):
             cutoff = next(row for row in board if row["meter_request"] == "cutoff")
             self.assertEqual(cutoff["due_on"], end)
             tasks.deliver_notifications()
-            self.assertIn("monthly invoice", telegram.call_args.args[1]["text"])
+            self.assertIn("វិក្កយបត្រប្រចាំខែ", telegram.call_args.args[1]["text"])
             invoices = self.read("/api/invoices?room=001&include_move_in=true")
             self.assertEqual(len(invoices), 2)
             self.assertEqual(next(row for row in invoices if row.get("type") == "move_in")["tenant_name"], "Meter workflow tenant")

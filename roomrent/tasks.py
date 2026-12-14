@@ -219,9 +219,39 @@ def claim_notice():
             WHERE n.state='pending' AND n.next_attempt<=? AND t.state='open'
             ORDER BY n.next_attempt,n.id LIMIT 1
         """, (current,))
-        if row:
-            db.execute("UPDATE task_notices SET next_attempt=? WHERE id=?", (current + 60, row["id"]))
-    return row
+        if not row:
+            return []
+        notices = [row]
+        # Claim today's monthly requests together, under the same database lock.
+        if row["meter_request"] == "cutoff" and row["due_on"] == today().isoformat() and telegram_target().startswith("-"):
+            notices += many(db, """
+                SELECT n.id,n.attempts,t.id AS task_id,t.room FROM task_notices n
+                JOIN staff_tasks t ON t.id=n.task JOIN meter_requests r ON r.task=t.id
+                WHERE n.state='pending' AND n.next_attempt<=? AND n.id<>? AND t.state='open'
+                AND t.due_on=? AND r.invoice IS NOT NULL AND t.assignee=? ORDER BY t.room
+            """, (current, row["id"], row["due_on"], row["assignee"]))
+        db.executemany("UPDATE task_notices SET next_attempt=? WHERE id=?",
+                       [(current + 60, notice["id"]) for notice in notices])
+    return notices
+
+
+def notice_message(notices, target):
+    notice = notices[0]
+    if notice["meter_request"] == "cutoff" and target.startswith("-"):
+        if notice["due_on"] == today().isoformat():
+            from .telegram_group import reminder
+            return reminder(notices)
+        return {"text": (f"សូមពិនិត្យលេខកុងទ័រទឹក និងភ្លើងសម្រាប់វិក្កយបត្រប្រចាំខែ "
+                         f"បន្ទប់លេខ {notice['room']} ថ្ងៃទី {notice['due_on']} ក្នុង RoomRent។")}
+    header = "Task reminder" if notice["notice_kind"] == "due" else "New staff task"
+    location = f"Room {notice['room']}\n" if notice["room"] else ""
+    instruction = TASK_KINDS[notice["kind"]]
+    if notice["kind"] == "meter":
+        instructions = {"opening": "Please record the opening water and electricity readings for move-in.",
+                        "cutoff": "Please record the water and electricity readings for the monthly invoice."}
+        instruction = instructions.get(notice["meter_request"], "Please record the water and electricity readings.")
+    return {"text": (f"RoomRent · {header} #{notice['task_id']}\n"
+                     f"{location}{instruction}\nDue: {notice['due_on']}\nOpen Tasks in RoomRent.")}
 
 
 def deliver_notifications():
@@ -230,41 +260,35 @@ def deliver_notifications():
         return
     default_staff = os.getenv("ROOMRENT_TELEGRAM_STAFF_USERNAME", "").strip()
     for _ in range(5):
-        notice = claim_notice()
-        if not notice:
+        notices = claim_notice()
+        if not notices:
             return
-        header = "Task reminder" if notice["notice_kind"] == "due" else "New staff task"
-        location = f"Room {notice['room']}\n" if notice["room"] else ""
-        meter_instructions = {"opening": "Please record the opening water and electricity readings for move-in.",
-                              "cutoff": "Please record the water and electricity readings for the monthly invoice."}
-        instruction = TASK_KINDS[notice["kind"]]
-        if notice["kind"] == "meter":
-            instruction = meter_instructions.get(notice["meter_request"], "Please record the water and electricity readings.")
-        payload = {"chat_id": target, "text": (
-            f"RoomRent · {header} #{notice['task_id']}\n"
-            f"{location}{instruction}\nDue: {notice['due_on']}\nOpen Tasks in RoomRent."
-        )}
-        assignee = notice["assignee"] or default_staff
+        payload = {"chat_id": target, **notice_message(notices, target)}
+        assignee = notices[0]["assignee"] or default_staff
         if re.fullmatch(r"@[A-Za-z0-9_]{1,32}", assignee):
             payload["text"] = f"{assignee}\n{payload['text']}"
             payload["entities"] = [{"type": "mention", "offset": 0, "length": len(assignee)}]
-        next_attempt = int(time.time())
-        attempts = notice["attempts"] + 1
+        failure = None
         try:
             telegram_call("sendMessage", payload)
-            state = "sent"
         except TelegramError as error:
-            retry = error.retry_after is not None and attempts < 5
-            state = "pending" if retry else "failed"
-            if retry:
-                next_attempt += max(error.retry_after, 2 ** attempts * 30)
-            else:
-                LOGGER.warning("Telegram alert for staff task #%s failed. %s", notice["task_id"], error)
+            failure = error
         with database(write=True) as db:
-            db.execute("""
-                UPDATE task_notices SET state=?, attempts=?, next_attempt=?
-                WHERE id=? AND state='pending'
-            """, (state, attempts, next_attempt, notice["id"]))
+            for item in notices:
+                attempts = item["attempts"] + 1
+                next_attempt = int(time.time())
+                state = "sent"
+                if failure:
+                    if failure.retry_after is not None and attempts < 5:
+                        state = "pending"
+                        next_attempt += max(failure.retry_after, 2 ** attempts * 30)
+                    else:
+                        state = "failed"
+                        LOGGER.warning("Telegram alert for task #%s failed. %s", item["task_id"], failure)
+                db.execute("""
+                    UPDATE task_notices SET state=?, attempts=?, next_attempt=?
+                    WHERE id=? AND state='pending'
+                """, (state, attempts, next_attempt, item["id"]))
 
 
 def main():
@@ -285,7 +309,11 @@ def main():
             if not chat_id:
                 raise SystemExit("Enable ROOMRENT_TELEGRAM_TASK_ALERTS=1 and set ROOMRENT_TELEGRAM_CHAT_ID to the staff group ID.")
             print(f"Testing Telegram chat {chat_id}.")
-            telegram_call("sendMessage", {"chat_id": chat_id, "text": "RoomRent test message. Staff task alerts are connected."})
+            from .telegram_group import TODAY_MENU
+            fields = {"chat_id": chat_id, "text": "សាកល្បង Room For Rent៖ ក្រុមការងារអាចទទួលការជូនដំណឹងបានហើយ។"}
+            if chat_id.startswith("-"):
+                fields["reply_markup"] = TODAY_MENU
+            telegram_call("sendMessage", fields)
             print(f"Test message sent to Telegram chat {chat_id}.")
             return
         cached = {}
@@ -302,7 +330,7 @@ def main():
             return
         if os.getenv("ROOMRENT_SERVERLESS") == "1":
             raise SystemExit("No cached groups yet. Add the bot to a group and send a message after configuring its webhook.")
-        updates = telegram_call("getUpdates", {"allowed_updates": ["message", "my_chat_member"]})
+        updates = telegram_call("getUpdates", {"allowed_updates": ["message", "my_chat_member", "callback_query"]})
     except TelegramError as error:
         raise SystemExit(str(error)) from None
     chats = {}

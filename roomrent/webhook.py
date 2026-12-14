@@ -18,7 +18,7 @@ def main():
         tasks.telegram_call("setWebhook", {
             "url": url + "/api/telegram/webhook",
             "secret_token": secret, "max_connections": 1,
-            "allowed_updates": ["message", "my_chat_member"],
+            "allowed_updates": ["message", "my_chat_member", "callback_query"],
             "drop_pending_updates": False,
         })
     except tasks.TelegramError:

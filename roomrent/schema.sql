@@ -261,6 +261,14 @@ CREATE TABLE IF NOT EXISTS meter_requests (
     lease INTEGER NOT NULL REFERENCES leases,
     invoice INTEGER REFERENCES invoices
 );
+CREATE TABLE IF NOT EXISTS telegram_meter_drafts (
+    task INTEGER PRIMARY KEY REFERENCES meter_requests(task) ON DELETE CASCADE,
+    collector INTEGER NOT NULL REFERENCES telegram_account_links(account_id) ON DELETE CASCADE,
+    bot_key TEXT NOT NULL,
+    chat_id INTEGER NOT NULL,
+    prompt BIGINT,
+    progress TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS invoice_template (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     monthly_title TEXT NOT NULL DEFAULT 'វិក្កយបត្រលេខ',
