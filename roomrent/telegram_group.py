@@ -103,7 +103,20 @@ def send(chat, **fields):
 
 
 def album_ready(state):
-    return state["stage"] == "water" and set(state["values"]) == {"room"}
+    return state["stage"] == "water" and not state.get("editing") and set(state["values"]) == {"room"}
+
+
+def next_stage(values):
+    return next((kind for kind in LABELS if kind not in values), "review")
+
+
+def can_review(state):
+    # Keep the missing meter as the reply target, even with review buttons.
+    stage, values = state["stage"], state["values"]
+    return stage == "review" or (
+        stage in LABELS and stage not in values and not state.get("editing")
+        and (state.get("album_verified") or any(kind in values for kind in LABELS))
+    )
 
 
 def screen(task, state):
@@ -113,17 +126,25 @@ def screen(task, state):
              f"📅 ថ្ងៃទី {kh(day.day)} ខែ{MONTHS[day.month-1]} ឆ្នាំ{kh(day.year)}", ""]
     if isinstance(task, str):
         lines.insert(0, "🧪 សាកល្បងប៉ុណ្ណោះ · មិនរក្សាទុកក្នុងបញ្ជីពិតទេ")
+    review = can_review(state)
     for kind, label in LABELS.items():
         if kind in values:
             lines.append(f"{label}៖ {kh(values[kind])}")
+        elif review:
+            lines.append(f"{label}៖ មិនទាន់មានលេខ")
 
     def key(label, action):
         return button(label, task, action, state["revision"])
 
     cancel = key("❌ បោះបង់", "cancel")
     stage = state["stage"]
-    if stage == "review":
-        lines.extend(["", "សូមពិនិត្យលេខកុងទ័រ មុនពេលបញ្ជាក់។"])
+    if review:
+        if stage == "review":
+            lines.extend(["", "សូមពិនិត្យលេខកុងទ័រ មុនពេលបញ្ជាក់។"])
+        else:
+            meter = LABELS[stage].split()[-1]
+            lines.extend(["", f"សូមឆ្លើយតបសារនេះដោយផ្ញើរូប ឬវាយលេខកុងទ័រ{meter}។ "
+                          "ចុច «កែប្រែ» ដើម្បីជ្រើសរើសកុងទ័រ។"])
         rows = [[key("✅ បញ្ជាក់", "confirm"), key("✏️ កែប្រែ", "edit"), cancel]]
     elif stage == "edit":
         lines.extend(["", "តើចង់កែប្រែលេខកុងទ័រមួយណា?"])
@@ -136,7 +157,7 @@ def screen(task, state):
             lines.append("ឬផ្ញើម្ដងមួយ៖")
         lines.append(f"សូមឆ្លើយតបសារនេះ ដោយផ្ញើរូបថតកុងទ័រ{LABELS[stage].split()[-1]} ឬវាយលេខកុងទ័រ។")
         rows = [[cancel]]
-        if stage in values:
+        if state.get("editing") or stage in values:
             rows[0].insert(0, key("↩️ ត្រឡប់", "back"))
     return {"text": "\n".join(lines), "reply_markup": {"inline_keyboard": rows}}
 
@@ -247,17 +268,22 @@ def transition(db, bot, chat, sender, task, action, revision):
                     values[kind] = existing["value"]
             state = {"day": today().isoformat(), "values": values,
                      "reviewed_agreement": [request["lease"], request["start_on"]],
-                     "stage": next((key for key in LABELS if key not in values), "review")}
+                     "stage": next_stage(values)}
     elif action == "cancel":
         db.execute(f"DELETE FROM {table} WHERE task=?", (task,))
         return "cancelled"
-    elif action == "edit" and state["stage"] == "review":
+    elif action == "edit" and can_review(state):
         state["stage"] = "edit"
     elif action in LABELS and state["stage"] == "edit":
         state["stage"] = action
-    elif action == "back" and all(kind in state["values"] for kind in LABELS):
-        state["stage"] = "review"
-    elif action == "confirm" and state["stage"] == "review":
+        state["editing"] = True
+    elif action == "back" and (state["stage"] == "edit" or state.get("editing") or state["stage"] in state["values"]):
+        state.pop("editing", None)
+        state["stage"] = next_stage(state["values"])
+    elif action == "confirm" and can_review(state):
+        missing = [label.split()[-1] for kind, label in LABELS.items() if kind not in state["values"]]
+        if missing:
+            return "សូមបញ្ចូលលេខកុងទ័រ" + " និង".join(missing) + " មុនពេលបញ្ជាក់។"
         if testing:
             state["stage"] = "saved"
         else:
@@ -414,6 +440,7 @@ def album_target(db, bot, chat, sender, parent, message_id, key):
 
 def apply_album(state, parts):
     """Only propose readings after independently verifying the sign."""
+    state.pop("album_verified", None)
     rooms = [part["room"] for part in parts if "room" in part]
     selected = state["values"]["room"]
     if len(rooms) != 1:
@@ -421,13 +448,14 @@ def apply_album(state, parts):
     if rooms[0] != selected:
         return (f"⚠️ ស្លាកបន្ទប់លេខ {kh(rooms[0])} មិនត្រូវនឹងបន្ទប់លេខ {kh(selected)} ទេ។ "
                 "មិនបានរក្សាទុកទេ។ សូមផ្ញើរូបបន្ទប់ត្រឹមត្រូវ ឬបោះបង់ហើយជ្រើសបន្ទប់ម្ដងទៀត។")
+    state["album_verified"] = True
     for kind in LABELS:
         readings = [part[kind] for part in parts if kind in part]
         if len(readings) == 1:
             state["values"][kind] = readings[0]
-    state["stage"] = next((kind for kind in LABELS if kind not in state["values"]), "review")
+    state["stage"] = next_stage(state["values"])
     if state["stage"] != "review":
-        return "⚠️ អានលេខកុងទ័រមិនបានគ្រប់ទេ។ សូមឆ្លើយតបដោយផ្ញើរូបច្បាស់ ឬវាយលេខដែលខ្វះ។"
+        return "⚠️ អានលេខកុងទ័រមិនបានគ្រប់ទេ។"
     return ""
 
 
@@ -531,7 +559,8 @@ def message(bot, chat, entry):
             return
         if value is not None:
             state["values"][kind] = value
-            state["stage"] = next((key for key in LABELS if key not in state["values"]), "review")
+            state.pop("editing", None)
+            state["stage"] = next_stage(state["values"])
         store(db, bot, chat, task, draft["collector"], state)
     warning = "" if value is not None else "មិនអាចអានលេខបានទេ។ សូមផ្ញើរូបថ្មី ឬវាយលេខដោយផ្ទាល់។"
     publish(bot, chat, task, state, warning)
