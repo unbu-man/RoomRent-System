@@ -306,6 +306,57 @@ def deliver_notifications():
                 """, (state, attempts, next_attempt, item["id"]))
 
 
+def _check_lookup(method):
+    # Retry only read-only diagnostics, never sends, callbacks or getUpdates.
+    if method not in ("getMe", "getWebhookInfo"):
+        raise ValueError("Not a diagnostic lookup.")
+    for attempt in range(3):
+        try:
+            return telegram_call(method, {})
+        except TelegramError as error:
+            if attempt == 2 or error.network_error not in (
+                "SSLEOFError", "TimeoutError", "ConnectionResetError", "RemoteDisconnected", "IncompleteRead"
+            ):
+                raise
+            delay = 2 ** attempt
+            print(f"{method}: {error.diagnostic}; retrying in {delay}s.", flush=True)
+            time.sleep(delay)
+
+
+def check_bot():
+    from . import postgres
+
+    # A failed Telegram connection must not hide the local permissions check.
+    if not telegram_target().startswith("-"):
+        print("Group alerts not configured. Check ROOMRENT_TELEGRAM_TASK_ALERTS and ROOMRENT_TELEGRAM_CHAT_ID.")
+    elif not postgres.enabled() and not db_path().is_file():
+        print("Linked accounts unknown: RoomRent database not found.")
+    else:
+        with database() as db:
+            count = one(db, """SELECT COUNT(*) AS n FROM telegram_account_links l
+                JOIN accounts a ON a.id=l.account_id WHERE l.bot_key=? AND a.active=1
+                AND a.password_hash IS NOT NULL AND a.role IN ('owner','staff')""", (telegram_bot_key(),))["n"]
+        print(f"Linked Owner/Staff accounts for this bot: {count}", flush=True)
+        if not count:
+            print("Link an Owner or Staff account via My account → Link Telegram before tapping a room.")
+
+    try:
+        bot = _check_lookup("getMe")
+    except TelegramError as error:
+        raise SystemExit(f"Bot identity unknown (getMe: {error.diagnostic}).") from None
+    print(f"Connected as @{bot['username']}", flush=True)
+    # Don't unset a webhook, reveal its URL or compete with the receiver.
+    try:
+        info = _check_lookup("getWebhookInfo")
+    except TelegramError as error:
+        raise SystemExit(f"Webhook status unknown (getWebhookInfo: {error.diagnostic}). "
+                         "No webhook settings changed.") from None
+    webhook = bool(info.get("url"))
+    print("Webhook:", "active" if webhook else "off", "| Pending updates:", info.get("pending_update_count", 0))
+    if webhook and os.getenv("ROOMRENT_SERVERLESS") != "1":
+        print("Conflict: local polling cannot receive updates while a webhook is active.")
+
+
 def main():
     parser = argparse.ArgumentParser(description="List Telegram staff groups or test the bot and group connection.")
     options = parser.add_mutually_exclusive_group()
@@ -318,25 +369,7 @@ def main():
         raise SystemExit("ROOMRENT_TELEGRAM_TOKEN is missing or has the wrong format. Check your .env file.")
     try:
         if args.check:
-            bot = telegram_call("getMe", {})
-            print(f"Connected as @{bot['username']}")
-            # Inspect, never unset a webhook or consume the running app's updates.
-            info = telegram_call("getWebhookInfo", {})
-            webhook = bool(info.get("url"))
-            print("Webhook:", "active" if webhook else "off", "| Pending updates:", info.get("pending_update_count", 0))
-            if webhook and os.getenv("ROOMRENT_SERVERLESS") != "1":
-                print("Conflict: local polling cannot receive updates while a webhook is active.")
-            if telegram_target().startswith("-"):
-                from . import postgres
-                if postgres.enabled() or db_path().is_file():
-                    with database() as db:
-                        count = one(db, """SELECT COUNT(*) AS n FROM telegram_account_links l
-                            JOIN accounts a ON a.id=l.account_id WHERE l.bot_key=? AND a.active=1
-                            AND a.password_hash IS NOT NULL AND a.role IN ('owner','staff')""",
-                                    (telegram_bot_key(),))["n"]
-                    print(f"Linked Owner/Staff accounts for this bot: {count}")
-                    if not count:
-                        print("Link an Owner or Staff account via My account → Link Telegram before tapping a room.")
+            check_bot()
             return
         if args.test_room is not None:
             chat_id = telegram_target()

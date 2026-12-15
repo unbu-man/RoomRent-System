@@ -52,6 +52,8 @@ docker compose -p roomrent-test exec app python -m roomrent.tasks --check
 docker compose -p roomrent-test logs --tail=30 -f app
 ```
 
+The check reports local account links first. A nonzero count does not prove that the person tapping is linked. If `Connected as` is followed by `getWebhookInfo: SSLEOFError`, bot identification succeeded but the secure connection closed before the webhook check completed. Webhook status is **unknown**, not necessarily active. The check retries temporary disconnects twice without sending messages or changing settings. If they persist, compare with another trusted network such as a phone hotspot. Keep TLS verification enabled.
+
 Tap the latest 🧪 button once and look for these messages. Press Ctrl+C to exit the log view without stopping the app.
 
 | Result | What to do |

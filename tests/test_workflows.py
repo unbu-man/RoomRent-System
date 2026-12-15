@@ -5,6 +5,7 @@ import json
 import os
 import secrets
 import shutil
+import ssl
 import sqlite3
 import tempfile
 import time
@@ -315,6 +316,48 @@ class RentWorkflow(unittest.TestCase):
             self.assertIn(f"Linked Owner/Staff accounts for this bot: {linked}", out.getvalue())
             self.assertEqual("Conflict:" in out.getvalue(), not linked)
             self.assertNotIn("secret-url", out.getvalue())
+
+    def test_telegram_check_recovers_from_ssl_eof_and_preserves_local_results(self):
+        token = "12345678:" + secrets.token_urlsafe(24)
+        self.enterContext(patch.dict(os.environ, {
+            "ROOMRENT_TELEGRAM_TOKEN": token, "ROOMRENT_TELEGRAM_CHAT_ID": "-91000",
+        }))
+        self.enterContext(patch("sys.argv", ["roomrent.tasks", "--check"]))
+        sleep = self.enterContext(patch.object(tasks.time, "sleep"))
+
+        def identity():
+            return io.BytesIO(b'{"ok":true,"result":{"username":"test_bot"}}')
+
+        dropped = URLError(ssl.SSLEOFError(token))
+        info = io.BytesIO(b'{"ok":true,"result":{"url":"","pending_update_count":0}}')
+        with patch.object(tasks, "urlopen", side_effect=[identity(), dropped, info]) as request, \
+                patch("sys.stdout", new_callable=io.StringIO) as out:
+            tasks.main()
+        methods = [call.args[0].full_url.rsplit("/", 1)[1] for call in request.call_args_list]
+        self.assertEqual(methods, ["getMe", "getWebhookInfo", "getWebhookInfo"])
+        sleep.assert_called_once_with(1)
+        self.assertIn("Webhook: off", out.getvalue())
+        self.assertNotIn(token, out.getvalue())
+
+        sleep.reset_mock()
+        with patch.object(tasks, "urlopen", side_effect=[identity(), dropped, dropped, dropped]), \
+                patch("sys.stdout", new_callable=io.StringIO) as out, self.assertRaises(SystemExit) as failed:
+            tasks.main()
+        self.assertIn("Linked Owner/Staff accounts for this bot: 0", out.getvalue())
+        self.assertIn("Connected as @test_bot", out.getvalue())
+        self.assertIn("Webhook status unknown (getWebhookInfo: SSLEOFError)", str(failed.exception))
+        self.assertNotIn(token, out.getvalue() + str(failed.exception))
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2])
+
+        sleep.reset_mock()
+        with patch.object(tasks, "urlopen", side_effect=ssl.SSLCertVerificationError(token)) as request, \
+                self.assertRaisesRegex(SystemExit, "getMe: SSLCertVerificationError"):
+            tasks.main()
+        self.assertEqual(request.call_count, 1)
+        sleep.assert_not_called()
+        with patch.object(tasks, "urlopen", side_effect=dropped) as request, self.assertRaises(tasks.TelegramError):
+            tasks.telegram_call("sendMessage", {"chat_id": -91000, "text": "test"})
+        self.assertEqual(request.call_count, 1)
 
     def test_room_rehearsal_on_move_in_day_never_posts_a_bill(self):
         self.setup_property()
