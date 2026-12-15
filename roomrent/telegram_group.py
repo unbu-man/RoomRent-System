@@ -6,6 +6,7 @@ import re
 import secrets
 import time
 from datetime import date
+from html import escape
 
 from . import business, media, tasks, telegram_meters, telegram_records
 from .store import FormError, database, decimal_value, encode, many, one, today
@@ -155,7 +156,12 @@ def screen(task, state):
             lines.append("📷 ផ្ញើ ឬបញ្ជូនបន្តរូប ៣ សន្លឹកជាក្រុមក្នុងរយៈពេល ១០ នាទី៖ "
                          "ស្លាកបន្ទប់ កុងទ័រទឹក និងកុងទ័រភ្លើង។")
             lines.append("ឬផ្ញើម្ដងមួយ៖")
-        lines.append(f"សូមឆ្លើយតបសារនេះ ដោយផ្ញើរូបថតកុងទ័រ{LABELS[stage].split()[-1]} ឬវាយលេខកុងទ័រ។")
+        meter = LABELS[stage].split()[-1]
+        if state.get("editing"):
+            lines.extend(["", f"សូមវាយលេខកុងទ័រ{meter} រួចចុចផ្ញើ ឬផ្ញើរូបថតកុងទ័រ។",
+                          "បើប្រអប់ឆ្លើយតបមិនបើក សូមអូសសារនេះទៅឆ្វេង។"])
+        else:
+            lines.append(f"សូមឆ្លើយតបសារនេះ ដោយផ្ញើរូបថតកុងទ័រ{meter} ឬវាយលេខកុងទ័រ។")
         if state.get("issue_on_number"):
             lines.append("បើវាយលេខដោយផ្ទាល់ បូតនឹងផ្ញើវិក្កយបត្រសាកល្បងភ្លាមៗ។" if isinstance(task, str) else
                          "⚠️ បើវាយលេខដោយផ្ទាល់ ប្រព័ន្ធនឹងរក្សាទុកលេខទាំងពីរ និងចេញវិក្កយបត្រពិតផ្ញើទៅក្រុមភ្លាមៗ។")
@@ -165,11 +171,36 @@ def screen(task, state):
     return {"text": "\n".join(lines), "reply_markup": {"inline_keyboard": rows}}
 
 
-def publish(bot, chat, task, state, warning=""):
+def edit_prompt(chat, state, fields, actor, menu_id):
+    # Keep navigation on the selector. A separate selective ForceReply opens
+    # the composer only for the editor, not everyone in the staff group.
+    label = LABELS[state["stage"]]
+    room = kh(state["values"]["room"])
+    controls = {"text": f"✏️ បន្ទប់លេខ {room} · {label}", "reply_markup": fields["reply_markup"]}
+    if menu_id:
+        try:
+            tasks.telegram_call("editMessageText", {"chat_id": chat, "message_id": menu_id, **controls})
+        except tasks.TelegramError:
+            menu_id = None
+    if not menu_id:
+        send(chat, **controls, disable_notification=True)
+    name = escape(actor.get("first_name") or "អ្នកកត់ត្រា")
+    mention = f'<a href="tg://user?id={actor["id"]}">{name}</a>'
+    prompt = send(chat, text=f"{mention} · {label}\n{escape(fields['text'])}", parse_mode="HTML",
+                  reply_markup={"force_reply": True, "selective": True,
+                                "input_field_placeholder": f"វាយលេខកុងទ័រ{label.split()[-1]} · {room}"})
+    # Keep manual Reply usable if Telegram rejects the mention or markup.
+    return prompt or send(chat, **fields)
+
+
+def publish(bot, chat, task, state, warning="", *, actor=None, menu_id=None):
     fields = screen(task, state)
     if warning:
         fields["text"] = warning + "\n\n" + fields["text"]
-    sent = send(chat, **fields)
+    if state.get("editing") and actor:
+        sent = edit_prompt(chat, state, fields, actor, menu_id)
+    else:
+        sent = send(chat, **fields)
     if isinstance(sent, dict) and state["stage"] in LABELS:
         # Match a reply to the exact bot prompt, not just the most recent
         # photo in the group. No file IDs or original images enter the draft.
@@ -369,7 +400,8 @@ def callback(bot, query):
         elif result["stage"] == "saved":
             deliver(bot, chat, sender, task, result)
         else:
-            publish(bot, chat, task, result)
+            publish(bot, chat, task, result, actor=actor,
+                    menu_id=entry.get("message_id") if action in LABELS else None)
 
 
 def deliver(bot, chat, sender, task, state):
@@ -590,4 +622,4 @@ def message(bot, chat, entry):
     if state["stage"] == "saved":
         deliver(bot, chat, sender["id"], task, state)
         return
-    publish(bot, chat, task, state, warning)
+    publish(bot, chat, task, state, warning, actor=sender)

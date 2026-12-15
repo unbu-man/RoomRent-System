@@ -279,10 +279,10 @@ class RentWorkflow(unittest.TestCase):
             self.assertLessEqual(len(button["callback_data"].encode()), 64)
             return button["callback_data"]
 
-        def tap(data, user=staff, chat=group):
+        def tap(data, user=staff, chat=group, first_name=None, message_id=None):
             telegram_recovery.process_update(key, {"callback_query": {
-                "id": str(len(answers) + 1), "data": data, "from": {"id": user},
-                "message": {"chat": {"type": "supergroup", "id": chat}, "message_id": len(sent)},
+                "id": str(len(answers) + 1), "data": data, "from": {"id": user, "first_name": first_name},
+                "message": {"chat": {"type": "supergroup", "id": chat}, "message_id": message_id or len(sent)},
             }})
 
         def reply(text=None, user=staff, parent=None):
@@ -389,6 +389,9 @@ class RentWorkflow(unittest.TestCase):
                 answers.append(fields)
                 return True
             self.assertEqual(int(fields["chat_id"]), group)
+            if method == "editMessageText":
+                sent[fields["message_id"] - 1] = fields
+                return fields
             if method == "sendDocument":
                 docs.append(kwargs["document"])
             else:
@@ -533,19 +536,46 @@ class RentWorkflow(unittest.TestCase):
         action, tap, reply = self.group_actions(key, group, staff, sent, answers)
         return action, tap, reply, sent, docs, answers, fetch, scan, render, owner
 
+    def test_khmer_group_edit_falls_back_to_manual_reply(self):
+        action, tap, reply, sent, docs, *_ = self.group_cutoff()
+        tap(action("០០៩"))
+        reply("54")
+        tap(action("កែប្រែ"))
+        transport = tasks.telegram_call
+
+        def reject_prompt(method, fields, **kwargs):
+            if method == "editMessageText" or fields.get("reply_markup", {}).get("force_reply"):
+                raise tasks.TelegramError("Unsupported", status_code=400)
+            return transport(method, fields, **kwargs)
+
+        with patch.object(tasks, "telegram_call", side_effect=reject_prompt):
+            tap(action("ភ្លើង"))
+        self.assertIn("អូសសារនេះទៅឆ្វេង", sent[-1]["text"])
+        self.assertIn("inline_keyboard", sent[-1]["reply_markup"])
+        self.assertNotIn("parse_mode", sent[-1])
+        reply("1396")
+        self.assertEqual(docs, [("invoice-001.pdf", b"%PDF-test")])
+
     def test_khmer_group_manual_last_edit_issues_once_and_retries_delivery(self):
         action, tap, reply, sent, docs, _, _, _, _, owner = self.group_cutoff()
         first = action("០០៩")
         tap(first)
         reply("54")
         tap(action("កែប្រែ"))
-        tap(action("ភ្លើង"))
+        tap(action("ភ្លើង"), first_name="Sok & <Vith>")
         self.assertIn("វិក្កយបត្រពិត", sent[-1]["text"])
+        self.assertIn('href="tg://user?id=1001">Sok &amp; &lt;Vith&gt;</a>', sent[-1]["text"])
+        self.assertEqual(sent[-1]["parse_mode"], "HTML")
+        self.assertEqual(sent[-1]["reply_markup"], {
+            "force_reply": True, "selective": True, "input_field_placeholder": "វាយលេខកុងទ័រភ្លើង · ០០៩",
+        })
         prompt = len(sent)
+        reply("1396", parent=prompt - 1)  # The controls are not the numeric input.
         reply("1396", user=owner)  # Only the current editor can reply.
         self.assertEqual(len(sent), prompt)
         reply("not a number")
         self.assertIn("វិក្កយបត្រពិត", sent[-1]["text"])
+        self.assertTrue(sent[-1]["reply_markup"]["force_reply"])
         reply("1396", parent=prompt)
         self.assertEqual(docs, [])
         # An error after both readings have been written must undo them too.
@@ -664,6 +694,9 @@ class RentWorkflow(unittest.TestCase):
         def simulate(method, payload, **kwargs):
             if method == "answerCallbackQuery":
                 answers.append(payload)
+            elif method == "editMessageText":
+                sent[payload["message_id"] - 1] = payload
+                return payload
             elif method == "sendDocument":
                 docs.append(kwargs["document"])
             else:
@@ -732,11 +765,15 @@ class RentWorkflow(unittest.TestCase):
         self.assertEqual(docs, [])
         tap(action("កែប្រែ"))
         tap(action("ទឹក"))
+        self.assertTrue(sent[-1]["reply_markup"]["force_reply"])
+        self.assertTrue(sent[-1]["reply_markup"]["selective"])
+        self.assertIn("ទឹក", sent[-1]["reply_markup"]["input_field_placeholder"])
+        self.assertIn(f"tg://user?id={member}", sent[-1]["text"])
         reply("៧៥")
         self.assertIn("ទឹក៖ ៧៥", sent[-1]["text"])
         tap(action("កែប្រែ"))
         tap(action("ភ្លើង"))
-        tap(action("ត្រឡប់"))
+        tap(action("ត្រឡប់", -2), message_id=len(sent) - 1)
         self.assertIn("ទឹក៖ ៧៥", sent[-1]["text"])
         tap(action("កែប្រែ"))
         tap(action("ភ្លើង"))

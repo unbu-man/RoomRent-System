@@ -39,7 +39,7 @@ docker compose -p roomrent-test exec app python -m roomrent.tasks --test-room 00
 
 1. In the group, tap **🧪 សាកល្បងបន្ទប់ ០០៦**. No cutoff, registration change or room-sign photo is required.
 2. Send or forward [one album of three photos](#three-photo-albums) with the matching room sign and both meters. Alternatively, **Reply** to the water prompt with one water photo and then **Reply** to the next prompt with the electricity photo. You can also type Khmer or Western digits.
-3. If just electricity is missing, check water first. Tap **✏️ កែប្រែ → ⚡ ភ្លើង** and **Reply** to the latest prompt with the number (e.g. `1396` or `១៣៩៦`). The bot sends `TEST-move-in-006.pdf` immediately. This also works for missing water via **💧 ទឹក**. The sample has a non-payment QR and zero charges. It does not change the tenant, opening readings, invoices or accounting.
+3. If just electricity is missing, check water first. Tap **✏️ កែប្រែ → ⚡ ភ្លើង**. The bot asks Telegram to open **Reply** for the person who tapped. Type the number (e.g. `1396` or `១៣៩៦`) and send. The bot sends `TEST-move-in-006.pdf` immediately. This also works for missing water via **💧 ទឹក**. The sample has a non-payment QR and zero charges. It does not change the tenant, opening readings, invoices or accounting.
 4. Otherwise review both values, use **✏️ កែប្រែ** to correct one, **❌ បោះបង់** to discard, or **✅ បញ្ជាក់** to receive the PDF.
 
 Only the latest test invite for that room works, until the end of the Cambodian day. RoomRent keeps the temporary numeric draft, not meter images. Telegram messages and photos remain in the group. The ordinary monthly workflow is **live** and can issue real bills; use only the 🧪 prompt for testing.
@@ -54,6 +54,10 @@ Only the latest test invite for that room works, until the end of the Cambodian 
 6. **Live billing:** check the existing reading before choosing **Edit → the last missing meter**. If the prompt warns of immediate issuance, replying with a typed number issues the invoice and sends it to the group automatically. Replies with a photo, forwarded readings, ordinary replies outside Edit and changes to an already complete pair still require **✅ បញ្ជាក់**. If sending fails after issuance, use **🔄 ផ្ញើម្ដងទៀត** to resend the same PDF without issuing another bill.
 
 The draft stores a temporary album fingerprint, message numbers and numeric suggestions across webhook deliveries, not photos or download links. Telegram retains the original messages. While your album prompt is active, avoid sending unrelated albums.
+
+## If the input box does not open
+
+Swipe left on the **latest meter question** or select **Reply** on that message. Check the room and meter in the reply preview before sending. The **Back / Cancel** buttons are on the message above it. Standalone numbers, replies to the buttons and replies from another member are ignored to prevent billing the wrong room.
 
 ## If a group button keeps spinning in local Docker
 
