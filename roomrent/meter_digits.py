@@ -113,13 +113,19 @@ def find_water_registers(image):
             across = np.array([np.cos(theta), np.sin(theta)])
             down = np.array([-across[1], across[0]])
             strip = center + np.linspace(-0.36, 0.36, 18)[:, None] * width * across
-            probe = strip + np.array([-0.68, 0, 0.68])[:, None, None] * height * down
+            probe = strip + np.array([-0.68, 0, 0.68, -.3, -.15, .15, .3])[:, None, None] * height * down
             x, y = np.rint(probe).astype(int).transpose(2, 0, 1)
             if x.min() < 0 or y.min() < 0 or x.max() >= sample.width or y.max() >= sample.height:
                 continue
-            top, middle, bottom = np.median(gray[y, x], axis=1)
-            contrast = np.median([top, bottom]) - middle
+            top, middle, bottom = np.median(gray[y[:3], x[:3]], axis=1)
+            surround = np.median([top, bottom])
+            contrast = surround - middle
             if contrast < 12:
+                continue
+            # Printed serial numbers can look like a dark strip on the center
+            # scan line. A mechanical counter also has a dark background above
+            # and below that line, between the light digits.
+            if np.percentile(gray[y[3:], x[3:]], 65) > surround - 12:
                 continue
             points = [center + x * width * across + y * height * down
                       for x, y in ((-.5, -.5), (.5, -.5), (.5, .5), (-.5, .5))]

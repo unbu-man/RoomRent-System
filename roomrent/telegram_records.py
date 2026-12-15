@@ -73,20 +73,55 @@ def room_from_photo(photo):
         hsv = cv2.cvtColor(np.asarray(image.convert("RGB")), cv2.COLOR_RGB2HSV)
         mask = cv2.inRange(hsv, (32, 48, 32), (104, 255, 255))
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        regions = [image.convert("RGB")]
+        regions = [(image.convert("RGB"), False)]
         if contours:
             board = max(contours, key=cv2.contourArea)
             if cv2.contourArea(board) > .03 * image.width * image.height:
                 x, y, width, height = cv2.boundingRect(board)
-                regions.insert(0, image.crop((x, y, x + width, y + height)).convert("RGB"))
-        for region in regions:
+                board = image.crop((x, y, x + width, y + height)).convert("RGB")
+                # Ignore the high-contrast outer border and JPEG edge noise.
+                inset = int(min(width, height) * .11)
+                regions[:0] = [(board, True), (board.crop((inset, inset, width - inset, height - inset)), True)]
+        board_votes = set()
+        for region, is_board in regions:
             clean = ImageOps.autocontrast(ImageOps.grayscale(region), cutoff=4).convert("RGB")
-            votes = digit_votes(digit_predictions(clean), ROOM_NUMBER, .85)
-            if len(votes) == 1 and (best := votes.most_common(1)) and best[0][1] >= 4:
-                return best[0][0]
+            predictions = list(digit_predictions(clean))
+            votes = digit_votes(predictions, ROOM_NUMBER, .85)
+            if is_board:
+                board_votes.update(votes)
+            if len(board_votes) > 1:
+                return None
+            if len(votes) == 1:
+                number, count = votes.most_common(1)[0]
+                if board_votes and number not in board_votes:
+                    return None
+                # Stretching a green sign to the meter aspect ratio can distort
+                # the digits. Require all three native views to agree instead.
+                native = digit_votes(predictions[::2], ROOM_NUMBER, .90)
+                if count >= 4 or (is_board and native[number] == 3):
+                    return number
     except (ImportError, OSError, RuntimeError, ValueError):
         pass
     return None
+
+
+def album_reading(entry):
+    """Return only an unambiguous numeric suggestion. Never infer from album order."""
+    try:
+        file_id = telegram_meters.photo_file_id(entry)
+        if not file_id:
+            return {}
+        photo = telegram_meters.fetch_photo(file_id)
+        guesses = {}
+        if number := room_from_photo(photo):
+            guesses["room"] = number
+        for kind in UTILITIES:
+            value, _ = telegram_meters.scan_reading(photo, kind, confident_only=False)
+            if value:
+                guesses[kind] = format(decimal_value(value, kind), "f")
+        return guesses if len(guesses) == 1 else {}
+    except (tasks.TelegramError, FormError, OSError, RuntimeError):
+        return {}
 
 
 def review(db, state):

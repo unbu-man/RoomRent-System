@@ -38,10 +38,20 @@ docker compose -p roomrent-test exec app python -m roomrent.tasks --test-room 00
 ```
 
 1. In the group, tap **🧪 សាកល្បងបន្ទប់ ០០៦**. No cutoff, registration change or room-sign photo is required.
-2. Use **Reply** on the water prompt with one water photo. Wait for the electricity prompt and **Reply** with the electricity photo. Do not send an album. You can also type Khmer or Western digits.
+2. Send or forward [one album of three photos](#three-photo-albums) with the matching room sign and both meters. Alternatively, **Reply** to the water prompt with one water photo and then **Reply** to the next prompt with the electricity photo. You can also type Khmer or Western digits.
 3. Review both values. Use **✏️ កែប្រែ** to correct one, **❌ បោះបង់** to discard, or **✅ បញ្ជាក់** to receive `TEST-move-in-006.pdf`. This is a sample with a non-payment QR and zero charges. It does not change the tenant, opening readings, invoices or accounting.
 
 Only the latest test invite for that room works, until the end of the Cambodian day. RoomRent keeps the temporary numeric draft, not meter images. Telegram messages and photos remain in the group. The ordinary monthly workflow is **live** and can issue real bills; use only the 🧪 prompt for testing.
+
+## Three-photo albums
+
+1. Tap the room in the group. Use the 🧪 message for a test or the monthly reminder for a real reading. The same person must send the album within 10 minutes of the initial prompt, while both meter values are empty.
+2. Select exactly three clear photos: **room sign, water meter, electricity meter**. Send or forward them together as one Telegram album in any order. Keep the meter digits readable and the entire sign in frame. Do not send a screenshot of the album, three separate messages or documents.
+3. If only one room is awaiting your album, a direct post works when Telegram delivers group messages to the bot. With multiple rooms open, use **Reply** on the intended prompt for the whole album. Telegram [privacy mode](https://core.telegram.org/bots/features#privacy-mode) can hide ordinary group posts. Try one Reply with all three photos or use separate prompted replies if Telegram does not deliver the full album. Do not broaden access to unrelated chats.
+4. The bot checks that the sign matches the selected room. A mismatch or unreadable sign leaves both values blank. Cancel the wrong room and start the matching one. If a meter cannot be classified, reply to the new prompt with a close-up or type the missing number. If the album was incomplete, tap the original room button again before resending.
+5. Verify both suggestions. Nothing is issued until **✅ បញ្ជាក់**. The test path produces a non-payable sample only.
+
+The draft stores a temporary album fingerprint, message numbers and numeric suggestions across webhook deliveries, not photos or download links. Telegram retains the original messages. While your album prompt is active, avoid sending unrelated albums.
 
 ## If a group button keeps spinning in local Docker
 

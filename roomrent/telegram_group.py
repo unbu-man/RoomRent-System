@@ -1,8 +1,10 @@
 """Khmer monthly meter workflow, scoped to one configured staff group."""
+import hashlib
 import hmac
 import json
 import re
 import secrets
+import time
 from datetime import date
 
 from . import business, media, tasks, telegram_meters, telegram_records
@@ -59,7 +61,7 @@ def invite_test(db, bot, chat, room):
     start = button(f"🧪 សាកល្បងបន្ទប់ {kh(room)}", task, "start", revision)
     return {"text": f"🧪 សាកល្បងការចូលស្នាក់នៅ · បន្ទប់លេខ {kh(room)}\n"
                     "សមាជិកក្រុមណាក៏អាចចុចសាកល្បងបាន។ អ្នកចុចមុនគេជាអ្នកបន្តរហូតដល់ចប់។"
-                    "\nសូមឆ្លើយតបដោយផ្ញើរូបកុងទ័រទឹក និងភ្លើងម្ដងមួយ។"
+                    "\nបន្ទាប់ពីចុច សូមផ្ញើរូប ៣ សន្លឹកជាក្រុម៖ ស្លាកបន្ទប់ កុងទ័រទឹក និងកុងទ័រភ្លើង។"
                     "\nមិនប៉ះពាល់ទិន្នន័យពិត ឬចេញវិក្កយបត្រពិតទេ។",
             "reply_markup": {"inline_keyboard": [[start]]}}
 
@@ -100,6 +102,10 @@ def send(chat, **fields):
         return None
 
 
+def album_ready(state):
+    return state["stage"] == "water" and set(state["values"]) == {"room"}
+
+
 def screen(task, state):
     day = today()
     values = state["values"]
@@ -124,6 +130,10 @@ def screen(task, state):
         lines.append("បើខុសបន្ទប់ សូមចុចបោះបង់ រួចជ្រើសបន្ទប់ត្រឹមត្រូវ។")
         rows = [[key(label, kind) for kind, label in LABELS.items()], [key("↩️ ត្រឡប់", "back"), cancel]]
     else:
+        if album_ready(state):
+            lines.append("📷 ផ្ញើ ឬបញ្ជូនបន្តរូប ៣ សន្លឹកជាក្រុមក្នុងរយៈពេល ១០ នាទី៖ "
+                         "ស្លាកបន្ទប់ កុងទ័រទឹក និងកុងទ័រភ្លើង។")
+            lines.append("ឬផ្ញើម្ដងមួយ៖")
         lines.append(f"សូមឆ្លើយតបសារនេះ ដោយផ្ញើរូបថតកុងទ័រ{LABELS[stage].split()[-1]} ឬវាយលេខកុងទ័រ។")
         rows = [[cancel]]
         if stage in values:
@@ -146,6 +156,11 @@ def publish(bot, chat, task, state, warning=""):
 
 
 def store(db, bot, chat, task, collector, state):
+    # A new prompt, edit or single reply supersedes an unfinished album.
+    state.pop("album", None)
+    state.pop("album_until", None)
+    if album_ready(state):
+        state["album_until"] = int(time.time()) + 600
     state["revision"] = secrets.token_urlsafe(9)
     if isinstance(task, str):
         # Tests belong to an invite-specific Telegram participant, never a RoomRent account.
@@ -371,6 +386,92 @@ def deliver(bot, chat, sender, task, state):
         db.execute(f"DELETE FROM {table} WHERE task=? AND progress=?", (task, encode(state)))
 
 
+def album_target(db, bot, chat, sender, parent, message_id, key):
+    """Bind an album to one active prompt. No guess between concurrent rooms."""
+    candidates = []
+    day = today().isoformat()
+    for table in ("telegram_meter_tests", "telegram_meter_drafts"):
+        for draft in many(db, f"""SELECT * FROM {table}
+                              WHERE bot_key=? AND chat_id=? AND prompt IS NOT NULL AND prompt<?""",
+                          (bot, chat, message_id)):
+            state = json.loads(draft["progress"])
+            if (not album_ready(state) or state["day"] != day or state.get("album_until", 0) < time.time()
+                    or not can_edit(db, bot, sender, draft, state)):
+                continue
+            if state.get("last_album") == key:
+                continue
+            if parent is not None and parent != draft["prompt"]:
+                continue
+            if not isinstance(draft["task"], str) and not one(db, OPEN_TASKS + " AND t.id=?", (day, draft["task"])):
+                continue
+            if state.get("album", {}).get("key") == key:
+                return draft, state
+            candidates.append((draft, state))
+    if len(candidates) == 1:
+        return candidates[0]
+    return None
+
+
+def apply_album(state, parts):
+    """Only propose readings after independently verifying the sign."""
+    rooms = [part["room"] for part in parts if "room" in part]
+    selected = state["values"]["room"]
+    if len(rooms) != 1:
+        return "⚠️ មិនអាចកំណត់លេខបន្ទប់បានច្បាស់ទេ។ សូមផ្ញើរូបទាំង ៣ ម្ដងទៀត ឬកត់ម្ដងមួយ។"
+    if rooms[0] != selected:
+        return (f"⚠️ ស្លាកបន្ទប់លេខ {kh(rooms[0])} មិនត្រូវនឹងបន្ទប់លេខ {kh(selected)} ទេ។ "
+                "មិនបានរក្សាទុកទេ។ សូមផ្ញើរូបបន្ទប់ត្រឹមត្រូវ ឬបោះបង់ហើយជ្រើសបន្ទប់ម្ដងទៀត។")
+    for kind in LABELS:
+        readings = [part[kind] for part in parts if kind in part]
+        if len(readings) == 1:
+            state["values"][kind] = readings[0]
+    state["stage"] = next((kind for kind in LABELS if kind not in state["values"]), "review")
+    if state["stage"] != "review":
+        return "⚠️ អានលេខកុងទ័រមិនបានគ្រប់ទេ។ សូមឆ្លើយតបដោយផ្ញើរូបច្បាស់ ឬវាយលេខដែលខ្វះ។"
+    return ""
+
+
+def album_photo(bot, chat, sender, entry, parent):
+    # Telegram sends one update per photo, possibly in separate webhook requests.
+    # Persist only an album fingerprint, message numbers and OCR suggestions.
+    media_id, message_id = entry["media_group_id"], entry.get("message_id")
+    if (not isinstance(media_id, str) or not media_id or type(message_id) is not int
+            or not isinstance(entry.get("photo"), list) or not entry["photo"]):
+        return
+    key = hashlib.sha256(media_id.encode()).hexdigest()
+    with database() as db:
+        target = album_target(db, bot, chat, sender, parent, message_id, key)
+    if not target:
+        return
+    draft, state = target
+    task = draft["task"]
+    album = state.get("album")
+    if album and (album["key"] != key or str(message_id) in album["parts"]):
+        return
+    if not album:
+        send(chat, text=f"🔎 កំពុងអានរូបបន្ទប់ {kh(state['values']['room'])}។ "
+             "បើរូបមិនគ្រប់ ៣ សន្លឹក សូមចុចប៊ូតុងបន្ទប់ម្ដងទៀត។")
+    result = telegram_records.album_reading(entry)
+    with database(write=True) as db:
+        # Recheck after OCR: cancellation, manual input and access changes win.
+        current = album_target(db, bot, chat, sender, parent, message_id, key)
+        if not current or current[0]["task"] != task or current[1]["revision"] != state["revision"]:
+            return
+        draft, state = current
+        album = state.setdefault("album", {"key": key, "parts": {}})
+        if album["key"] != key or str(message_id) in album["parts"]:
+            return
+        album["parts"][str(message_id)] = result
+        if len(album["parts"]) < 3:
+            # Leave the existing prompt and cancel button active.
+            db.execute(f"UPDATE {draft_table(task)} SET progress=? WHERE task=?", (encode(state), task))
+            return
+        state["last_album"] = key
+        warning = apply_album(state, album["parts"].values())
+        store(db, bot, chat, task, draft["collector"], state)
+    publish(bot, chat, task, state, warning)
+
+
 def message(bot, chat, entry):
     sender = entry.get("from") or {}
     if (sender.get("is_bot") or entry.get("sender_chat") or type(sender.get("id")) is not int
@@ -378,6 +479,9 @@ def message(bot, chat, entry):
         return
     text = (entry.get("text") or "").strip()
     parent = (entry.get("reply_to_message") or {}).get("message_id")
+    if "media_group_id" in entry:
+        album_photo(bot, chat, sender["id"], entry, parent)
+        return
     menu = text in ("កត់ត្រា", "/record")
     if not menu and (type(parent) is not int or not (text or entry.get("photo"))):
         return

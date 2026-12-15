@@ -595,6 +595,107 @@ class RentWorkflow(unittest.TestCase):
         self.assertIn("012", sent[-1]["text"])
         self.assertNotIn("009", sent[-1]["text"])
 
+    def test_forwarded_group_album_requires_matching_room_and_one_sender(self):
+        from roomrent import serverless
+
+        group, member = -9100002, 8432100001
+        self.enterContext(patch.dict(os.environ, {
+            "ROOMRENT_TELEGRAM_TOKEN": "12345678:" + secrets.token_urlsafe(24),
+            "ROOMRENT_TELEGRAM_CHAT_ID": str(group),
+        }))
+        key = tasks.telegram_bot_key()
+        sent, answers, docs = [], [], []
+
+        def simulate(method, payload, **kwargs):
+            if method == "answerCallbackQuery":
+                answers.append(payload)
+            elif method == "sendDocument":
+                docs.append(kwargs["document"])
+            else:
+                self.assertEqual(method, "sendMessage")
+                sent.append(payload)
+            return {"message_id": len(sent)}
+
+        self.enterContext(patch.object(tasks, "telegram_call", side_effect=simulate))
+        self.enterContext(patch.object(media, "pdf_bytes", return_value=b"%PDF-test"))
+        fetch = self.enterContext(patch.object(telegram_meters, "fetch_photo", side_effect=lambda file_id: file_id))
+        self.enterContext(patch.object(telegram_records, "room_from_photo",
+                                     side_effect=lambda photo: {"sign": "006", "wrong": "002"}.get(photo)))
+        self.enterContext(patch.object(telegram_meters, "scan_reading", side_effect=lambda photo, kind, **kw:
+                                     ({"water": "0054", "electricity": "01396"}.get(kind)
+                                      if photo == kind or photo == "ambiguous" else None, None)))
+        action, tap, reply = self.group_actions(key, group, member, sent, answers)
+        with patch("sys.argv", ["roomrent.tasks", "--test-room", "006", f"--expect-chat={group}"]):
+            tasks.main()
+        tap(action("០០៦"))
+
+        def photo(album, mid, file_id, user=member, chat=group, parent=None, webhook=False):
+            entry = {"chat": {"type": "supergroup", "id": chat}, "from": {"id": user},
+                     "message_id": mid, "date": int(time.time()), "media_group_id": album,
+                     "forward_origin": {"type": "user", "sender_user": {"id": 555}},
+                     "photo": [{"file_id": file_id, "width": 1000, "height": 800}]}
+            if parent is not None:
+                entry["reply_to_message"] = {"message_id": parent}
+            if webhook:
+                serverless.enqueue(key, {"message": entry, "update_id": mid})
+                serverless.drain(key)
+            else:
+                telegram_recovery.process_update(key, {"message": entry})
+
+        photo("A", 90, "sign", user=555)
+        photo("A", 91, "water", chat=-999)
+        photo("A", 92, "water", parent=42)
+        fetch.assert_not_called()
+        photo("A", 100, "electricity")
+        photo("A", 100, "electricity")
+        photo("B", 101, "water")
+        photo("A", 102, "water", user=555)
+        self.assertEqual(fetch.call_count, 1)
+        with database() as db:
+            progress = db.execute("SELECT progress FROM telegram_meter_tests").fetchone()["progress"]
+            self.assertNotIn("file_id", progress)
+            self.assertNotIn(str(member), progress)
+            self.assertEqual(json.loads(progress)["values"], {"room": "006"})
+        photo("A", 103, "wrong")
+        photo("A", 104, "water")
+        self.assertIn("០០២", sent[-1]["text"])
+        self.assertIn("០០៦", sent[-1]["text"])
+        self.assertNotIn("បញ្ជាក់", str(sent[-1]["reply_markup"]))
+        # A fresh, shuffled album across three separately drained webhook deliveries.
+        photo("C", 105, "water", parent=len(sent), webhook=True)
+        photo("C", 106, "sign", webhook=True)
+        photo("C", 107, "electricity", webhook=True)
+        self.assertIn("ទឹក៖ ៥៤", sent[-1]["text"])
+        self.assertIn("ភ្លើង៖ ១៣៩៦", sent[-1]["text"])
+        self.assertEqual(docs, [])
+        tap(action("កែប្រែ"))
+        tap(action("ភ្លើង"))
+        reply("១៣៩៧")
+        self.assertIn("១៣៩៧", sent[-1]["text"])
+        tap(action("បញ្ជាក់"))
+        self.assertEqual(docs, [("TEST-move-in-006.pdf", b"%PDF-test")])
+        with database() as db:
+            for table in ("telegram_meter_tests", "readings", "invoices", "photos"):
+                self.assertIsNone(db.execute(f"SELECT * FROM {table}").fetchone())
+            self.assertIsNone(db.execute("SELECT payload FROM telegram_updates WHERE payload IS NOT NULL").fetchone())
+
+    def test_group_album_unclear_results_are_not_guessed(self):
+        from roomrent import telegram_group
+
+        state = {"stage": "water", "values": {"room": "006"}}
+        water, electricity = {"water": "39"}, {"electricity": "1234"}
+        self.assertTrue(telegram_group.apply_album(state, [{}, water, electricity]))
+        self.assertEqual(state["values"], {"room": "006"})
+        self.assertTrue(telegram_group.apply_album(state, [{"room": "006"}, water, water]))
+        self.assertEqual(state["values"], {"room": "006"})
+        self.assertTrue(telegram_group.apply_album(state, [{"room": "006"}, water, {}]))
+        self.assertEqual(state["stage"], "electricity")
+        self.assertEqual(state["values"], {"room": "006", "water": "39"})
+        with patch.object(telegram_meters, "fetch_photo", return_value="test"), \
+                patch.object(telegram_records, "room_from_photo", return_value=None), \
+                patch.object(telegram_meters, "scan_reading", side_effect=[("00015", None), ("0015", None)]):
+            self.assertEqual(telegram_records.album_reading({"photo": [{"file_id": "fake"}]}), {})
+
     def test_floor_rent_schedule_suggests_rent_by_move_in_date(self):
         self.setup_property()
         path = "/api/floor-rents"
@@ -1226,6 +1327,12 @@ class RentWorkflow(unittest.TestCase):
         self.assertEqual(result["suggestions"], ["0032"])
         self.assertIs(result["confident"], True)
         self.assertIn("preview", result)
+        # JPEG compression previously made the printed 8999 below the dial
+        # compete with the actual mechanical reading.
+        compressed = io.BytesIO()
+        turned.save(compressed, "JPEG", quality=86)
+        with patch.object(telegram_meters, "fetch_photo", return_value=data_url(compressed.getvalue(), "image/jpeg")):
+            self.assertEqual(telegram_records.album_reading({"photo": [{"file_id": "fake"}]}), {"water": "32"})
 
     def test_rolling_water_digits_require_review(self):
         crop = Image.new("RGB", (320, 110))
@@ -1287,6 +1394,11 @@ class RentWorkflow(unittest.TestCase):
         sign.save(output, "PNG")
         body["photo"] = data_url(output.getvalue(), "image/png")
         self.assertEqual(self.write("/api/scan/meter", body), {"suggestions": []})
+        compressed = io.BytesIO()
+        sign.save(compressed, "JPEG", quality=86)
+        for photo in (body["photo"], data_url(compressed.getvalue(), "image/jpeg")):
+            with patch.object(telegram_meters, "fetch_photo", return_value=photo):
+                self.assertEqual(telegram_records.album_reading({"photo": [{"file_id": "fake"}]}), {"room": "002"})
 
     def test_move_in_bill_keeps_deposit_separate_and_credits_paid_rent(self):
         self.setup_property()
