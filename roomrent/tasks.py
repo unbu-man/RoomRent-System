@@ -338,7 +338,7 @@ def check_bot():
                 AND a.password_hash IS NOT NULL AND a.role IN ('owner','staff')""", (telegram_bot_key(),))["n"]
         print(f"Linked Owner/Staff accounts for this bot: {count}", flush=True)
         if not count:
-            print("Link an Owner or Staff account via My account → Link Telegram before tapping a room.")
+            print("Group members can use 🧪 tests. Live readings require My account → Link Telegram as Owner or Staff.")
 
     try:
         bot = _check_lookup("getMe")

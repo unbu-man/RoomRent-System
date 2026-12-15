@@ -31,7 +31,7 @@ Sign in as Developer and link Telegram from **My account**. If the Developer has
 
 ## Test one room without billing
 
-Use an Owner or Staff Telegram account linked to the test database. A Developer chat cannot also act as a meter collector. Replace the example ID below with your configured group ID. The command refuses a mismatch.
+Any member of the configured group can start a 🧪 test, including a Developer or someone without a RoomRent login. The first person to tap controls the test. Only that same Telegram user can reply, edit, cancel, confirm or retry the sample PDF. To hand it to someone else, run the command again to create a fresh invite. Replace the example ID below with your configured group ID. The command refuses a mismatch.
 
 ```sh
 docker compose -p roomrent-test exec app python -m roomrent.tasks --test-room 006 --expect-chat=-9000001
@@ -52,14 +52,14 @@ docker compose -p roomrent-test exec app python -m roomrent.tasks --check
 docker compose -p roomrent-test logs --tail=30 -f app
 ```
 
-The check reports local account links first. A nonzero count does not prove that the person tapping is linked. If `Connected as` is followed by `getWebhookInfo: SSLEOFError`, bot identification succeeded but the secure connection closed before the webhook check completed. Webhook status is **unknown**, not necessarily active. The check retries temporary disconnects twice without sending messages or changing settings. If they persist, compare with another trusted network such as a phone hotspot. Keep TLS verification enabled.
+The check reports local account links first. A count of zero does not block a 🧪 test. A nonzero count does not prove that the person tapping is linked. If `Connected as` is followed by `getWebhookInfo: SSLEOFError`, bot identification succeeded but the secure connection closed before the webhook check completed. Webhook status is **unknown**, not necessarily active. The check retries temporary disconnects twice without sending messages or changing settings. If they persist, compare with another trusted network such as a phone hotspot. Keep TLS verification enabled.
 
 Tap the latest 🧪 button once and look for these messages. Press Ctrl+C to exit the log view without stopping the app.
 
 | Result | What to do |
 | --- | --- |
 | Webhook active or HTTP 409 | Check whether another local instance or a Cloud Run webhook uses the token. Keep just one receiver; use a separate test bot if the webhook must stay live. The check does not change the webhook or read updates. |
-| Linked Owner/Staff accounts: 0 or `start: denied` | Link the Telegram user who taps the button to an active Owner or Staff login in this database. Developer access alone does not grant meter access. Check the group ID. |
+| Linked Owner/Staff accounts: 0 or `start: denied` | For a 🧪 test, use the original group and latest invite. For live readings only, link the person tapping to an active Owner or Staff login. Developer access alone does not grant live meter access. |
 | `Telegram polling failed` | Check the error type and wait for `Telegram polling connected`. Local polling retries network errors starting at one second, without skipping queued updates. If failures repeat, check Docker's outgoing network connection. |
 | `start: expired` | Use the most recent test invite for that room and day. |
 | `start: water` | The tap reached RoomRent. Reply to the water prompt. If no prompt arrives, check for a group prompt delivery failure. |

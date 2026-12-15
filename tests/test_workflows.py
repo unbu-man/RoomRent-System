@@ -366,7 +366,7 @@ class RentWorkflow(unittest.TestCase):
             "start_on": self.now, "deposit": "10", "deposit_currency": "USD", "deposit_on": self.now,
             "readings": {"water": {"value": "76"}, "electricity": {"value": "590"}},
         })
-        group, staff = -9000001, 1001
+        group, staff, member = -9000001, 1001, 8100099911
         self.enterContext(patch.dict(os.environ, {
             "ROOMRENT_TELEGRAM_TOKEN": "12345678:" + secrets.token_urlsafe(24),
             "ROOMRENT_TELEGRAM_CHAT_ID": str(group),
@@ -397,7 +397,7 @@ class RentWorkflow(unittest.TestCase):
             return {"message_id": len(sent)}
 
         call = self.enterContext(patch.object(tasks, "telegram_call", side_effect=simulate))
-        self.enterContext(patch.object(telegram_meters, "fetch_photo", return_value="temporary"))
+        fetch = self.enterContext(patch.object(telegram_meters, "fetch_photo", return_value="temporary"))
         scan = self.enterContext(patch.object(telegram_meters, "scan_reading",
                                               side_effect=[("0076", None), ("00591", None)]))
         render = self.enterContext(patch.object(media, "pdf_bytes", return_value=b"%PDF-test"))
@@ -417,8 +417,11 @@ class RentWorkflow(unittest.TestCase):
         start = action("០០៦")
         with self.assertLogs("uvicorn.error", level="INFO") as logs:
             tap(stale)
-            tap(start, user=9999)
-            tap(start, chat=-999)
+            tap(start, user=member, chat=-999)
+            telegram_recovery.process_update(key, {"callback_query": {
+                "id": "bot", "data": start, "from": {"id": member, "is_bot": True},
+                "message": {"chat": {"type": "supergroup", "id": group}, "message_id": len(sent)},
+            }})
             self.assertEqual(len(sent), 2)
             tap(start)
         self.assertIn("start: expired", str(logs.output))
@@ -427,13 +430,37 @@ class RentWorkflow(unittest.TestCase):
         self.assertNotIn(start, str(logs.output))
         tap(action("បោះបង់"))
         invite()
-        tap(action("០០៦"))
+        # The participant has no RoomRent account. A linked worker must not be
+        # able to take over or inject a reading into the participant's test.
+        action, tap, reply = self.group_actions(key, group, member, sent, answers)
+        start = action("០០៦")
+        tap("rr:today")
+        self.assertTrue(answers[-1]["show_alert"])
+        tap(start)
         self.assertIn("ទឹក", sent[-1]["text"])
+        prompt = len(sent)
+        tap(start, user=staff)
+        self.assertTrue(answers[-1]["show_alert"])
+        tap(action("បោះបង់"), user=staff)
+        reply(user=staff)
+        reply(parent=prompt - 1)
+        reply(user=999)
+        self.assertEqual(len(sent), prompt)
+        fetch.assert_not_called()
+        with database() as db:
+            draft = db.execute("SELECT collector,progress FROM telegram_meter_tests").fetchone()
+            self.assertIsNone(draft["collector"])
+            self.assertNotIn(str(member), draft["progress"])
         reply()
         self.assertIn("ភ្លើង", sent[-1]["text"])
         reply()
         self.assertEqual([c.args[1] for c in scan.call_args_list], ["water", "electricity"])
         self.assertIn("៥៩១", sent[-1]["text"])
+        review = len(sent)
+        tap(action("កែប្រែ"), user=staff)
+        tap(action("បញ្ជាក់"), user=999)
+        self.assertEqual(len(sent), review)
+        self.assertEqual(docs, [])
         tap(action("កែប្រែ"))
         tap(action("ភ្លើង"))
         reply("៥៩០")
@@ -449,6 +476,11 @@ class RentWorkflow(unittest.TestCase):
         with database() as db:
             self.assertIsNone(db.execute("SELECT * FROM telegram_meter_tests").fetchone())
         self.assertEqual(records(), before)
+        with database() as db:
+            self.assertIsNone(db.execute("SELECT account_id FROM telegram_account_links WHERE chat_id=?",
+                                         (member,)).fetchone())
+        tap("rr:today")
+        self.assertTrue(answers[-1]["show_alert"])
 
     def test_khmer_group_cutoff_photos_edit_cancel_and_invoice(self):
         self.setup_property()

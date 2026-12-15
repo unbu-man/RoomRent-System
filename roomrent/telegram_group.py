@@ -1,4 +1,5 @@
 """Khmer monthly meter workflow, scoped to one configured staff group."""
+import hmac
 import json
 import re
 import secrets
@@ -13,7 +14,8 @@ MONTHS = ("មករា", "កុម្ភៈ", "មីនា", "មេសា", 
 LABELS = {"water": "💧 ទឹក", "electricity": "⚡ ភ្លើង"}
 STALE = "សូមប្រើប៊ូតុងក្នុងសារចុងក្រោយ ឬជ្រើសបន្ទប់ម្ដងទៀត។"
 DENIED = "សម្រាប់តែម្ចាស់ផ្ទះ ឬបុគ្គលិកដែលបានភ្ជាប់គណនីប៉ុណ្ណោះ។"
-OTHER = "មានបុគ្គលិកផ្សេងកំពុងកត់ត្រាបន្ទប់នេះ។"
+OTHER = "មានអ្នកផ្សេងកំពុងកត់ត្រាបន្ទប់នេះ។"
+WRONG_GROUP = "សូមចុចប៊ូតុងក្នុងក្រុមដែលទទួលបានសារសាកល្បងដើម។"
 ACTION = re.compile(r"rr:(t[0-9]{3}|[1-9][0-9]{0,17}):(start|water|electricity|edit|back|confirm|cancel|retry):([\w-]{0,16})")
 OPEN_TASKS = """
     SELECT t.id AS task_id,t.room,r.lease,r.invoice,l.start_on
@@ -56,7 +58,8 @@ def invite_test(db, bot, chat, room):
     """, (task, bot, chat, day, encode(state)))
     start = button(f"🧪 សាកល្បងបន្ទប់ {kh(room)}", task, "start", revision)
     return {"text": f"🧪 សាកល្បងការចូលស្នាក់នៅ · បន្ទប់លេខ {kh(room)}\n"
-                    "សូមចុចប៊ូតុងខាងក្រោម រួចឆ្លើយតបដោយផ្ញើរូបកុងទ័រទឹក និងភ្លើងម្ដងមួយ។"
+                    "សមាជិកក្រុមណាក៏អាចចុចសាកល្បងបាន។ អ្នកចុចមុនគេជាអ្នកបន្តរហូតដល់ចប់។"
+                    "\nសូមឆ្លើយតបដោយផ្ញើរូបកុងទ័រទឹក និងភ្លើងម្ដងមួយ។"
                     "\nមិនប៉ះពាល់ទិន្នន័យពិត ឬចេញវិក្កយបត្រពិតទេ។",
             "reply_markup": {"inline_keyboard": [[start]]}}
 
@@ -145,8 +148,9 @@ def publish(bot, chat, task, state, warning=""):
 def store(db, bot, chat, task, collector, state):
     state["revision"] = secrets.token_urlsafe(9)
     if isinstance(task, str):
-        db.execute("""UPDATE telegram_meter_tests SET prompt=NULL,collector=?,progress=?
-                      WHERE task=? AND bot_key=? AND chat_id=?""", (collector, encode(state), task, bot, chat))
+        # Tests belong to an invite-specific Telegram participant, never a RoomRent account.
+        db.execute("""UPDATE telegram_meter_tests SET prompt=NULL,collector=NULL,progress=?
+                      WHERE task=? AND bot_key=? AND chat_id=?""", (encode(state), task, bot, chat))
         return
     db.execute("""
         INSERT INTO telegram_meter_drafts(task,collector,bot_key,chat_id,progress) VALUES (?,?,?,?,?)
@@ -159,35 +163,53 @@ def permitted(worker, draft):
     return worker and (worker["role"] == "owner" or worker["id"] == draft["collector"])
 
 
-def transition(db, bot, chat, sender, task, action, revision):
+def test_participant(bot, sender, state):
+    # Scope the participant to one invitation without storing a raw Telegram ID.
+    return hmac.digest(bot.encode(), f"{state['invite']}:{sender}".encode(), "sha256").hex()
+
+
+def can_edit(db, bot, sender, draft, state):
+    if isinstance(draft["task"], str):
+        return state.get("editor") == test_participant(bot, sender, state)
     worker = telegram_records.linked_worker(db, bot, sender)
-    if not worker:
-        return DENIED
-    if action in ("today", "start"):
-        # Abandoned sessions must not carry over to the next Cambodian day.
-        db.execute("DELETE FROM telegram_meter_drafts WHERE task IN (SELECT id FROM staff_tasks WHERE due_on<?)",
-                   (today().isoformat(),))
-        db.execute("DELETE FROM telegram_meter_tests WHERE test_day<?", (today().isoformat(),))
-    if action == "today":
-        return reminder(many(db, OPEN_TASKS, (today().isoformat(),)))
+    return permitted(worker, draft) and state["editor"] == worker["id"]
+
+
+def transition(db, bot, chat, sender, task, action, revision):
     testing = isinstance(task, str)
+    if not testing:
+        # The live menu and all real tasks still require an active linked worker.
+        worker = telegram_records.linked_worker(db, bot, sender)
+        if not worker:
+            return DENIED
+        if action in ("today", "start"):
+            db.execute("DELETE FROM telegram_meter_tests WHERE test_day<?", (today().isoformat(),))
+            db.execute("DELETE FROM telegram_meter_drafts WHERE task IN (SELECT id FROM staff_tasks WHERE due_on<?)",
+                       (today().isoformat(),))
+        if action == "today":
+            return reminder(many(db, OPEN_TASKS, (today().isoformat(),)))
     table = draft_table(task)
     draft = one(db, f"SELECT * FROM {table} WHERE task=? AND bot_key=? AND chat_id=?", (task, bot, chat))
     state = json.loads(draft["progress"]) if draft else None
     if testing:
-        if not draft or draft["test_day"] != today().isoformat():
+        if not draft or draft["test_day"] != today().isoformat() or draft["collector"] is not None:
             return STALE
-        if action == "start":
-            if revision != state["invite"]:
+        if action == "start" and revision != state["invite"]:
+            return STALE
+        editor = test_participant(bot, sender, state)
+        if state["stage"] == "invite":
+            if action != "start":
                 return STALE
-            if state["stage"] == "invite":
-                state.update(stage="water", editor=worker["id"])
-                store(db, bot, chat, task, worker["id"], state)
-                return state
-        elif state["stage"] == "invite":
-            return STALE
-    if draft and not permitted(worker, draft):
-        return OTHER
+            # The write transaction serializes simultaneous taps on the same invite.
+            state.update(stage="water", editor=editor)
+            store(db, bot, chat, task, None, state)
+            return state
+        if state.get("editor") != editor:
+            return OTHER
+    else:
+        if draft and not permitted(worker, draft):
+            return OTHER
+        editor = worker["id"]
     if action != "start" and (not state or state["revision"] != revision):
         return STALE
     if state and state["stage"] == "saved":
@@ -231,8 +253,8 @@ def transition(db, bot, chat, sender, task, action, revision):
             state = {"stage": "saved", "invoice": invoice}
     else:
         return STALE
-    state["editor"] = worker["id"]
-    store(db, bot, chat, task, draft["collector"] if draft else worker["id"], state)
+    state["editor"] = editor
+    store(db, bot, chat, task, draft["collector"] if draft else editor, state)
     return state
 
 
@@ -241,8 +263,9 @@ def callback(bot, query):
     entry = query.get("message") or {}
     group = entry.get("chat") or {}
     chat = group.get("id")
-    sender = (query.get("from") or {}).get("id")
-    if not query.get("id") or type(sender) is not int:
+    actor = query.get("from") or {}
+    sender = actor.get("id")
+    if not query.get("id") or actor.get("is_bot") or type(sender) is not int or not 0 < sender < 2**52:
         return
     if query.get("data") == "rr:today":
         task, action, revision = None, "today", None
@@ -251,7 +274,7 @@ def callback(bot, query):
         action, revision = match[2], match[3]
     else:
         return
-    result = DENIED
+    result = WRONG_GROUP if isinstance(task, str) else DENIED
     if (group.get("type") in ("group", "supergroup") and type(chat) is int and chat < 0
             and str(chat) == tasks.telegram_target() and bot == tasks.telegram_bot_key()):
         try:
@@ -260,7 +283,9 @@ def callback(bot, query):
         except FormError:
             result = "មិនអាចរក្សាទុកបានទេ។ សូមពិនិត្យលេខកុងទ័រ កិច្ចសន្យា និងតម្លៃសេវា រួចព្យាយាមម្ដងទៀត។"
     # Log only the validated action and outcome, never a person, reading or callback payload.
-    if result == DENIED:
+    if result == WRONG_GROUP:
+        outcome = "denied: use the configured test group"
+    elif result == DENIED:
         outcome = "denied: check group and linked Owner/Staff account"
     elif result == STALE:
         outcome = "expired: use the latest button"
@@ -308,9 +333,12 @@ def deliver(bot, chat, sender, task, state):
         draft = one(db, f"""SELECT collector FROM {table}
                             WHERE task=? AND bot_key=? AND chat_id=? AND progress=?""",
                     (task, bot, chat, encode(state)))
-        return (draft and tasks.telegram_target() == str(chat) and
-                permitted(telegram_records.linked_worker(db, bot, sender), draft) and
-                (testing or business.invoice_by_id(db, state["invoice"])["status"] == "issued"))
+        if not draft or tasks.telegram_target() != str(chat) or bot != tasks.telegram_bot_key():
+            return False
+        if testing:
+            return state["day"] == today().isoformat() and state["editor"] == test_participant(bot, sender, state)
+        return (permitted(telegram_records.linked_worker(db, bot, sender), draft) and
+                business.invoice_by_id(db, state["invoice"])["status"] == "issued")
 
     try:
         with database() as db:
@@ -345,7 +373,8 @@ def deliver(bot, chat, sender, task, state):
 
 def message(bot, chat, entry):
     sender = entry.get("from") or {}
-    if sender.get("is_bot") or type(sender.get("id")) is not int or bot != tasks.telegram_bot_key():
+    if (sender.get("is_bot") or entry.get("sender_chat") or type(sender.get("id")) is not int
+            or not 0 < sender["id"] < 2**52 or bot != tasks.telegram_bot_key() or str(chat) != tasks.telegram_target()):
         return
     text = (entry.get("text") or "").strip()
     parent = (entry.get("reply_to_message") or {}).get("message_id")
@@ -353,10 +382,9 @@ def message(bot, chat, entry):
     if not menu and (type(parent) is not int or not (text or entry.get("photo"))):
         return
     with database() as db:
-        worker = telegram_records.linked_worker(db, bot, sender["id"])
-        if not worker:
-            return
         if menu:
+            if not telegram_records.linked_worker(db, bot, sender["id"]):
+                return
             rows = many(db, OPEN_TASKS, (today().isoformat(),))
         else:
             draft = one(db, """SELECT * FROM telegram_meter_drafts
@@ -365,10 +393,10 @@ def message(bot, chat, entry):
                 draft = one(db, """SELECT * FROM telegram_meter_tests
                                    WHERE bot_key=? AND chat_id=? AND prompt=? AND test_day=?""",
                             (bot, chat, parent, today().isoformat()))
-            if not draft or not permitted(worker, draft):
+            if not draft:
                 return
             state = json.loads(draft["progress"])
-            if state["editor"] != worker["id"] or state["day"] != today().isoformat():
+            if state["day"] != today().isoformat() or not can_edit(db, bot, sender["id"], draft, state):
                 return
     if menu:
         send(chat, **reminder(rows))
@@ -392,7 +420,7 @@ def message(bot, chat, entry):
     # account unlink must win over an in-flight photo.
     task = draft["task"]
     with database(write=True) as db:
-        if (telegram_records.linked_worker(db, bot, sender["id"]) != worker or
+        if (not can_edit(db, bot, sender["id"], draft, state) or
                 one(db, f"SELECT * FROM {draft_table(task)} WHERE task=?", (task,)) != draft or
                 state["day"] != today().isoformat() or
                 (not isinstance(task, str) and not one(db, OPEN_TASKS + " AND t.id=?", (today().isoformat(), task)))):
