@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import io
 import json
@@ -12,14 +13,14 @@ from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 from PIL import Image, ImageDraw, ImageFont
 
 from roomrent import backup, business, media, meter_digits, tasks, telegram_meters, telegram_records, telegram_recovery
-from roomrent.app import app
+from roomrent.app import app, telegram_recovery_loop
 from roomrent.store import database, today
 
 
@@ -37,6 +38,46 @@ def display_photo(text):
 
 
 class TelegramDiagnostics(unittest.TestCase):
+    def test_poll_recovers_queued_tap_without_replaying_updates_or_logging_secrets(self):
+        from http.client import IncompleteRead
+
+        token = "12345678:" + secrets.token_urlsafe(24)
+        self.enterContext(patch.dict(os.environ, {"ROOMRENT_TELEGRAM_TOKEN": token}))
+        calls, delays = [], []
+        responses = iter([
+            [{"update_id": 9, "message": {}}],
+            URLError(TimeoutError(token)), IncompleteRead(b"truncated"),
+            [{"update_id": 10, "callback_query": {"id": "button"}}],
+            HTTPError("", 429, "rate limit", {}, io.BytesIO(b'{"parameters":{"retry_after":23}}')),
+        ])
+
+        def request(req, timeout):
+            options = json.loads(req.data)
+            calls.append((options.get("offset"), options["timeout"], timeout))
+            response = next(responses)
+            if isinstance(response, Exception):
+                raise response
+            return io.BytesIO(json.dumps({"ok": True, "result": response}).encode())
+
+        async def wait(delay):
+            delays.append(delay)
+            if len(delays) == 5:
+                raise asyncio.CancelledError
+
+        self.enterContext(patch.object(tasks, "urlopen", side_effect=request))
+        self.enterContext(patch("roomrent.app.asyncio.sleep", side_effect=wait))
+        handle = self.enterContext(patch.object(telegram_recovery, "process_update"))
+        with self.assertLogs("roomrent.app", level="WARNING") as logs, self.assertRaises(asyncio.CancelledError):
+            asyncio.run(telegram_recovery_loop(tasks.telegram_bot_key()))
+        self.assertEqual([item.args[1]["update_id"] for item in handle.call_args_list], [9, 10])
+        self.assertEqual([offset for offset, _, _ in calls], [None, 10, 10, 10, 11])
+        self.assertEqual([hold for _, hold, _ in calls], [5, 5, 1, 1, 1])
+        self.assertTrue(all(timeout >= hold + 10 for _, hold, timeout in calls))
+        self.assertEqual(delays, [0, 1, 2, 0, 23])
+        self.assertIn("TimeoutError", str(logs.output))
+        self.assertIn("IncompleteRead", str(logs.output))
+        self.assertNotIn(token, str(logs.output))
+
     def test_meter_closeup_upload_sends_jpeg_and_json_reply_parameters(self):
         closeup = media.meter_preview(Image.new("RGB", (900, 30), "white"), None, ["00576"])
         photo = telegram_meters.digit_closeup(closeup)
@@ -255,6 +296,26 @@ class RentWorkflow(unittest.TestCase):
 
         return action, tap, reply
 
+    def test_telegram_check_reports_webhook_conflict_and_links_without_consuming_updates(self):
+        self.enterContext(patch.dict(os.environ, {
+            "ROOMRENT_TELEGRAM_TOKEN": "12345678:" + secrets.token_urlsafe(24),
+            "ROOMRENT_TELEGRAM_CHAT_ID": "-91000", "ROOMRENT_SERVERLESS": "0",
+        }))
+        self.enterContext(patch("sys.argv", ["roomrent.tasks", "--check"]))
+        for linked in (0, 1):
+            if linked:
+                with database(write=True) as db:
+                    db.execute("INSERT INTO telegram_account_links(account_id,bot_key,chat_id) "
+                               "SELECT id,?,1001 FROM accounts WHERE username='staff'", (tasks.telegram_bot_key(),))
+            info = {"url": "https://example.org/secret-url" if not linked else "", "pending_update_count": 3}
+            with patch.object(tasks, "telegram_call", side_effect=[{"username": "test_bot"}, info]) as call, \
+                    patch("sys.stdout", new_callable=io.StringIO) as out:
+                tasks.main()
+            self.assertEqual([c.args[0] for c in call.call_args_list], ["getMe", "getWebhookInfo"])
+            self.assertIn(f"Linked Owner/Staff accounts for this bot: {linked}", out.getvalue())
+            self.assertEqual("Conflict:" in out.getvalue(), not linked)
+            self.assertNotIn("secret-url", out.getvalue())
+
     def test_room_rehearsal_on_move_in_day_never_posts_a_bill(self):
         self.setup_property()
         self.write("/api/rooms/006/register", {
@@ -311,11 +372,16 @@ class RentWorkflow(unittest.TestCase):
         stale = action("០០៦")
         invite()
         start = action("០០៦")
-        tap(stale)
-        tap(start, user=9999)
-        tap(start, chat=-999)
-        self.assertEqual(len(sent), 2)
-        tap(start)
+        with self.assertLogs("uvicorn.error", level="INFO") as logs:
+            tap(stale)
+            tap(start, user=9999)
+            tap(start, chat=-999)
+            self.assertEqual(len(sent), 2)
+            tap(start)
+        self.assertIn("start: expired", str(logs.output))
+        self.assertIn("start: denied", str(logs.output))
+        self.assertIn("start: water", str(logs.output))
+        self.assertNotIn(start, str(logs.output))
         tap(action("បោះបង់"))
         invite()
         tap(action("០០៦"))

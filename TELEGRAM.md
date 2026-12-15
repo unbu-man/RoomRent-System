@@ -42,3 +42,22 @@ docker compose -p roomrent-test exec app python -m roomrent.tasks --test-room 00
 3. Review both values. Use **✏️ កែប្រែ** to correct one, **❌ បោះបង់** to discard, or **✅ បញ្ជាក់** to receive `TEST-move-in-006.pdf`. This is a sample with a non-payment QR and zero charges. It does not change the tenant, opening readings, invoices or accounting.
 
 Only the latest test invite for that room works, until the end of the Cambodian day. RoomRent keeps the temporary numeric draft, not meter images. Telegram messages and photos remain in the group. The ordinary monthly workflow is **live** and can issue real bills; use only the 🧪 prompt for testing.
+
+## If a group button keeps spinning in local Docker
+
+A successful invite only tests sending. Check the receiver separately:
+
+```sh
+docker compose -p roomrent-test exec app python -m roomrent.tasks --check
+docker compose -p roomrent-test logs --tail=30 -f app
+```
+
+Tap the latest 🧪 button once and look for these messages. Press Ctrl+C to exit the log view without stopping the app.
+
+| Result | What to do |
+| --- | --- |
+| Webhook active or HTTP 409 | Check whether another local instance or a Cloud Run webhook uses the token. Keep just one receiver; use a separate test bot if the webhook must stay live. The check does not change the webhook or read updates. |
+| Linked Owner/Staff accounts: 0 or `start: denied` | Link the Telegram user who taps the button to an active Owner or Staff login in this database. Developer access alone does not grant meter access. Check the group ID. |
+| `Telegram polling failed` | Check the error type and wait for `Telegram polling connected`. Local polling retries network errors starting at one second, without skipping queued updates. If failures repeat, check Docker's outgoing network connection. |
+| `start: expired` | Use the most recent test invite for that room and day. |
+| `start: water` | The tap reached RoomRent. Reply to the water prompt. If no prompt arrives, check for a group prompt delivery failure. |

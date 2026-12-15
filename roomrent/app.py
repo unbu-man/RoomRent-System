@@ -58,21 +58,37 @@ async def telegram_loop():
 async def telegram_recovery_loop(bot_key):
     offset = None
     last_update = time.monotonic()
+    failures = 0
+    short_until = 0
+    connected = False
     while True:
         if time.monotonic() - last_update > 24 * 60 * 60:
             offset = None
         delay = 1
         try:
-            offset, received = await asyncio.to_thread(telegram_recovery.poll, bot_key, offset)
+            # Some networks interrupt idle connections. After a failure, check for
+            # queued taps promptly, keeping the same offset and a single receiver.
+            timeout = 1 if time.monotonic() < short_until else 5
+            offset, received = await asyncio.to_thread(telegram_recovery.poll, bot_key, offset, timeout=timeout)
+            if not connected:
+                tasks.LOGGER.info("Telegram polling connected.")
+                connected = True
+            failures = 0
             if received:
                 last_update = time.monotonic()
                 delay = 0
         except tasks.TelegramError as error:
+            connected = False
+            if error.status_code is None and error.retry_after is None:
+                delay = min(2 ** failures, 15)
+                failures = min(failures + 1, 4)
+                short_until = time.monotonic() + 60
+            else:
+                delay = max(10, error.retry_after or 10)
             if error.status_code == 409:
                 LOGGER.warning("Telegram returned HTTP 409. Check for another running bot instance or a Telegram webhook.")
             else:
-                LOGGER.warning("Telegram accounts could not read bot updates. HTTP status: %s.", error.status_code or "unavailable")
-            delay = max(10, error.retry_after or 10)
+                LOGGER.warning("Telegram polling failed (%s); retrying in %ss.", error.diagnostic, delay)
         except (sqlite3.Error, psycopg.Error):
             LOGGER.exception("Telegram account processing could not run.")
             delay = 30

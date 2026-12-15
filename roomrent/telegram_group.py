@@ -92,7 +92,8 @@ def reminder(rows):
 def send(chat, **fields):
     try:
         return tasks.telegram_call("sendMessage", {"chat_id": chat, **fields})
-    except tasks.TelegramError:
+    except tasks.TelegramError as error:
+        tasks.LOGGER.warning("Telegram group prompt failed (%s).", error.diagnostic)
         return None
 
 
@@ -258,13 +259,25 @@ def callback(bot, query):
                 result = transition(db, bot, chat, sender, task, action, revision)
         except FormError:
             result = "មិនអាចរក្សាទុកបានទេ។ សូមពិនិត្យលេខកុងទ័រ កិច្ចសន្យា និងតម្លៃសេវា រួចព្យាយាមម្ដងទៀត។"
+    # Log only the validated action and outcome, never a person, reading or callback payload.
+    if result == DENIED:
+        outcome = "denied: check group and linked Owner/Staff account"
+    elif result == STALE:
+        outcome = "expired: use the latest button"
+    elif result == OTHER:
+        outcome = "another collector is active"
+    elif isinstance(result, dict):
+        outcome = result.get("stage", "menu")
+    else:
+        outcome = "cancelled" if result == "cancelled" else "validation failed"
+    tasks.LOGGER.info("Telegram group button %s: %s.", action, outcome)
     answer = {"callback_query_id": query["id"]}
     if isinstance(result, str) and result != "cancelled":
         answer.update(text=result, show_alert=True)
     try:
         tasks.telegram_call("answerCallbackQuery", answer)
-    except tasks.TelegramError:
-        pass
+    except tasks.TelegramError as error:
+        tasks.LOGGER.warning("Telegram button acknowledgement failed (%s).", error.diagnostic)
     if result == "cancelled" and isinstance(task, str):
         send(chat, text="បានបោះបង់ការសាកល្បង។ ទិន្នន័យពិតមិនបានផ្លាស់ប្ដូរទេ។")
     elif result == "cancelled":

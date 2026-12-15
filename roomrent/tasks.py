@@ -7,6 +7,7 @@ import re
 import secrets
 import time
 from datetime import datetime, time as hour
+from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -25,10 +26,16 @@ TASK_KINDS = {
 
 
 class TelegramError(Exception):
-    def __init__(self, message, retry_after=None, status_code=None):
+    def __init__(self, message, retry_after=None, status_code=None, network_error=None):
         super().__init__(message)
         self.retry_after = retry_after
         self.status_code = status_code
+        self.network_error = network_error
+
+    @property
+    def diagnostic(self):
+        # Do not log exception strings, request URLs or message payloads.
+        return f"HTTP {self.status_code}" if self.status_code else self.network_error or "invalid response"
 
 
 def bot_token():
@@ -104,15 +111,23 @@ def telegram_call(method, fields, *, document=None, photo=None):
                       f'Content-Type: {mime}\r\n\r\n'.encode(), content, f"\r\n--{boundary}--\r\n".encode()))
         body = b"".join(parts)
     request = Request(url, body, {"Content-Type": content_type}, method="POST")
+    timeout = 20 if attachment else 8
+    if method == "getUpdates":
+        # Telegram intentionally holds a long poll open. Leave a separate network margin.
+        timeout = fields.get("timeout", 0) + 10
     try:
-        with urlopen(request, timeout=20 if document or photo else 8) as response:
+        with urlopen(request, timeout=timeout) as response:
             reply = json.load(response)
     except HTTPError as error:
         raise telegram_http_error(error, token) from None
-    except (URLError, TimeoutError, OSError):
-        raise TelegramError("RoomRent could not reach Telegram.", retry_after=60) from None
+    except (OSError, HTTPException) as error:
+        cause = error.reason if isinstance(error, URLError) else error
+        kind = type(cause).__name__ if isinstance(cause, BaseException) else "connection failure"
+        raise TelegramError(f"RoomRent could not reach Telegram ({kind}).",
+                            retry_after=None if method == "getUpdates" else 60, network_error=kind) from None
     except ValueError:
-        raise TelegramError("Telegram returned an unreadable response.", retry_after=60) from None
+        raise TelegramError("Telegram returned an unreadable response.",
+                            retry_after=None if method == "getUpdates" else 60) from None
     if not isinstance(reply, dict) or not reply.get("ok") or "result" not in reply:
         raise TelegramError("Telegram returned an unexpected response.")
     return reply["result"]
@@ -294,7 +309,7 @@ def deliver_notifications():
 def main():
     parser = argparse.ArgumentParser(description="List Telegram staff groups or test the bot and group connection.")
     options = parser.add_mutually_exclusive_group()
-    options.add_argument("--check", action="store_true", help="Verify the bot token and print the bot username.")
+    options.add_argument("--check", action="store_true", help="Check the bot, update mode and group account links.")
     options.add_argument("--test-message", action="store_true", help="Send a test message to the configured staff group.")
     options.add_argument("--test-room", metavar="ROOM", help="Run a move-in meter rehearsal without posting any charges.")
     parser.add_argument("--expect-chat", help="Required group ID for --test-room; must match the configured group.")
@@ -305,6 +320,23 @@ def main():
         if args.check:
             bot = telegram_call("getMe", {})
             print(f"Connected as @{bot['username']}")
+            # Inspect, never unset a webhook or consume the running app's updates.
+            info = telegram_call("getWebhookInfo", {})
+            webhook = bool(info.get("url"))
+            print("Webhook:", "active" if webhook else "off", "| Pending updates:", info.get("pending_update_count", 0))
+            if webhook and os.getenv("ROOMRENT_SERVERLESS") != "1":
+                print("Conflict: local polling cannot receive updates while a webhook is active.")
+            if telegram_target().startswith("-"):
+                from . import postgres
+                if postgres.enabled() or db_path().is_file():
+                    with database() as db:
+                        count = one(db, """SELECT COUNT(*) AS n FROM telegram_account_links l
+                            JOIN accounts a ON a.id=l.account_id WHERE l.bot_key=? AND a.active=1
+                            AND a.password_hash IS NOT NULL AND a.role IN ('owner','staff')""",
+                                    (telegram_bot_key(),))["n"]
+                    print(f"Linked Owner/Staff accounts for this bot: {count}")
+                    if not count:
+                        print("Link an Owner or Staff account via My account → Link Telegram before tapping a room.")
             return
         if args.test_room is not None:
             chat_id = telegram_target()

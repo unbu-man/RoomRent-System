@@ -405,15 +405,17 @@ def process_update(bot_key, update):
                 """, (code_hash,))
 
 
-def poll(bot_key, offset):
+def poll(bot_key, offset, *, timeout=5):
     # Private account confirmations also need callbacks when staff alerts are off.
     allowed = ["message", "callback_query"]
     if tasks.telegram_task_alerts_enabled():
         allowed.append("my_chat_member")
-    options = {"allowed_updates": allowed, "timeout": 5}
+    options = {"allowed_updates": allowed, "timeout": timeout}
     if offset is not None:
         options["offset"] = offset
     updates = tasks.telegram_call("getUpdates", options)
+    if not isinstance(updates, list):
+        raise tasks.TelegramError("Invalid Telegram update list.")
     for update in updates:
         process_update(bot_key, update)
         offset = update["update_id"] + 1
