@@ -156,6 +156,9 @@ def screen(task, state):
                          "ស្លាកបន្ទប់ កុងទ័រទឹក និងកុងទ័រភ្លើង។")
             lines.append("ឬផ្ញើម្ដងមួយ៖")
         lines.append(f"សូមឆ្លើយតបសារនេះ ដោយផ្ញើរូបថតកុងទ័រ{LABELS[stage].split()[-1]} ឬវាយលេខកុងទ័រ។")
+        if state.get("issue_on_number"):
+            lines.append("បើវាយលេខដោយផ្ទាល់ បូតនឹងផ្ញើវិក្កយបត្រសាកល្បងភ្លាមៗ។" if isinstance(task, str) else
+                         "⚠️ បើវាយលេខដោយផ្ទាល់ ប្រព័ន្ធនឹងរក្សាទុកលេខទាំងពីរ និងចេញវិក្កយបត្រពិតផ្ញើទៅក្រុមភ្លាមៗ។")
         rows = [[cancel]]
         if state.get("editing") or stage in values:
             rows[0].insert(0, key("↩️ ត្រឡប់", "back"))
@@ -277,8 +280,11 @@ def transition(db, bot, chat, sender, task, action, revision):
     elif action in LABELS and state["stage"] == "edit":
         state["stage"] = action
         state["editing"] = True
+        # Only a new prompt explicitly warning of immediate issuance can do this.
+        state["issue_on_number"] = [kind for kind in LABELS if kind not in state["values"]] == [action]
     elif action == "back" and (state["stage"] == "edit" or state.get("editing") or state["stage"] in state["values"]):
         state.pop("editing", None)
+        state.pop("issue_on_number", None)
         state["stage"] = next_stage(state["values"])
     elif action == "confirm" and can_review(state):
         missing = [label.split()[-1] for kind, label in LABELS.items() if kind not in state["values"]]
@@ -551,6 +557,8 @@ def message(bot, chat, entry):
     # OCR runs outside the transaction. A later edit, cancellation or
     # account unlink must win over an in-flight photo.
     task = draft["task"]
+    warning = "" if value is not None else "មិនអាចអានលេខបានទេ។ សូមផ្ញើរូបថ្មី ឬវាយលេខដោយផ្ទាល់។"
+    issue = False
     with database(write=True) as db:
         if (not can_edit(db, bot, sender["id"], draft, state) or
                 one(db, f"SELECT * FROM {draft_table(task)} WHERE task=?", (task,)) != draft or
@@ -558,9 +566,28 @@ def message(bot, chat, entry):
                 (not isinstance(task, str) and not one(db, OPEN_TASKS + " AND t.id=?", (today().isoformat(), task)))):
             return
         if value is not None:
+            issue = (state.pop("issue_on_number", False) and not entry.get("photo")
+                     and not entry.get("forward_origin"))
             state["values"][kind] = value
             state.pop("editing", None)
             state["stage"] = next_stage(state["values"])
         store(db, bot, chat, task, draft["collector"], state)
-    warning = "" if value is not None else "មិនអាចអានលេខបានទេ។ សូមផ្ញើរូបថ្មី ឬវាយលេខដោយផ្ទាល់។"
+        if issue and state["stage"] == "review":
+            # Use the same permission, lease, and invoice checks as the Confirm
+            # button. Keep the editable draft but roll back both readings on error.
+            db.execute("SAVEPOINT manual_issue")
+            try:
+                result = transition(db, bot, chat, sender["id"], task, "confirm", state["revision"])
+            except FormError:
+                db.execute("ROLLBACK TO manual_issue")
+                warning = "⚠️ មិនបានចេញវិក្កយបត្រទេ។ សូមពិនិត្យលេខកុងទ័រ កិច្ចសន្យា និងតម្លៃសេវា។"
+            else:
+                if isinstance(result, str):
+                    warning = result
+                else:
+                    state = result
+            db.execute("RELEASE manual_issue")
+    if state["stage"] == "saved":
+        deliver(bot, chat, sender["id"], task, state)
+        return
     publish(bot, chat, task, state, warning)

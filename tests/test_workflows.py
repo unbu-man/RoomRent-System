@@ -482,7 +482,7 @@ class RentWorkflow(unittest.TestCase):
         tap("rr:today")
         self.assertTrue(answers[-1]["show_alert"])
 
-    def test_khmer_group_cutoff_photos_edit_cancel_and_invoice(self):
+    def group_cutoff(self):
         self.setup_property()
         day = today()
         start = (day - timedelta(days=1)).isoformat()
@@ -531,6 +531,52 @@ class RentWorkflow(unittest.TestCase):
         self.assertNotIn("Private tenant", sent[0]["text"])
 
         action, tap, reply = self.group_actions(key, group, staff, sent, answers)
+        return action, tap, reply, sent, docs, answers, fetch, scan, render, owner
+
+    def test_khmer_group_manual_last_edit_issues_once_and_retries_delivery(self):
+        action, tap, reply, sent, docs, _, _, _, _, owner = self.group_cutoff()
+        first = action("០០៩")
+        tap(first)
+        reply("54")
+        tap(action("កែប្រែ"))
+        tap(action("ភ្លើង"))
+        self.assertIn("វិក្កយបត្រពិត", sent[-1]["text"])
+        prompt = len(sent)
+        reply("1396", user=owner)  # Only the current editor can reply.
+        self.assertEqual(len(sent), prompt)
+        reply("not a number")
+        self.assertIn("វិក្កយបត្រពិត", sent[-1]["text"])
+        reply("1396", parent=prompt)
+        self.assertEqual(docs, [])
+        # An error after both readings have been written must undo them too.
+        from roomrent.store import FormError
+        with patch.object(business, "issue_invoice", side_effect=FormError("Billing error")):
+            reply("1396")
+        self.assertIn("មិនបានចេញវិក្កយបត្រ", sent[-1]["text"])
+        self.assertEqual(docs, [])
+        with database() as db:
+            self.assertIsNone(db.execute("SELECT id FROM readings WHERE purpose='daily'").fetchone())
+            self.assertIsNone(db.execute("SELECT id FROM invoices WHERE status='issued'").fetchone())
+        tap(action("បោះបង់"))
+        tap(first)
+        reply("54")
+        tap(action("កែប្រែ"))
+        tap(action("ភ្លើង"))
+        prompt = len(sent)
+        reply("១៣៩៦")
+        self.assertEqual(docs, [("invoice-001.pdf", b"%PDF-test")])
+        retry = action("ម្ដងទៀត")
+        reply("1397", parent=prompt)
+        tap(retry)
+        tap(retry)
+        self.assertEqual(docs, [("invoice-001.pdf", b"%PDF-test")] * 2)
+        with database() as db:
+            rows = db.execute("SELECT value, recorded_by FROM readings WHERE purpose='daily' ORDER BY id").fetchall()
+            self.assertEqual([(r["value"], r["recorded_by"]) for r in rows], [("1396", "staff"), ("54", "staff")])
+            self.assertEqual(len(db.execute("SELECT id FROM invoices WHERE status='issued'").fetchall()), 1)
+
+    def test_khmer_group_cutoff_photos_edit_cancel_and_invoice(self):
+        action, tap, reply, sent, docs, answers, fetch, scan, render, owner = self.group_cutoff()
 
         first, second = action("០០៩"), action("០១២")
         tap(first, user=999)
@@ -554,7 +600,10 @@ class RentWorkflow(unittest.TestCase):
         self.assertEqual(docs, [])
         with database() as db:
             self.assertIsNone(db.execute("SELECT id FROM readings WHERE purpose='daily'").fetchone())
+        tap(action("កែប្រែ"))
+        tap(action("ភ្លើង"))
         reply()
+        self.assertEqual(docs, [])  # A new photo must still be reviewed.
         self.assertEqual([call.args[1] for call in scan.call_args_list], ["water", "water", "electricity"])
         self.assertIn("🏠 បន្ទប់លេខ ០០៩", sent[-1]["text"])
         self.assertIn("💧 ទឹក៖ ៥៤", sent[-1]["text"])
@@ -623,7 +672,7 @@ class RentWorkflow(unittest.TestCase):
             return {"message_id": len(sent)}
 
         self.enterContext(patch.object(tasks, "telegram_call", side_effect=simulate))
-        self.enterContext(patch.object(media, "pdf_bytes", return_value=b"%PDF-test"))
+        render = self.enterContext(patch.object(media, "pdf_bytes", return_value=b"%PDF-test"))
         fetch = self.enterContext(patch.object(telegram_meters, "fetch_photo", side_effect=lambda file_id: file_id))
         self.enterContext(patch.object(telegram_records, "room_from_photo",
                                      side_effect=lambda photo: {"sign": "006", "wrong": "002"}.get(photo)))
@@ -691,11 +740,14 @@ class RentWorkflow(unittest.TestCase):
         self.assertIn("ទឹក៖ ៧៥", sent[-1]["text"])
         tap(action("កែប្រែ"))
         tap(action("ភ្លើង"))
-        reply("១៣៩៦")
-        self.assertIn("ទឹក៖ ៧៥", sent[-1]["text"])
-        self.assertIn("ភ្លើង៖ ១៣៩៦", sent[-1]["text"])
-        tap(action("បោះបង់"))
+        self.assertIn("វិក្កយបត្រសាកល្បង", sent[-1]["text"])
         self.assertEqual(docs, [])
+        reply("១៣៩៦")
+        reply("១៣៩៧")
+        self.assertEqual(docs, [("TEST-move-in-006.pdf", b"%PDF-test")])
+        for value in ("DO NOT PAY", ">75<", ">1396<"):
+            self.assertIn(value, render.call_args.args[0])
+        docs.clear()
 
         # A fresh, shuffled album across three separately drained webhook deliveries.
         with patch("sys.argv", ["roomrent.tasks", "--test-room", "006", f"--expect-chat={group}"]):
