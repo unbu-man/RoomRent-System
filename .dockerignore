@@ -1,6 +1,8 @@
 .git
 .venv
 .env
+.ev
+hs_err_pid*.log
 data
 tests
 __pycache__

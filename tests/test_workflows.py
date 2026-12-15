@@ -230,6 +230,117 @@ class RentWorkflow(unittest.TestCase):
             self.assertEqual(fetch.call_count, 4)
             self.assertEqual([(row["number"], row["status"]) for row in db.execute("SELECT number,status FROM invoices")], [(1, "issued")])
 
+    def group_actions(self, key, group, staff, sent, answers):
+        def action(label, index=-1):
+            button = next(btn for row in sent[index]["reply_markup"]["inline_keyboard"]
+                          for btn in row if label in btn["text"])
+            self.assertLessEqual(len(button["callback_data"].encode()), 64)
+            return button["callback_data"]
+
+        def tap(data, user=staff, chat=group):
+            telegram_recovery.process_update(key, {"callback_query": {
+                "id": str(len(answers) + 1), "data": data, "from": {"id": user},
+                "message": {"chat": {"type": "supergroup", "id": chat}, "message_id": len(sent)},
+            }})
+
+        def reply(text=None, user=staff, parent=None):
+            entry = {"chat": {"type": "supergroup", "id": group}, "from": {"id": user},
+                     "date": int(time.time()), "message_id": 500 + len(sent),
+                     "reply_to_message": {"message_id": parent or len(sent)}}
+            if text is None:
+                entry["photo"] = [{"file_id": "sensitive-file-id", "width": 650, "height": 190}]
+            else:
+                entry["text"] = text
+            telegram_recovery.process_update(key, {"message": entry})
+
+        return action, tap, reply
+
+    def test_room_rehearsal_on_move_in_day_never_posts_a_bill(self):
+        self.setup_property()
+        self.write("/api/rooms/006/register", {
+            "new_tenant": {"name": "Private newcomer", "phone": "012345678"},
+            "start_on": self.now, "deposit": "10", "deposit_currency": "USD", "deposit_on": self.now,
+            "readings": {"water": {"value": "76"}, "electricity": {"value": "590"}},
+        })
+        group, staff = -9000001, 1001
+        self.enterContext(patch.dict(os.environ, {
+            "ROOMRENT_TELEGRAM_TOKEN": "12345678:" + secrets.token_urlsafe(24),
+            "ROOMRENT_TELEGRAM_CHAT_ID": str(group),
+        }))
+        key = tasks.telegram_bot_key()
+        with database(write=True) as db:
+            db.execute("INSERT INTO telegram_account_links(account_id,bot_key,chat_id) "
+                       "SELECT id,?,? FROM accounts WHERE username='staff'", (key, staff))
+
+        def records():
+            with database() as db:
+                return {name: [dict(row) for row in db.execute(f"SELECT * FROM {name} ORDER BY 1")]
+                        for name in ("readings", "invoices", "move_in_bills", "leases", "tenants", "photos", "staff_tasks")}
+
+        before = records()
+        sent, docs, answers = [], [], []
+
+        def simulate(method, fields, **kwargs):
+            if method == "answerCallbackQuery":
+                answers.append(fields)
+                return True
+            self.assertEqual(int(fields["chat_id"]), group)
+            if method == "sendDocument":
+                docs.append(kwargs["document"])
+            else:
+                self.assertEqual(method, "sendMessage")
+                sent.append(fields)
+            return {"message_id": len(sent)}
+
+        call = self.enterContext(patch.object(tasks, "telegram_call", side_effect=simulate))
+        self.enterContext(patch.object(telegram_meters, "fetch_photo", return_value="temporary"))
+        scan = self.enterContext(patch.object(telegram_meters, "scan_reading",
+                                              side_effect=[("0076", None), ("00591", None)]))
+        render = self.enterContext(patch.object(media, "pdf_bytes", return_value=b"%PDF-test"))
+
+        def invite(chat=group):
+            with patch("sys.argv", ["roomrent.tasks", "--test-room", "006", f"--expect-chat={chat}"]):
+                tasks.main()
+
+        action, tap, reply = self.group_actions(key, group, staff, sent, answers)
+
+        with self.assertRaises(SystemExit):
+            invite(-999)
+        call.assert_not_called()
+        invite()
+        stale = action("០០៦")
+        invite()
+        start = action("០០៦")
+        tap(stale)
+        tap(start, user=9999)
+        tap(start, chat=-999)
+        self.assertEqual(len(sent), 2)
+        tap(start)
+        tap(action("បោះបង់"))
+        invite()
+        tap(action("០០៦"))
+        self.assertIn("ទឹក", sent[-1]["text"])
+        reply()
+        self.assertIn("ភ្លើង", sent[-1]["text"])
+        reply()
+        self.assertEqual([c.args[1] for c in scan.call_args_list], ["water", "electricity"])
+        self.assertIn("៥៩១", sent[-1]["text"])
+        tap(action("កែប្រែ"))
+        tap(action("ភ្លើង"))
+        reply("៥៩០")
+        self.assertIn("៥៩០", sent[-1]["text"])
+        confirm = action("បញ្ជាក់")
+        tap(confirm)
+        tap(confirm)
+        self.assertEqual(docs, [("TEST-move-in-006.pdf", b"%PDF-test")])
+        html = render.call_args.args[0]
+        for value in ("DO NOT PAY", "006", ">76<", ">590<"):
+            self.assertIn(value, html)
+        self.assertNotIn("Private newcomer", html + str(sent))
+        with database() as db:
+            self.assertIsNone(db.execute("SELECT * FROM telegram_meter_tests").fetchone())
+        self.assertEqual(records(), before)
+
     def test_khmer_group_cutoff_photos_edit_cancel_and_invoice(self):
         self.setup_property()
         day = today()
@@ -278,27 +389,7 @@ class RentWorkflow(unittest.TestCase):
         self.assertIn("009 និង 012", sent[0]["text"])
         self.assertNotIn("Private tenant", sent[0]["text"])
 
-        def action(label, index=-1):
-            button = next(btn for row in sent[index]["reply_markup"]["inline_keyboard"]
-                          for btn in row if label in btn["text"])
-            self.assertLessEqual(len(button["callback_data"].encode()), 64)
-            return button["callback_data"]
-
-        def tap(data, user=staff, chat=group):
-            telegram_recovery.process_update(key, {"callback_query": {
-                "id": str(len(answers) + 1), "data": data, "from": {"id": user},
-                "message": {"chat": {"type": "supergroup", "id": chat}, "message_id": len(sent)},
-            }})
-
-        def reply(text=None, user=staff, parent=None):
-            entry = {"chat": {"type": "supergroup", "id": group}, "from": {"id": user},
-                     "date": int(time.time()), "message_id": 500 + len(sent),
-                     "reply_to_message": {"message_id": parent or len(sent)}}
-            if text is None:
-                entry["photo"] = [{"file_id": "sensitive-file-id", "width": 650, "height": 190}]
-            else:
-                entry["text"] = text
-            telegram_recovery.process_update(key, {"message": entry})
+        action, tap, reply = self.group_actions(key, group, staff, sent, answers)
 
         first, second = action("០០៩"), action("០១២")
         tap(first, user=999)

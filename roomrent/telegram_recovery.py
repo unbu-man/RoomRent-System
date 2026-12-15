@@ -6,18 +6,15 @@ from ipaddress import IPv4Address, IPv4Network
 from urllib.parse import urlencode, urlsplit
 
 from . import accounts, tasks, telegram_group, telegram_meters, telegram_records
+from .telegram_accounts import (
+    CODE_SECONDS, CONFIRM_BUTTON, COUNT_BUTTON, CREATE_BUTTONS, DELETE_BUTTON, RECOVER_BUTTON, USERS_BUTTON,
+    account_count_reply, account_keyboard, creation_reply, deletion_callback, deletion_reply, keyboard,
+    linked_account, user_list_reply,
+)
 from .store import FormError, database, one
 
-CODE_SECONDS = 10 * 60
 REQUEST_WAIT = 60
-RECOVER_BUTTON = "Recover RoomRent password"
 SET_PASSWORD_BUTTON = "Set RoomRent password"
-COUNT_BUTTON = "Account count"
-USERS_BUTTON = "Show users"
-USER_PAGE_SIZE = 10
-CREATE_BUTTONS = {"Create staff account": "staff", "Create owner account": "owner"}
-CONFIRM_BUTTON = "Confirm account"
-CANCEL_BUTTON = "Cancel"
 LAN_NETWORKS = tuple(IPv4Network(network) for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 PAIR_SUCCESS = "Telegram is linked to your RoomRent account."
 SETUP_GUIDE = (
@@ -39,11 +36,12 @@ RECOVERY_GUIDE = (
 )
 DEVELOPER_GUIDE = (
     "Create an Owner or Staff account\n"
-    "1. Tap Create staff account or Create owner account.\n"
+    "1. Tap Create staff account or Create owner account, or send /create staff or /create owner.\n"
     "2. Send the username and full name in one message, for example sokha Sokha Chan.\n"
     "3. Tap Confirm account and share the invite or setup code privately with the new user. "
     "They can send /setup CODE here to set their first password.\n\n"
     "For an existing Owner or Staff account, send /recover followed by the username, for example /recover owner.\n"
+    "To delete an Owner or Staff account, check /users, send /delete USERNAME, then confirm in this private chat.\n"
     "Send /boturl to check the address used in password reset links."
 )
 DEVELOPER_RECOVERY_GUIDE = (
@@ -100,6 +98,7 @@ def pair(db, bot_key, chat_id, token, now):
             code_hash=NULL,expires_at=NULL,last_requested=0
     """, (account_id, bot_key, chat_id))
     db.execute("DELETE FROM telegram_account_creation WHERE account_id=?", (account_id,))
+    db.execute("DELETE FROM telegram_account_deletion WHERE account_id=?", (account_id,))
     db.execute("DELETE FROM telegram_account_pairings WHERE account_id=?", (account_id,))
     return PAIR_SUCCESS
 
@@ -118,15 +117,6 @@ def claim_setup(db, bot_key, chat_id, code, now):
                (account["id"], bot_key, chat_id))
     db.execute("UPDATE accounts SET recovery_hash=NULL,recovery_expires=NULL WHERE id=?", (account["id"],))
     return None
-
-
-def linked_account(db, bot_key, chat_id):
-    return one(db, """
-        SELECT l.account_id,l.expires_at,l.last_requested,a.username,a.role,
-            a.password_hash IS NOT NULL AS password_set
-        FROM telegram_account_links l JOIN accounts a ON a.id=l.account_id
-        WHERE l.bot_key=? AND l.chat_id=? AND a.active=1
-    """, (bot_key, chat_id))
 
 
 def app_origin(value):
@@ -228,109 +218,6 @@ def recovery_reply(db, bot_key, account, username, now):
     return code_reply(result["username"], result["code"], accounts.digest(result["code"]), bot_app_origin(db, bot_key))
 
 
-def keyboard(rows):
-    return {"keyboard": [[{"text": button} for button in row] for row in rows], "resize_keyboard": True}
-
-
-def account_keyboard(role):
-    return keyboard([list(CREATE_BUTTONS), [USERS_BUTTON, COUNT_BUTTON], [RECOVER_BUTTON]] if role == accounts.DEVELOPER
-                    else [[RECOVER_BUTTON], [telegram_records.RECORD_BUTTON], [telegram_meters.SCAN_BUTTON]])
-
-
-def account_count_reply(db):
-    counts = one(db, """
-        SELECT COUNT(*) AS total,
-               COUNT(CASE WHEN role='developer' THEN 1 END) AS developers,
-               COUNT(CASE WHEN role='owner' THEN 1 END) AS owners,
-               COUNT(CASE WHEN role='staff' THEN 1 END) AS staff,
-               COUNT(CASE WHEN active=1 AND password_hash IS NOT NULL THEN 1 END) AS ready,
-               COUNT(CASE WHEN active=1 AND password_hash IS NULL THEN 1 END) AS pending,
-               COUNT(CASE WHEN active=0 THEN 1 END) AS disabled
-        FROM accounts
-    """)
-    return ("RoomRent accounts: {total}\nDeveloper: {developers}\nOwner: {owners}\nStaff: {staff}\n\n"
-            "Active: {ready}\nSetup pending: {pending}\nDisabled: {disabled}").format(**counts)
-
-
-def user_list_reply(db, text):
-    match = re.fullmatch(r"/users(?: ([1-9][0-9]{0,8}))?", text)
-    if text != USERS_BUTTON and not match:
-        return "Use /users or send a page number, for example /users 2."
-    page = int(match[1]) if match and match[1] else 1
-    rows = accounts.list_accounts(db, limit=USER_PAGE_SIZE + 1, offset=(page - 1) * USER_PAGE_SIZE)
-    if not rows:
-        return "That page has no users. Send /users to return to the first page."
-    lines = [f"RoomRent users · Page {page}", ""]
-    for account in rows[:USER_PAGE_SIZE]:
-        status = "Disabled" if not account["active"] else "Active" if account["password_set"] else "Setup pending"
-        lines.append(f"{account['username']} · {account['role'].title()} · {status}")
-    pages = []
-    if page > 1:
-        pages.append(f"Previous page · send /users {page - 1}")
-    if len(rows) > USER_PAGE_SIZE:
-        pages.append(f"Next page · send /users {page + 1}")
-    if pages:
-        lines.extend(["", *pages])
-    return "\n".join(lines)
-
-
-def creation_reply(db, account, text, now, bot_name):
-    if account["role"] != accounts.DEVELOPER:
-        if text in (*CREATE_BUTTONS, CONFIRM_BUTTON, CANCEL_BUTTON):
-            return "Only the RoomRent Developer can create accounts.", account_keyboard(account["role"])
-        return None, None
-    account_id = account["account_id"]
-    if text in CREATE_BUTTONS:
-        role = CREATE_BUTTONS[text]
-        db.execute("""
-            INSERT INTO telegram_account_creation(account_id,role,expires_at) VALUES (?,?,?)
-            ON CONFLICT(account_id) DO UPDATE SET role=excluded.role,expires_at=excluded.expires_at,
-                username=NULL,name=NULL
-        """, (account_id, role, now + CODE_SECONDS))
-        return (f"New {role} account. Send the username and full name in one message.\n\nExample: sokha Sokha Chan",
-                keyboard([[CANCEL_BUTTON]]))
-    if text in ("/cancel", CANCEL_BUTTON):
-        db.execute("DELETE FROM telegram_account_creation WHERE account_id=?", (account_id,))
-        return "Account creation cancelled.", account_keyboard(account["role"])
-    if text.startswith("/"):
-        return None, None
-    draft = one(db, """
-        SELECT role,expires_at,username,name FROM telegram_account_creation WHERE account_id=?
-    """, (account_id,))
-    if not draft:
-        return None, None
-    if draft["expires_at"] <= now:
-        db.execute("DELETE FROM telegram_account_creation WHERE account_id=?", (account_id,))
-        return "The setup prompt expired. Tap a create account button to start again.", account_keyboard(account["role"])
-    if text != CONFIRM_BUTTON:
-        parts = text.split(maxsplit=1)
-        if len(parts) != 2:
-            return "Send both the username and full name. Example: sokha Sokha Chan", None
-        handle, name = parts
-        if not accounts.username(handle) or len(name) > 80:
-            return "Use a username of 3 to 40 letters, numbers, periods, hyphens or underscores and a name up to 80 characters.", None
-        db.execute("UPDATE telegram_account_creation SET username=?,name=? WHERE account_id=?", (handle, name, account_id))
-        return (f"Create {draft['role']} account for {name} with username {accounts.username(handle)}?",
-                keyboard([[CONFIRM_BUTTON, CANCEL_BUTTON]]))
-    if not draft["username"]:
-        return "Send the username and full name first. Example: sokha Sokha Chan", None
-    try:
-        result = accounts.create_account(db, draft)
-    except FormError as error:
-        return f"{error} Send the username and name again, or tap Cancel.", keyboard([[CANCEL_BUTTON]])
-    db.execute("DELETE FROM telegram_account_creation WHERE account_id=?", (account_id,))
-    code = result["code"]
-    reply = (f"RoomRent {draft['role']} account created.\n\nUsername: {result['username']}\nSetup code:\n"
-             f"{code}\n\n")
-    if bot_name:
-        reply += f"Share this invite privately with the new user:\nhttps://t.me/{bot_name}?start=setup_{code}\n\n"
-    reply += ("The invite expires in 24 hours. The new user opens it, taps Start, then taps Set RoomRent password "
-              "to choose and confirm their first password.\n\n"
-              f"They can also send /setup {code} in their private chat with this bot, or choose "
-              "Set up new account on RoomRent’s sign-in page and use the setup code there.")
-    return reply, account_keyboard(account["role"])
-
-
 def private_reply(db, bot_key, chat_id, text, now, bot_name=""):
     match = re.fullmatch(r"/start rr_(" + accounts.CODE_PATTERN + r")", text)
     if match:
@@ -360,7 +247,9 @@ def private_reply(db, bot_key, chat_id, text, now, bot_name=""):
                  "Forgot your password? Ask the RoomRent Developer for a recovery code and use it under Forgot password? "
                  "on the RoomRent sign-in page. "
                  "For future Telegram recovery, sign in to RoomRent and choose My account → Link Telegram."
-                 if listing or text in ("/start", "/help", "/recover", RECOVER_BUTTON, "/count", COUNT_BUTTON, *CREATE_BUTTONS) else None)
+                 if listing or command in ("/create", "/delete") or text in (
+                     DELETE_BUTTON, "/start", "/help", "/recover", RECOVER_BUTTON, "/count", COUNT_BUTTON, *CREATE_BUTTONS
+                 ) else None)
         return reply, None, None
     if not account["password_set"]:
         if text == "/help":
@@ -373,6 +262,7 @@ def private_reply(db, bot_key, chat_id, text, now, bot_name=""):
     if match or text in ("/start", "/help"):
         if text != "/help":
             db.execute("DELETE FROM telegram_account_creation WHERE account_id=?", (account["account_id"],))
+            db.execute("DELETE FROM telegram_account_deletion WHERE account_id=?", (account["account_id"],))
         guide = DEVELOPER_GUIDE if account["role"] == accounts.DEVELOPER else RECOVERY_GUIDE
         return PAIR_SUCCESS + "\n\n" + guide, None, account_keyboard(account["role"])
     if telegram_meters.scan_command(text):
@@ -390,7 +280,11 @@ def private_reply(db, bot_key, chat_id, text, now, bot_name=""):
         return user_list_reply(db, text), None, None
     if command == "/recover" or text == RECOVER_BUTTON:
         db.execute("DELETE FROM telegram_account_creation WHERE account_id=?", (account["account_id"],))
+        db.execute("DELETE FROM telegram_account_deletion WHERE account_id=?", (account["account_id"],))
         return recovery_reply(db, bot_key, account, text.partition(" ")[2].strip() if command == "/recover" else "", now)
+    if command == "/delete" or text == DELETE_BUTTON:
+        reply, buttons = deletion_reply(db, account, text, now)
+        return reply, None, buttons
     reply, reply_keyboard = creation_reply(db, account, text, now, bot_name)
     return reply, None, reply_keyboard
 
@@ -418,7 +312,11 @@ def process_meter_photo(bot_key, chat_id, entry):
 
 def process_update(bot_key, update):
     if isinstance(update.get("callback_query"), dict):
-        telegram_group.callback(bot_key, update["callback_query"])
+        query = update["callback_query"]
+        if str(query.get("data", "")).startswith("acct:"):
+            deletion_callback(bot_key, query)
+        else:
+            telegram_group.callback(bot_key, query)
         return
     entry = update.get("message") or update.get("my_chat_member") or {}
     chat = entry.get("chat", {})
@@ -508,8 +406,11 @@ def process_update(bot_key, update):
 
 
 def poll(bot_key, offset):
-    options = {"allowed_updates": ["message", "my_chat_member", "callback_query"] if tasks.telegram_task_alerts_enabled() else ["message"],
-               "timeout": 5}
+    # Private account confirmations also need callbacks when staff alerts are off.
+    allowed = ["message", "callback_query"]
+    if tasks.telegram_task_alerts_enabled():
+        allowed.append("my_chat_member")
+    options = {"allowed_updates": allowed, "timeout": 5}
     if offset is not None:
         options["offset"] = offset
     updates = tasks.telegram_call("getUpdates", options)

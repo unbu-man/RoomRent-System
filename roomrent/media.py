@@ -661,7 +661,7 @@ def two_copy_bill(db, title, invoice, rows, totals, date_line, footer, *, note="
 
 def move_in_document(db, bill):
     heading = bill.get("template", {}).get("move_in_title", "វិក្កយបត្រចូលស្នាក់នៅ")
-    title = f"{heading} MI-{bill['lease']:05}"
+    title = f"{heading} · TEST" if bill.get("test_print") else f"{heading} MI-{bill['lease']:05}"
     rows = []
     charges = (
         ("ថ្លៃបន្ទប់ប្រចាំខែ", bill_date(bill["billing_start_on"]), bill_date(bill["period_end"]),
@@ -689,6 +689,8 @@ def move_in_document(db, bill):
     footer = "ថ្លៃទឹក និងថ្លៃភ្លើង គិតនៅវិក្កយបត្រប្រចាំខែ។"
     note = ("<p class='notice'>ថ្លៃបន្ទប់ដែលបានបង់មុននឹងត្រូវកាត់ចេញពីវិក្កយបត្រប្រចាំខែ។</p>"
             if bill["advance"] else "")
+    if bill.get("test_print"):
+        footer = "សាកល្បងប៉ុណ្ណោះ — មិនត្រូវបង់ប្រាក់ឡើយ · TEST — DO NOT PAY"
     return two_copy_bill(db, title, bill, rows, totals, start_line, footer, note=note,
                          total_label="សរុបប្រាក់ដែលបានទទួល", compact=True)
 

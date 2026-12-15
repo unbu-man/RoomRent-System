@@ -198,6 +198,12 @@ CREATE TABLE IF NOT EXISTS telegram_account_creation (
     username TEXT,
     name TEXT
 );
+CREATE TABLE IF NOT EXISTS telegram_account_deletion (
+    account_id INTEGER PRIMARY KEY REFERENCES telegram_account_links(account_id) ON DELETE CASCADE,
+    target_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    nonce TEXT NOT NULL,
+    expires_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS sessions (
     token TEXT PRIMARY KEY,
     role TEXT NOT NULL,
@@ -266,6 +272,15 @@ CREATE TABLE IF NOT EXISTS telegram_meter_drafts (
     collector INTEGER NOT NULL REFERENCES telegram_account_links(account_id) ON DELETE CASCADE,
     bot_key TEXT NOT NULL,
     chat_id INTEGER NOT NULL,
+    prompt BIGINT,
+    progress TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS telegram_meter_tests (
+    task TEXT PRIMARY KEY,
+    collector BIGINT REFERENCES telegram_account_links(account_id) ON DELETE CASCADE,
+    bot_key TEXT NOT NULL,
+    chat_id BIGINT NOT NULL,
+    test_day TEXT NOT NULL,
     prompt BIGINT,
     progress TEXT NOT NULL
 );

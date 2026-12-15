@@ -552,6 +552,7 @@ class AccountWorkflows(unittest.TestCase):
         }}
         with patch.object(tasks, "telegram_call", side_effect=[[update], {}]) as telegram:
             self.assertEqual(telegram_recovery.poll(bot_key, None), (11, True))
+            self.assertIn("callback_query", telegram.call_args_list[0].args[1]["allowed_updates"])
         method, payload = telegram.call_args.args
         self.assertEqual((method, payload["chat_id"]), ("sendMessage", 12345))
         self.assertIn("Link Telegram", payload["text"])
@@ -563,6 +564,78 @@ class AccountWorkflows(unittest.TestCase):
                 reply, code_hash, _ = telegram_recovery.private_reply(db, bot_key, 12345, command, int(time.time()))
             self.assertIn("Replace CODE with the code you received", reply)
             self.assertIsNone(code_hash)
+
+    def test_telegram_delete_requires_private_developer_and_current_confirmation(self):
+        client = self.enterContext(TestClient(app))
+        self.enterContext(patch.dict(os.environ, {"ROOMRENT_TELEGRAM_TOKEN": "12345678:" + secrets.token_urlsafe(24)}))
+        call = self.enterContext(patch.object(tasks, "telegram_call"))
+        key = tasks.telegram_bot_key()
+        dev, staff, owner = 5001, 5002, 5003
+        with database(write=True) as db:
+            accounts.setup_developer(db, "developer", self.password)
+            for name, chat in (("developer", dev), ("staff", staff), ("owner", owner)):
+                db.execute("INSERT INTO telegram_account_links(account_id,bot_key,chat_id) "
+                           "SELECT id,?,? FROM accounts WHERE username=?", (key, chat, name))
+        self.sign_in(client, "staff", self.password)
+
+        def receive(text, user=dev, kind="private"):
+            call.reset_mock()
+            telegram_recovery.process_update(key, {"message": {
+                "chat": {"type": kind, "id": user}, "from": {"id": abs(user)},
+                "date": int(time.time()), "text": text,
+            }})
+            return call.call_args.args[1] if call.called else None
+
+        def prompt():
+            payload = receive("/delete staff")
+            self.assertIn("staff", payload["text"])
+            return [button["callback_data"] for button in payload["reply_markup"]["inline_keyboard"][0]]
+
+        def tap(data, user=dev, kind="private"):
+            telegram_recovery.process_update(key, {"callback_query": {
+                "id": "query", "data": data, "from": {"id": user},
+                "message": {"message_id": 40, "chat": {"type": kind, "id": user}},
+            }})
+
+        def exists():
+            with database() as db:
+                return db.execute("SELECT id FROM accounts WHERE username='staff'").fetchone() is not None
+
+        self.assertIsNone(receive("/delete staff", -90001, "group"))
+        self.assertIsNone(receive("/create staff", -90001, "group"))
+        self.assertIn("Only the RoomRent Developer", receive("/create owner", staff)["text"])
+        self.assertIn("New staff account", receive("/create staff")["text"])
+        receive("/cancel")
+        self.assertIn("New owner account", receive("/create owner")["text"])
+        receive("/cancel")
+        for user in (owner, staff):
+            self.assertIn("Only the RoomRent Developer", receive("/delete staff", user)["text"])
+        self.assertNotIn("inline_keyboard", receive("/delete developer")["reply_markup"])
+        self.assertIn("/delete", receive("🗑 លុបគណនី")["text"])
+        confirm, cancel = prompt()
+        tap(confirm, staff)
+        tap(confirm, owner)
+        tap(confirm, dev, "group")
+        tap(cancel)
+        tap(confirm)
+        self.assertTrue(exists())
+        expired, _ = prompt()
+        with database(write=True) as db:
+            db.execute("UPDATE telegram_account_deletion SET expires_at=1")
+        tap(expired)
+        self.assertTrue(exists())
+        old, _ = prompt()
+        current, _ = prompt()
+        tap(old)
+        self.assertTrue(exists())
+        tap(current)
+        self.assertFalse(exists())
+        self.assertNotEqual(client.get("/api/session").json().get("role"), "staff")
+        with database(write=True) as db:
+            self.assertIsNone(db.execute("SELECT * FROM telegram_account_links WHERE chat_id=?", (staff,)).fetchone())
+            accounts.create_account(db, {"username": "staff", "role": "staff", "name": "Replacement"})
+        tap(current)
+        self.assertTrue(exists())
 
     def test_only_the_linked_developer_can_manage_accounts_in_the_bot(self):
         client = self.enterContext(TestClient(app))

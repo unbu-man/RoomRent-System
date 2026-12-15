@@ -1,0 +1,44 @@
+# RoomRent Telegram bot
+
+The RoomRent app runs the bot. Don't launch another poller for the same token. Local Docker uses polling; the Cloud Run webhook feeds the same update handler.
+
+| Source | Responsibility |
+| --- | --- |
+| [telegram_accounts.py](roomrent/telegram_accounts.py) | Private Developer menu, create, list, count and confirm deletion |
+| [telegram_recovery.py](roomrent/telegram_recovery.py) | Route updates, link accounts, setup, recovery and local polling |
+| [telegram_group.py](roomrent/telegram_group.py) | Khmer group prompts, review, edits, PDF delivery and test mode |
+| [telegram_meters.py](roomrent/telegram_meters.py) | Temporary photo download and meter recognition |
+| [telegram_records.py](roomrent/telegram_records.py) | Private room records and reading validation |
+| [tasks.py](roomrent/tasks.py) | Group reminders, Telegram transport and test commands |
+| [webhook.py](roomrent/webhook.py) | Register the Cloud Run webhook |
+
+## Configure local Docker
+
+Keep secrets in the project’s existing `.env` (not `.ev`). Keep the bot token private. If the token was exposed, rotate it in BotFather, update `ROOMRENT_TELEGRAM_TOKEN` and re-link accounts. To receive group prompts set `ROOMRENT_TELEGRAM_TASK_ALERTS=1` and set `ROOMRENT_TELEGRAM_CHAT_ID` to the negative ID of the intended private staff group. Private account controls work without group alerts.
+
+```sh
+docker compose -p roomrent-test up -d --build
+docker compose -p roomrent-test exec app python -m roomrent.tasks --check
+```
+
+## Manage accounts privately
+
+Sign in as Developer and link Telegram from **My account**. If the Developer has never been created, follow [first-time setup](README.md#developer-owner-and-staff-accounts). Send `/start` in the linked **private bot chat**, never in the group.
+
+1. **Create**: send `/create staff` or `/create owner`. Send a username and name, for example `trial006 Trial Staff`. Tap **Confirm account**. Share the 24-hour invite privately with the intended user. They open it and set their own password. Never type a password into Telegram.
+2. **Check**: use `/users` to check usernames and status or `/count` to see totals.
+3. **Delete**: tap **🗑 លុបគណនី** for instructions, or send `/delete trial006` only for an account you intend to remove. Check the username and role. **❌ បោះបង់** cancels; **🗑 បញ្ជាក់ការលុប** permanently removes that login and revokes sessions, codes and the Telegram link. Property and invoice history remain. Confirmation is single-use, expires in 10 minutes and cannot target Developer accounts. Use the web app's Disable option for temporary suspension.
+
+## Test one room without billing
+
+Use an Owner or Staff Telegram account linked to the test database. A Developer chat cannot also act as a meter collector. Replace the example ID below with your configured group ID. The command refuses a mismatch.
+
+```sh
+docker compose -p roomrent-test exec app python -m roomrent.tasks --test-room 006 --expect-chat=-9000001
+```
+
+1. In the group, tap **🧪 សាកល្បងបន្ទប់ ០០៦**. No cutoff, registration change or room-sign photo is required.
+2. Use **Reply** on the water prompt with one water photo. Wait for the electricity prompt and **Reply** with the electricity photo. Do not send an album. You can also type Khmer or Western digits.
+3. Review both values. Use **✏️ កែប្រែ** to correct one, **❌ បោះបង់** to discard, or **✅ បញ្ជាក់** to receive `TEST-move-in-006.pdf`. This is a sample with a non-payment QR and zero charges. It does not change the tenant, opening readings, invoices or accounting.
+
+Only the latest test invite for that room works, until the end of the Cambodian day. RoomRent keeps the temporary numeric draft, not meter images. Telegram messages and photos remain in the group. The ordinary monthly workflow is **live** and can issue real bills; use only the 🧪 prompt for testing.

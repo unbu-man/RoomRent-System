@@ -2,6 +2,7 @@
 import json
 import re
 import secrets
+from datetime import date
 
 from . import business, media, tasks, telegram_meters, telegram_records
 from .store import FormError, database, decimal_value, encode, many, one, today
@@ -13,7 +14,7 @@ LABELS = {"water": "💧 ទឹក", "electricity": "⚡ ភ្លើង"}
 STALE = "សូមប្រើប៊ូតុងក្នុងសារចុងក្រោយ ឬជ្រើសបន្ទប់ម្ដងទៀត។"
 DENIED = "សម្រាប់តែម្ចាស់ផ្ទះ ឬបុគ្គលិកដែលបានភ្ជាប់គណនីប៉ុណ្ណោះ។"
 OTHER = "មានបុគ្គលិកផ្សេងកំពុងកត់ត្រាបន្ទប់នេះ។"
-ACTION = re.compile(r"rr:([1-9][0-9]{0,17}):(start|water|electricity|edit|back|confirm|cancel|retry):([\w-]{0,16})")
+ACTION = re.compile(r"rr:(t[0-9]{3}|[1-9][0-9]{0,17}):(start|water|electricity|edit|back|confirm|cancel|retry):([\w-]{0,16})")
 OPEN_TASKS = """
     SELECT t.id AS task_id,t.room,r.lease,r.invoice,l.start_on
     FROM staff_tasks t JOIN meter_requests r ON r.task=t.id
@@ -33,6 +34,45 @@ def button(label, task, action, revision=""):
 
 
 TODAY_MENU = {"inline_keyboard": [[{"text": "📋 បន្ទប់ត្រូវកត់ថ្ងៃនេះ", "callback_data": "rr:today"}]]}
+
+
+def draft_table(task):
+    # Live task IDs are always integers. Test keys are "t" + three room digits.
+    return "telegram_meter_tests" if isinstance(task, str) else "telegram_meter_drafts"
+
+
+def invite_test(db, bot, chat, room):
+    if not one(db, "SELECT id FROM rooms WHERE id=?", (room,)):
+        raise FormError("Unknown room. Nothing sent.")
+    day = today().isoformat()
+    task = "t" + room
+    revision = secrets.token_urlsafe(9)
+    state = {"day": day, "stage": "invite", "values": {"room": room}, "invite": revision}
+    db.execute("DELETE FROM telegram_meter_tests WHERE test_day<>?", (day,))
+    db.execute("""
+        INSERT INTO telegram_meter_tests(task,bot_key,chat_id,test_day,progress) VALUES (?,?,?,?,?)
+        ON CONFLICT(task) DO UPDATE SET bot_key=excluded.bot_key,chat_id=excluded.chat_id,
+            test_day=excluded.test_day,collector=NULL,prompt=NULL,progress=excluded.progress
+    """, (task, bot, chat, day, encode(state)))
+    start = button(f"🧪 សាកល្បងបន្ទប់ {kh(room)}", task, "start", revision)
+    return {"text": f"🧪 សាកល្បងការចូលស្នាក់នៅ · បន្ទប់លេខ {kh(room)}\n"
+                    "សូមចុចប៊ូតុងខាងក្រោម រួចឆ្លើយតបដោយផ្ញើរូបកុងទ័រទឹក និងភ្លើងម្ដងមួយ។"
+                    "\nមិនប៉ះពាល់ទិន្នន័យពិត ឬចេញវិក្កយបត្រពិតទេ។",
+            "reply_markup": {"inline_keyboard": [[start]]}}
+
+
+def test_document(db, state):
+    # Use only the test readings. Never include actual contacts, balances or payment QR.
+    day = date.fromisoformat(state["day"])
+    values = state["values"]
+    return media.move_in_document(db, {
+        "test_print": True, "room": values["room"], "tenant_name": "អ្នកជួលគំរូ",
+        "business": {"business_name": "សាកល្បងប៉ុណ្ណោះ", "address": "", "phone": ""},
+        "start_on": state["day"], "billing_start_on": state["day"],
+        "period_end": business.cutoff_after(day, day.day).isoformat(),
+        "rent": 0, "rent_currency": "USD", "deposit": 0, "deposit_currency": "USD",
+        "advance": 0, "received_on": None, "readings": {kind: values[kind] for kind in LABELS},
+    })
 
 
 def reminder(rows):
@@ -61,6 +101,8 @@ def screen(task, state):
     values = state["values"]
     lines = [f"🏠 បន្ទប់លេខ {kh(values['room'])}",
              f"📅 ថ្ងៃទី {kh(day.day)} ខែ{MONTHS[day.month-1]} ឆ្នាំ{kh(day.year)}", ""]
+    if isinstance(task, str):
+        lines.insert(0, "🧪 សាកល្បងប៉ុណ្ណោះ · មិនរក្សាទុកក្នុងបញ្ជីពិតទេ")
     for kind, label in LABELS.items():
         if kind in values:
             lines.append(f"{label}៖ {kh(values[kind])}")
@@ -94,13 +136,17 @@ def publish(bot, chat, task, state, warning=""):
         # Match a reply to the exact bot prompt, not just the most recent
         # photo in the group. No file IDs or original images enter the draft.
         with database(write=True) as db:
-            db.execute("""UPDATE telegram_meter_drafts SET prompt=?
+            db.execute(f"""UPDATE {draft_table(task)} SET prompt=?
                           WHERE task=? AND bot_key=? AND chat_id=? AND progress=?""",
                        (sent["message_id"], task, bot, chat, encode(state)))
 
 
 def store(db, bot, chat, task, collector, state):
     state["revision"] = secrets.token_urlsafe(9)
+    if isinstance(task, str):
+        db.execute("""UPDATE telegram_meter_tests SET prompt=NULL,collector=?,progress=?
+                      WHERE task=? AND bot_key=? AND chat_id=?""", (collector, encode(state), task, bot, chat))
+        return
     db.execute("""
         INSERT INTO telegram_meter_drafts(task,collector,bot_key,chat_id,progress) VALUES (?,?,?,?,?)
         ON CONFLICT(task) DO UPDATE SET collector=excluded.collector, bot_key=excluded.bot_key,
@@ -120,12 +166,27 @@ def transition(db, bot, chat, sender, task, action, revision):
         # Abandoned sessions must not carry over to the next Cambodian day.
         db.execute("DELETE FROM telegram_meter_drafts WHERE task IN (SELECT id FROM staff_tasks WHERE due_on<?)",
                    (today().isoformat(),))
+        db.execute("DELETE FROM telegram_meter_tests WHERE test_day<?", (today().isoformat(),))
     if action == "today":
         return reminder(many(db, OPEN_TASKS, (today().isoformat(),)))
-    draft = one(db, "SELECT * FROM telegram_meter_drafts WHERE task=? AND bot_key=? AND chat_id=?", (task, bot, chat))
+    testing = isinstance(task, str)
+    table = draft_table(task)
+    draft = one(db, f"SELECT * FROM {table} WHERE task=? AND bot_key=? AND chat_id=?", (task, bot, chat))
+    state = json.loads(draft["progress"]) if draft else None
+    if testing:
+        if not draft or draft["test_day"] != today().isoformat():
+            return STALE
+        if action == "start":
+            if revision != state["invite"]:
+                return STALE
+            if state["stage"] == "invite":
+                state.update(stage="water", editor=worker["id"])
+                store(db, bot, chat, task, worker["id"], state)
+                return state
+        elif state["stage"] == "invite":
+            return STALE
     if draft and not permitted(worker, draft):
         return OTHER
-    state = json.loads(draft["progress"]) if draft else None
     if action != "start" and (not state or state["revision"] != revision):
         return STALE
     if state and state["stage"] == "saved":
@@ -133,13 +194,14 @@ def transition(db, bot, chat, sender, task, action, revision):
             return STALE
         store(db, bot, chat, task, draft["collector"], state)
         return state
-    request = one(db, OPEN_TASKS + " AND t.id=?", (today().isoformat(), task))
-    if not request:
-        return STALE
-    if draft and action != "cancel" and state["reviewed_agreement"] != [request["lease"], request["start_on"]]:
-        return "កិច្ចសន្យាបានផ្លាស់ប្ដូរ។ សូមបោះបង់ ហើយចាប់ផ្ដើមម្ដងទៀត។"
+    if not testing:
+        request = one(db, OPEN_TASKS + " AND t.id=?", (today().isoformat(), task))
+        if not request:
+            return STALE
+        if draft and action != "cancel" and state["reviewed_agreement"] != [request["lease"], request["start_on"]]:
+            return "កិច្ចសន្យាបានផ្លាស់ប្ដូរ។ សូមបោះបង់ ហើយចាប់ផ្ដើមម្ដងទៀត។"
     if action == "start":
-        if not state:
+        if not testing and not state:
             values = {"room": request["room"]}
             for kind in LABELS:
                 existing = business.daily_boundary(db, request["room"], kind, today().isoformat())
@@ -149,7 +211,7 @@ def transition(db, bot, chat, sender, task, action, revision):
                      "reviewed_agreement": [request["lease"], request["start_on"]],
                      "stage": next((key for key in LABELS if key not in values), "review")}
     elif action == "cancel":
-        db.execute("DELETE FROM telegram_meter_drafts WHERE task=?", (task,))
+        db.execute(f"DELETE FROM {table} WHERE task=?", (task,))
         return "cancelled"
     elif action == "edit" and state["stage"] == "review":
         state["stage"] = "edit"
@@ -158,11 +220,14 @@ def transition(db, bot, chat, sender, task, action, revision):
     elif action == "back" and all(kind in state["values"] for kind in LABELS):
         state["stage"] = "review"
     elif action == "confirm" and state["stage"] == "review":
-        invoice = telegram_records.save_record(db, state, worker["username"])
-        if not invoice or invoice != request["invoice"]:
-            raise FormError("Cutoff changed.")
-        business.issue_invoice(db, invoice, worker["username"])
-        state = {"stage": "saved", "invoice": invoice}
+        if testing:
+            state["stage"] = "saved"
+        else:
+            invoice = telegram_records.save_record(db, state, worker["username"])
+            if not invoice or invoice != request["invoice"]:
+                raise FormError("Cutoff changed.")
+            business.issue_invoice(db, invoice, worker["username"])
+            state = {"stage": "saved", "invoice": invoice}
     else:
         return STALE
     state["editor"] = worker["id"]
@@ -181,7 +246,8 @@ def callback(bot, query):
     if query.get("data") == "rr:today":
         task, action, revision = None, "today", None
     elif match:
-        task, action, revision = int(match[1]), match[2], match[3]
+        task = match[1] if match[1].startswith("t") else int(match[1])
+        action, revision = match[2], match[3]
     else:
         return
     result = DENIED
@@ -199,7 +265,9 @@ def callback(bot, query):
         tasks.telegram_call("answerCallbackQuery", answer)
     except tasks.TelegramError:
         pass
-    if result == "cancelled":
+    if result == "cancelled" and isinstance(task, str):
+        send(chat, text="បានបោះបង់ការសាកល្បង។ ទិន្នន័យពិតមិនបានផ្លាស់ប្ដូរទេ។")
+    elif result == "cancelled":
         fields = {"chat_id": chat, "text": "បានលុបការកត់ត្រាដែលមិនទាន់បញ្ជាក់។ សូមជ្រើសបន្ទប់ដើម្បីចាប់ផ្ដើមម្ដងទៀត។",
                   "reply_markup": TODAY_MENU}
         # Replace only the bot's own cancelled prompt, never a staff photo.
@@ -220,36 +288,46 @@ def callback(bot, query):
 
 
 def deliver(bot, chat, sender, task, state):
+    testing = isinstance(task, str)
+    table = draft_table(task)
+
     def allowed(db):
-        draft = one(db, """SELECT collector FROM telegram_meter_drafts
-                           WHERE task=? AND bot_key=? AND chat_id=? AND progress=?""",
+        draft = one(db, f"""SELECT collector FROM {table}
+                            WHERE task=? AND bot_key=? AND chat_id=? AND progress=?""",
                     (task, bot, chat, encode(state)))
         return (draft and tasks.telegram_target() == str(chat) and
                 permitted(telegram_records.linked_worker(db, bot, sender), draft) and
-                business.invoice_by_id(db, state["invoice"])["status"] == "issued")
+                (testing or business.invoice_by_id(db, state["invoice"])["status"] == "issued"))
 
     try:
         with database() as db:
             if not allowed(db):
                 return
-            invoice = business.invoice_by_id(db, state["invoice"])
-            html = media.invoice_document(db, business.invoice_detail(db, invoice))
+            if testing:
+                room = state["values"]["room"]
+                html = test_document(db, state)
+                filename = f"TEST-move-in-{room}.pdf"
+                fields = {"caption": f"🧪 សាកល្បងបន្ទប់ {kh(room)} បានជោគជ័យ។ មិនមែនជាវិក្កយបត្រពិតទេ។"}
+            else:
+                invoice = business.invoice_by_id(db, state["invoice"])
+                html = media.invoice_document(db, business.invoice_detail(db, invoice))
+                number = f"{invoice['number']:03}"
+                filename = f"invoice-{number}.pdf"
+                fields = {"reply_markup": TODAY_MENU,
+                          "caption": f"✅ បានបញ្ជាក់រួចរាល់។\n🏠 បន្ទប់លេខ {kh(invoice['room'])} · វិក្កយបត្រលេខ {kh(number)}"}
         pdf = media.pdf_bytes(html)
         with database() as db:
             if not allowed(db):
                 return
-        number = f"{invoice['number']:03}"
-        tasks.telegram_call("sendDocument", {
-            "chat_id": chat, "reply_markup": TODAY_MENU,
-            "caption": f"✅ បានបញ្ជាក់រួចរាល់។\n🏠 បន្ទប់លេខ {kh(invoice['room'])} · វិក្កយបត្រលេខ {kh(number)}",
-        }, document=(f"invoice-{number}.pdf", pdf))
+        tasks.telegram_call("sendDocument", {"chat_id": chat, **fields}, document=(filename, pdf))
     except (tasks.TelegramError, FormError):
         retry = button("🔄 ផ្ញើម្ដងទៀត", task, "retry", state["revision"])
-        send(chat, text="បានរក្សាទុកវិក្កយបត្រហើយ ប៉ុន្តែមិនអាចផ្ញើឯកសារបានទេ។",
-             reply_markup={"inline_keyboard": [[retry]]})
+        text = ("មិនអាចផ្ញើឯកសារសាកល្បងបានទេ។" if testing else
+                "បានរក្សាទុកវិក្កយបត្រហើយ ប៉ុន្តែមិនអាចផ្ញើឯកសារបានទេ។")
+        send(chat, text=text, reply_markup={"inline_keyboard": [[retry]]})
         return
     with database(write=True) as db:
-        db.execute("DELETE FROM telegram_meter_drafts WHERE task=? AND progress=?", (task, encode(state)))
+        db.execute(f"DELETE FROM {table} WHERE task=? AND progress=?", (task, encode(state)))
 
 
 def message(bot, chat, entry):
@@ -270,6 +348,10 @@ def message(bot, chat, entry):
         else:
             draft = one(db, """SELECT * FROM telegram_meter_drafts
                                WHERE bot_key=? AND chat_id=? AND prompt=?""", (bot, chat, parent))
+            if not draft:
+                draft = one(db, """SELECT * FROM telegram_meter_tests
+                                   WHERE bot_key=? AND chat_id=? AND prompt=? AND test_day=?""",
+                            (bot, chat, parent, today().isoformat()))
             if not draft or not permitted(worker, draft):
                 return
             state = json.loads(draft["progress"])
@@ -298,8 +380,9 @@ def message(bot, chat, entry):
     task = draft["task"]
     with database(write=True) as db:
         if (telegram_records.linked_worker(db, bot, sender["id"]) != worker or
-                one(db, "SELECT * FROM telegram_meter_drafts WHERE task=?", (task,)) != draft or
-                not one(db, OPEN_TASKS + " AND t.id=?", (today().isoformat(), task))):
+                one(db, f"SELECT * FROM {draft_table(task)} WHERE task=?", (task,)) != draft or
+                state["day"] != today().isoformat() or
+                (not isinstance(task, str) and not one(db, OPEN_TASKS + " AND t.id=?", (today().isoformat(), task)))):
             return
         if value is not None:
             state["values"][kind] = value

@@ -296,6 +296,8 @@ def main():
     options = parser.add_mutually_exclusive_group()
     options.add_argument("--check", action="store_true", help="Verify the bot token and print the bot username.")
     options.add_argument("--test-message", action="store_true", help="Send a test message to the configured staff group.")
+    options.add_argument("--test-room", metavar="ROOM", help="Run a move-in meter rehearsal without posting any charges.")
+    parser.add_argument("--expect-chat", help="Required group ID for --test-room; must match the configured group.")
     args = parser.parse_args()
     if not bot_token():
         raise SystemExit("ROOMRENT_TELEGRAM_TOKEN is missing or has the wrong format. Check your .env file.")
@@ -303,6 +305,19 @@ def main():
         if args.check:
             bot = telegram_call("getMe", {})
             print(f"Connected as @{bot['username']}")
+            return
+        if args.test_room is not None:
+            chat_id = telegram_target()
+            if not chat_id.startswith("-") or args.expect_chat != chat_id:
+                raise SystemExit("Check --expect-chat, ROOMRENT_TELEGRAM_CHAT_ID and ROOMRENT_TELEGRAM_TASK_ALERTS. Nothing sent.")
+            if not re.fullmatch(r"[0-9]{1,3}", args.test_room):
+                raise SystemExit("Enter a room number, for example 006.")
+            from .telegram_group import invite_test
+            room = args.test_room.zfill(3)
+            with database(write=True) as db:
+                fields = invite_test(db, telegram_bot_key(), int(chat_id), room)
+            telegram_call("sendMessage", {"chat_id": chat_id, **fields})
+            print(f"Move-in test sent to {chat_id} for room {room}. No real invoice will be issued.")
             return
         if args.test_message:
             chat_id = telegram_target()
@@ -331,7 +346,7 @@ def main():
         if os.getenv("ROOMRENT_SERVERLESS") == "1":
             raise SystemExit("No cached groups yet. Add the bot to a group and send a message after configuring its webhook.")
         updates = telegram_call("getUpdates", {"allowed_updates": ["message", "my_chat_member", "callback_query"]})
-    except TelegramError as error:
+    except (TelegramError, FormError) as error:
         raise SystemExit(str(error)) from None
     chats = {}
     for update in updates:

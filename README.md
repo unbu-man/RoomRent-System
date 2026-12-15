@@ -45,6 +45,8 @@ The default database is `data/roomrent.sqlite3`. For staff access from phones, r
 
 ### Developer, Owner, and Staff accounts
 
+See [TELEGRAM.md](TELEGRAM.md) for the bot source files, private Developer commands (including `/create staff`, `/create owner` and `/delete USERNAME`), and a no-charge group test.
+
 - On the first startup with account support, RoomRent creates `owner` and, if `ROOMRENT_STAFF_PASSWORD` is set, `staff` using the passwords already in `.env`. Existing users sign in again with those usernames. Keep your existing `.env` for the upgrade. Account passwords are stored as hashes in the database. After the initial setup, edit passwords through **My account**.
 - Create the first Developer account once from the server terminal after starting the updated app. Enter a separate password at the hidden prompts, then sign in as `developer`. If an existing account uses that username, pass a different username after `setup-developer`.
 
@@ -143,6 +145,8 @@ The restore command creates a new database and verifies its source before copyin
 - To print Room 001, open **Bills**, search for `001`, and choose the period. Review and issue a draft to make **Print Khmer bill** available. The two-copy A4 bill lists rent, water, electricity, and the fixed services selected for that agreement.
 
 ## Khmer monthly readings in the staff group
+
+New move-in or no room due today? [Run a one-room test](TELEGRAM.md#test-one-room-without-billing) instead of changing dates or confirming a real bill.
 
 Use a **private staff-only group**: everyone in that group can see the issued PDF, including tenant contact details and the payment QR. Set the token, negative group ID and `ROOMRENT_TELEGRAM_TASK_ALERTS=1` as described below. Each collector and approver links their own active Owner or Staff account through **My account → Telegram**. Run only one bot receiver. Local Docker users rebuild the app; existing webhook installations must re-run `python -m roomrent.webhook` after upgrading to subscribe to button callbacks.
 

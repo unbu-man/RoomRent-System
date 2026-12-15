@@ -43,7 +43,8 @@ def snapshot(db, destination_dir=None, *, include_accounts=True):
                 target.execute("DELETE FROM telegram_account_creation")
             if "telegram_room_records" in tables:
                 target.execute("DELETE FROM telegram_room_records")
-            for name in ("telegram_updates", "account_attempts", "telegram_meter_drafts"):
+            for name in ("telegram_updates", "account_attempts", "telegram_meter_drafts",
+                         "telegram_meter_tests", "telegram_account_deletion"):
                 if name in tables:
                     target.execute(f"DELETE FROM {name}")
             if not include_accounts:
