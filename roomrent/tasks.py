@@ -61,6 +61,16 @@ def telegram_target():
     return ""
 
 
+def invoice_target():
+    """Resolve only final group invoices. Never fall back on a malformed override."""
+    staff = telegram_target()
+    main = os.getenv("ROOMRENT_TELEGRAM_INVOICE_CHAT_ID", "").strip()
+    if not staff.startswith("-") or (main and (not re.fullmatch(r"-[1-9][0-9]{0,15}", main)
+                                                or main == staff or abs(int(main)) >= 2**52)):
+        raise FormError("Check ROOMRENT_TELEGRAM_INVOICE_CHAT_ID: use a different negative group ID.")
+    return int(main or staff)
+
+
 def telegram_http_error(error, token):
     try:
         with error:
@@ -258,6 +268,14 @@ def notice_message(notices, target):
             return reminder(notices)
         return {"text": (f"សូមពិនិត្យលេខកុងទ័រទឹក និងភ្លើងសម្រាប់វិក្កយបត្រប្រចាំខែ "
                          f"បន្ទប់លេខ {notice['room']} ថ្ងៃទី {notice['due_on']} ក្នុង RoomRent។")}
+    if target.startswith("-") and os.getenv("ROOMRENT_TELEGRAM_INVOICE_CHAT_ID", "").strip():
+        from .telegram_group import kh
+        title = "រំលឹកការងារ" if notice["notice_kind"] == "due" else "ការងារថ្មី"
+        location = f" · បន្ទប់លេខ {kh(notice['room'])}" if notice["room"] else ""
+        instruction = {"handover": "ប្រគល់កូនសោ និងពិនិត្យបន្ទប់", "clean": "សម្អាតបន្ទប់",
+                       "inspect": "ពិនិត្យបន្ទប់", "repair": "ជួសជុល", "other": "ពិនិត្យការងារ",
+                       "meter": "កត់លេខកុងទ័រទឹក និងភ្លើង"}[notice["kind"]]
+        return {"text": f"📋 {title}{location}\n{instruction}\n📅 {kh(notice['due_on'])}"}
     header = "Task reminder" if notice["notice_kind"] == "due" else "New staff task"
     location = f"Room {notice['room']}\n" if notice["room"] else ""
     instruction = TASK_KINDS[notice["kind"]]
@@ -306,13 +324,13 @@ def deliver_notifications():
                 """, (state, attempts, next_attempt, item["id"]))
 
 
-def _check_lookup(method):
+def _check_lookup(method, **fields):
     # Retry only read-only diagnostics, never sends, callbacks or getUpdates.
-    if method not in ("getMe", "getWebhookInfo"):
+    if method not in ("getMe", "getWebhookInfo", "getChat"):
         raise ValueError("Not a diagnostic lookup.")
     for attempt in range(3):
         try:
-            return telegram_call(method, {})
+            return telegram_call(method, fields)
         except TelegramError as error:
             if attempt == 2 or error.network_error not in (
                 "SSLEOFError", "TimeoutError", "ConnectionResetError", "RemoteDisconnected", "IncompleteRead"
@@ -325,6 +343,14 @@ def _check_lookup(method):
 
 def check_bot():
     from . import postgres
+
+    dest = None
+    if telegram_target().startswith("-"):
+        try:
+            dest = invoice_target()
+        except FormError as error:
+            raise SystemExit(str(error)) from None
+        print(f"Staff and tests: {telegram_target()} | Issued group PDFs: {dest}")
 
     # A failed Telegram connection must not hide the local permissions check.
     if not telegram_target().startswith("-"):
@@ -345,6 +371,15 @@ def check_bot():
     except TelegramError as error:
         raise SystemExit(f"Bot identity unknown (getMe: {error.diagnostic}).") from None
     print(f"Connected as @{bot['username']}", flush=True)
+    if dest is not None and str(dest) != telegram_target():
+        for role, chat in (("Staff", int(telegram_target())), ("Invoices", dest)):
+            try:
+                details = _check_lookup("getChat", chat_id=chat)
+            except TelegramError as error:
+                raise SystemExit(f"{role} group lookup failed ({error.diagnostic}). No messages sent.") from None
+            if details.get("id") != chat or details.get("type") not in ("group", "supergroup"):
+                raise SystemExit(f"Check the {role} group ID. No messages sent.")
+            print(f"{role} group: {details.get('title', '')} ({chat})")
     # Don't unset a webhook, reveal its URL or compete with the receiver.
     try:
         info = _check_lookup("getWebhookInfo")
@@ -363,6 +398,7 @@ def main():
     options.add_argument("--check", action="store_true", help="Check the bot, update mode and group account links.")
     options.add_argument("--test-message", action="store_true", help="Send a test message to the configured staff group.")
     options.add_argument("--test-room", metavar="ROOM", help="Run a move-in meter rehearsal without posting any charges.")
+    options.add_argument("--test-batch", nargs="+", metavar="ROOM", help="Rehearse multiple rooms in the staff group only.")
     parser.add_argument("--expect-chat", help="Required group ID for --test-room; must match the configured group.")
     args = parser.parse_args()
     if not bot_token():
@@ -371,10 +407,20 @@ def main():
         if args.check:
             check_bot()
             return
-        if args.test_room is not None:
+        if args.test_room is not None or args.test_batch:
             chat_id = telegram_target()
             if not chat_id.startswith("-") or args.expect_chat != chat_id:
                 raise SystemExit("Check --expect-chat, ROOMRENT_TELEGRAM_CHAT_ID and ROOMRENT_TELEGRAM_TASK_ALERTS. Nothing sent.")
+            if args.test_batch:
+                from .telegram_batch import invite
+                try:
+                    with database(write=True) as db:
+                        fields = invite(db, telegram_bot_key(), int(chat_id), args.test_batch)
+                except FormError as error:
+                    raise SystemExit(str(error)) from None
+                telegram_call("sendMessage", {"chat_id": chat_id, **fields})
+                print(f"Batch test sent to {chat_id}. No real invoices will be issued.")
+                return
             if not re.fullmatch(r"[0-9]{1,3}", args.test_room):
                 raise SystemExit("Enter a room number, for example 006.")
             from .telegram_group import invite_test

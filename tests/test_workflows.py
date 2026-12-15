@@ -136,6 +136,7 @@ class RentWorkflow(unittest.TestCase):
             "ROOMRENT_SECURE_COOKIE": "0",
             "ROOMRENT_TELEGRAM_TOKEN": "",
             "ROOMRENT_TELEGRAM_TASK_ALERTS": "1",
+            "ROOMRENT_TELEGRAM_INVOICE_CHAT_ID": "",
             "ROOMRENT_TELEGRAM_STAFF_USERNAME": "",
         })
         self.env.start()
@@ -806,6 +807,217 @@ class RentWorkflow(unittest.TestCase):
             for table in ("telegram_meter_tests", "readings", "invoices", "photos"):
                 self.assertIsNone(db.execute(f"SELECT * FROM {table}").fetchone())
             self.assertIsNone(db.execute("SELECT payload FROM telegram_updates WHERE payload IS NOT NULL").fetchone())
+
+    def batch_fixture(self, *, testing=False):
+        from roomrent import serverless
+        rooms = ["002", "006", "009", "012"]
+        staff, main, sender = -7400001, -7400002, 92001
+        self.enterContext(patch.dict(os.environ, {
+            "ROOMRENT_TELEGRAM_TOKEN": "12345678:" + secrets.token_urlsafe(24),
+            "ROOMRENT_TELEGRAM_CHAT_ID": str(staff),
+            "ROOMRENT_TELEGRAM_INVOICE_CHAT_ID": str(main),
+        }))
+        key = tasks.telegram_bot_key()
+        sent, answers, docs = [], [], []
+        fail = set()
+
+        def simulate(method, fields, **kw):
+            if method == "answerCallbackQuery":
+                answers.append(fields)
+                return True
+            if method == "sendDocument":
+                self.assertEqual(int(fields["chat_id"]), staff if testing else main)
+                self.assertNotIn("reply_markup", fields)
+                name, pdf = kw["document"]
+                if name in fail:
+                    fail.remove(name)
+                    raise tasks.TelegramError("Delivery failed")
+                docs.append((name, pdf))
+                return True
+            self.assertEqual(int(fields["chat_id"]), staff)
+            if method == "editMessageText":
+                sent[fields["message_id"] - 1] = fields
+                return fields
+            self.assertEqual(method, "sendMessage")
+            sent.append(fields)
+            return {"message_id": len(sent)}
+
+        self.enterContext(patch.object(tasks, "telegram_call", side_effect=simulate))
+        render = self.enterContext(patch.object(media, "pdf_bytes", return_value=b"%PDF-test"))
+        ocr = self.enterContext(patch.object(telegram_records, "album_reading", side_effect=lambda m: m["guess"]))
+        action, tap, reply = self.group_actions(key, staff, sender, sent, answers)
+        if testing:
+            with patch("sys.argv", ["roomrent.tasks", "--test-batch", *rooms, f"--expect-chat={staff}"]):
+                tasks.main()
+        else:
+            self.setup_property()
+            start = (today() - timedelta(days=1)).isoformat()
+            for room in rooms:
+                lease = self.book("Test tenant " + room, room, start)
+                self.write(f"/api/agreements/{lease}/move-in", {
+                    "start_on": start, "billing_day": today().day, "rent_currency": "USD",
+                    "readings": {"electricity": {"value": "1200"}, "water": {"value": "45"}},
+                })
+            with database(write=True) as db:
+                for name, user in (("staff", sender), ("owner", sender + 1)):
+                    db.execute("INSERT INTO telegram_account_links(account_id,bot_key,chat_id) "
+                               "SELECT id,?,? FROM accounts WHERE username=?", (key, user, name))
+                business.create_drafts(db, today())
+            tasks.deliver_notifications()
+
+        def photo(album, mid, guess, user=sender, chat=staff, webhook=False):
+            entry = {"chat": {"type": "group", "id": chat}, "from": {"id": user},
+                     "message_id": mid, "date": int(time.time()), "media_group_id": album,
+                     "photo": [{"file_id": "private-file-id"}], "guess": guess}
+            if webhook:
+                serverless.enqueue(key, {"message": entry, "update_id": mid})
+                serverless.drain(key)
+            else:
+                telegram_recovery.process_update(key, {"message": entry})
+
+        def album(room, mid, electric="1396"):
+            photo(str(mid), mid, {"water": "54"})
+            photo(str(mid), mid + 1, {"room": room})
+            photo(str(mid), mid + 2, {"electricity": electric} if electric else {})
+
+        return SimpleNamespace(**locals())
+
+    def test_khmer_group_live_batch_two_groups_atomic_confirmation_and_retry(self):
+        f = self.batch_fixture()
+        start = f.action("ចាប់ផ្ដើមកត់ត្រាទាំងអស់")
+        single = f.action("០០២")
+        f.tap(start, user=999)
+        f.tap(start, chat=f.main)
+        self.assertEqual(len(f.sent), 1)
+        f.tap(start)
+        f.tap(single)
+        self.assertTrue(f.answers[-1]["show_alert"])
+        f.photo("A", 90, {"room": "002"}, user=999)
+        f.photo("A", 91, {"room": "002"}, chat=f.main)
+        f.ocr.assert_not_called()
+        f.album("021", 100)
+        self.assertIn("មិនមានក្នុងបញ្ជី", f.sent[-1]["text"])
+        f.photo("A", 110, {"water": "55"}, webhook=True)
+        f.photo("A", 110, {"water": "55"})
+        f.photo("B", 111, {"electricity": "1388"}, webhook=True)
+        f.photo("A", 112, {"room": "002"}, webhook=True)
+        f.photo("B", 113, {"water": "64"}, webhook=True)
+        f.photo("B", 114, {"room": "006"}, webhook=True)
+        f.photo("A", 115, {"electricity": "1377"}, webhook=True)
+        self.assertIn("០០២  ·  ៥៥  ·  ១៣៧៧", f.sent[-1]["text"])
+        self.assertIn("០០៦  ·  ៦៤  ·  ១៣៨៨", f.sent[-1]["text"])
+        f.album("009", 120, None)
+        f.album("012", 130)
+        stale = f.action("បញ្ជាក់ទាំងអស់")
+        f.tap(stale)
+        self.assertTrue(f.answers[-1]["show_alert"])
+        f.reply("009 1396", user=999)
+        self.assertIn("៣/៤", f.sent[-1]["text"])
+        f.reply("០០៩ ១៣៩៦")
+        self.assertIn("៤/៤", f.sent[-1]["text"])
+        f.tap(stale)
+        f.tap(f.action("បញ្ជាក់ទាំងអស់"), user=999)
+        self.assertFalse(f.docs)
+        with database() as db:
+            state = db.execute("SELECT progress FROM telegram_meter_batches").fetchone()["progress"]
+            self.assertNotIn("private-file-id", state)
+            self.assertNotIn(str(f.sender), state)
+        # Simulate a failure after earlier rooms have been saved.
+        issue = business.issue_invoice
+        def fail_last(db, invoice, actor):
+            issue(db, invoice, actor)
+            if business.invoice_by_id(db, invoice)["room"] == "012":
+                raise business.FormError("Invalid bill")
+        with patch.object(business, "issue_invoice", side_effect=fail_last):
+            f.tap(f.action("បញ្ជាក់ទាំងអស់"))
+        with database() as db:
+            self.assertIsNone(db.execute("SELECT id FROM readings WHERE purpose='daily'").fetchone())
+            self.assertIsNone(db.execute("SELECT id FROM invoices WHERE status='issued'").fetchone())
+        f.fail.add("invoice-002.pdf")
+        confirm = f.action("បញ្ជាក់ទាំងអស់")
+        f.tap(confirm, user=f.sender + 1)
+        self.assertEqual(len(f.docs), 3)
+        self.assertIn("៣/៤", f.sent[-1]["text"])
+        f.tap(confirm)
+        retry = f.action("ផ្ញើម្ដងទៀត", -2)
+        f.tap(retry)
+        f.tap(retry)
+        self.assertEqual(sorted(name for name, _ in f.docs), [f"invoice-{n:03}.pdf" for n in range(1, 5)])
+        with database() as db:
+            self.assertEqual(len(db.execute("SELECT id FROM readings WHERE purpose='daily'").fetchall()), 8)
+            self.assertEqual(len(db.execute("SELECT id FROM invoices WHERE status='issued'").fetchall()), 4)
+            self.assertIsNone(db.execute("SELECT * FROM telegram_meter_batches").fetchone())
+            self.assertIsNone(db.execute("SELECT * FROM telegram_meter_drafts").fetchone())
+            self.assertIsNone(db.execute("SELECT * FROM photos WHERE kind='meter'").fetchone())
+
+    def test_khmer_group_batch_rehearsal_never_sends_to_invoice_group(self):
+        f = self.batch_fixture(testing=True)
+        f.tap(f.action("សាកល្បងទាំងអស់"))
+        for n, room in enumerate(f.rooms):
+            f.album(room, 100 + 10*n)
+        f.tap(f.action("កែប្រែ"))
+        self.assertTrue(f.sent[-1]["reply_markup"]["force_reply"])
+        f.reply("002 75 1496")
+        self.assertIn("៧៥  ·  ១៤៩៦", f.sent[-1]["text"])
+        f.tap(f.action("បញ្ជាក់ទាំងអស់"), user=999)
+        self.assertFalse(f.docs)
+        f.fail.add("TEST-move-in-002.pdf")
+        f.tap(f.action("បញ្ជាក់ទាំងអស់"))
+        f.tap(f.action("ផ្ញើម្ដងទៀត", -2))
+        self.assertEqual(len(f.docs), 4)
+        self.assertTrue(all(name.startswith("TEST-") for name, _ in f.docs))
+        self.assertTrue(all("DO NOT PAY" in call.args[0] for call in f.render.call_args_list))
+        with database() as db:
+            for table in ("telegram_meter_batches", "telegram_meter_tests", "readings", "invoices", "photos"):
+                self.assertIsNone(db.execute(f"SELECT * FROM {table}").fetchone())
+
+    def test_khmer_group_cancel_batch_and_single_split_routing(self):
+        f = self.batch_fixture()
+        single = f.action("០០២")
+        f.tap(f.action("ចាប់ផ្ដើមកត់ត្រាទាំងអស់"))
+        f.album("002", 110)
+        f.tap(f.action("បោះបង់"))
+        f.tap(single)
+        f.reply("54")
+        f.tap(f.action("កែប្រែ"))
+        f.tap(f.action("ភ្លើង"))
+        f.reply("1396")
+        self.assertEqual(len(f.docs), 1)
+        self.assertIn("១/១", f.sent[-1]["text"])
+        with database() as db:
+            self.assertEqual(len(db.execute("SELECT id FROM invoices WHERE status='issued'").fetchall()), 1)
+
+    def test_khmer_group_invalid_invoice_target_blocks_live_issuance(self):
+        f = self.batch_fixture()
+        f.tap(f.action("០០២"))
+        f.reply("54")
+        f.reply("1396")
+        confirm = f.action("បញ្ជាក់")
+        for bad in ("abc", str(f.staff), "1234"):
+            with patch.dict(os.environ, {"ROOMRENT_TELEGRAM_INVOICE_CHAT_ID": bad}):
+                f.tap(confirm)
+                self.assertTrue(f.answers[-1]["show_alert"])
+        self.assertFalse(f.docs)
+        with database() as db:
+            self.assertIsNone(db.execute("SELECT id FROM invoices WHERE status='issued'").fetchone())
+
+    def test_khmer_group_check_split_names_does_not_send_and_wrong_test_target_refused(self):
+        self.enterContext(patch.dict(os.environ, {
+            "ROOMRENT_TELEGRAM_TOKEN": "12345678:" + secrets.token_urlsafe(24),
+            "ROOMRENT_TELEGRAM_CHAT_ID": "-71001",
+            "ROOMRENT_TELEGRAM_INVOICE_CHAT_ID": "-71002",
+        }))
+        results = [{"username": "dummy"}, {"id": -71001, "type": "group", "title": "Team"},
+                   {"id": -71002, "type": "supergroup", "title": "Owners"}, {"url": ""}]
+        with patch.object(tasks, "telegram_call", side_effect=results) as call, \
+                patch("sys.stdout", new_callable=io.StringIO) as out:
+            tasks.check_bot()
+            with patch("sys.argv", ["roomrent.tasks", "--test-batch", "002", "006", "--expect-chat=-71002"]):
+                with self.assertRaises(SystemExit):
+                    tasks.main()
+        self.assertIn("Staff group: Team", out.getvalue())
+        self.assertIn("Invoices group: Owners", out.getvalue())
+        self.assertEqual([c.args[0] for c in call.call_args_list], ["getMe", "getChat", "getChat", "getWebhookInfo"])
 
     def test_group_album_unclear_results_are_not_guessed(self):
         from roomrent import telegram_group

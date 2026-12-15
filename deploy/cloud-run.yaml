@@ -29,6 +29,11 @@ spec:
               value: "1"
             - name: ROOMRENT_TELEGRAM_TASK_ALERTS
               value: "1"
+            # Fill both IDs in a private deployment copy, not in Git.
+            - name: ROOMRENT_TELEGRAM_CHAT_ID
+              value: ""
+            - name: ROOMRENT_TELEGRAM_INVOICE_CHAT_ID
+              value: ""
             - name: ROOMRENT_DATABASE_URL
               valueFrom:
                 secretKeyRef:

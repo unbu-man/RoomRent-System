@@ -7,6 +7,7 @@ The RoomRent app runs the bot. Don't launch another poller for the same token. L
 | [telegram_accounts.py](roomrent/telegram_accounts.py) | Private Developer menu, create, list, count and confirm deletion |
 | [telegram_recovery.py](roomrent/telegram_recovery.py) | Route updates, link accounts, setup, recovery and local polling |
 | [telegram_group.py](roomrent/telegram_group.py) | Khmer group prompts, review, edits, PDF delivery and test mode |
+| [telegram_batch.py](roomrent/telegram_batch.py) | Multi-room albums, corrections and confirmation |
 | [telegram_meters.py](roomrent/telegram_meters.py) | Temporary photo download and meter recognition |
 | [telegram_records.py](roomrent/telegram_records.py) | Private room records and reading validation |
 | [tasks.py](roomrent/tasks.py) | Group reminders, Telegram transport and test commands |
@@ -20,6 +21,37 @@ Keep secrets in the project’s existing `.env` (not `.ev`). Keep the bot token 
 docker compose -p roomrent-test up -d --build
 docker compose -p roomrent-test exec app python -m roomrent.tasks --check
 ```
+
+## Separate staff and invoice groups
+
+Add the same bot to **two private groups**. Allow messages and documents in the staff group, and documents in the invoice group. Everyone in the invoice group can see the PDFs, including any tenant details and payment QR. Restrict membership accordingly. Set these in your local `.env` using your actual IDs (the numbers below are examples):
+
+```dotenv
+ROOMRENT_TELEGRAM_TASK_ALERTS=1
+ROOMRENT_TELEGRAM_CHAT_ID=-9000001
+ROOMRENT_TELEGRAM_INVOICE_CHAT_ID=-9000002
+```
+
+Rebuild and run `--check` as above. Verify both group names and IDs **before live billing**. This read-only command does not send messages or test document permissions. A blank invoice ID retains legacy single-group delivery. An invalid or identical nonblank ID blocks issuance. Changing the destination after issuance blocks retries to the new destination.
+
+- Staff group: reminders, albums, corrections, test PDFs, progress, completion and retry buttons.
+- Invoice group: only finalized monthly PDFs from the group workflow, one per room. If sending fails there is no fallback to staff. Private chats and web printing are independent.
+
+## Record multiple rooms
+
+**Rehearse first** (replace the final ID with the staff ID):
+
+```sh
+docker compose -p roomrent-test exec app python -m roomrent.tasks --test-batch 002 006 009 012 --expect-chat=-9000001
+```
+
+1. Tap **🧪 ▶️ សាកល្បងទាំងអស់** in the staff group. This uses sample move-in PDFs, no payments or real billing. For a **live** round, instead use **▶️ ចាប់ផ្ដើមកត់ត្រាទាំងអស់** on today's monthly reminder or `/record` list with two or more rooms.
+2. The person who starts sends **one three-photo album per room**: the room sign, water and electricity in any order. Do not combine rooms. Use Reply on the batch message if group privacy hides ordinary messages. Send the next room without waiting for OCR. A wrong, unreadable or missing sign requires a new album. A resend fills gaps, never overwrites existing readings.
+3. Review the Khmer list. If only electricity is missing for Room 009, reply `009 1396`. To replace both readings, use `009 54 1396` (room, water, electricity). Khmer digits also work. **✏️ កែប្រែ** opens a reply prompt. Corrections in batch mode never issue a bill by themselves.
+4. Check each reading against its photo. **✅ បញ្ជាក់ទាំងអស់** issues all the live monthly bills together only if all rooms pass validation. **❌ បោះបង់** discards the pending batch. The collecting linked worker or a linked Owner can approve a live batch; only the starter controls a rehearsal.
+5. Check the staff delivery count. Use **🔄 ផ្ញើម្ដងទៀត** only for failed deliveries. For undelivered live PDFs, `/record` also lists eligible retries. Retrying does not issue another bill. If the connection dropped during sending, check the invoice group first: Telegram may have accepted the original file.
+
+One batch runs at a time in the staff group. Finish or cancel any overlapping single-room prompts first. The upload window lasts 30 minutes. Tap the original start button to reopen it the same Cambodian day; completed suggestions remain but incomplete albums must be resent. Only numeric suggestions and temporary routing metadata are kept by RoomRent, not meter images. Telegram retains messages in the group.
 
 ## Manage accounts privately
 

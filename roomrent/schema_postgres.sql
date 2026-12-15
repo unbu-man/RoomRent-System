@@ -275,6 +275,14 @@ CREATE TABLE IF NOT EXISTS telegram_meter_drafts (
     prompt BIGINT,
     progress TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS telegram_meter_batches (
+    bot_key TEXT NOT NULL,
+    chat_id BIGINT NOT NULL,
+    collector BIGINT REFERENCES telegram_account_links(account_id) ON DELETE CASCADE,
+    day TEXT NOT NULL,
+    progress TEXT NOT NULL,
+    PRIMARY KEY (bot_key, chat_id)
+);
 CREATE TABLE IF NOT EXISTS telegram_meter_tests (
     task TEXT PRIMARY KEY,
     collector BIGINT REFERENCES telegram_account_links(account_id) ON DELETE CASCADE,

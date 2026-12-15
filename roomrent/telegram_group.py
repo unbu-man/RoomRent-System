@@ -19,9 +19,9 @@ STALE = "សូមប្រើប៊ូតុងក្នុងសារចុ�
 DENIED = "សម្រាប់តែម្ចាស់ផ្ទះ ឬបុគ្គលិកដែលបានភ្ជាប់គណនីប៉ុណ្ណោះ។"
 OTHER = "មានអ្នកផ្សេងកំពុងកត់ត្រាបន្ទប់នេះ។"
 WRONG_GROUP = "សូមចុចប៊ូតុងក្នុងក្រុមដែលទទួលបានសារសាកល្បងដើម។"
-ACTION = re.compile(r"rr:(t[0-9]{3}|[1-9][0-9]{0,17}):(start|water|electricity|edit|back|confirm|cancel|retry):([\w-]{0,16})")
+ACTION = re.compile(r"rr:(t[0-9]{3}|tb[0-9a-f]{16}|[1-9][0-9]{0,17}):(start|water|electricity|edit|back|confirm|cancel|retry):([\w-]{0,16})")
 OPEN_TASKS = """
-    SELECT t.id AS task_id,t.room,r.lease,r.invoice,l.start_on
+    SELECT t.id AS task_id,t.room,t.assignee,r.lease,r.invoice,l.start_on
     FROM staff_tasks t JOIN meter_requests r ON r.task=t.id
     JOIN invoices i ON i.id=r.invoice AND i.lease=r.lease
     JOIN leases l ON l.id=r.lease AND l.room=t.room
@@ -42,7 +42,7 @@ TODAY_MENU = {"inline_keyboard": [[{"text": "📋 បន្ទប់ត្រូ
 
 
 def draft_table(task):
-    # Live task IDs are always integers. Test keys are "t" + three room digits.
+    # Live task IDs are integers; test keys start with t (single) or tb (batch).
     return "telegram_meter_tests" if isinstance(task, str) else "telegram_meter_drafts"
 
 
@@ -82,16 +82,20 @@ def test_document(db, state):
 
 
 def reminder(rows):
+    from . import telegram_batch
     rooms = {row["room"]: row["task_id"] for row in rows}
     if not rooms:
         return {"text": "ថ្ងៃនេះគ្មានបន្ទប់ដែលត្រូវកត់លេខកុងទ័រទៀតទេ។"}
     numbers = sorted(rooms)
     names = " និង ".join(filter(None, (", ".join(numbers[:-1]), numbers[-1])))
     keys = [button(f"🏠 {kh(room)}", rooms[room], "start") for room in numbers]
+    keyboard = [keys[i:i+3] for i in range(0, len(keys), 3)]
+    if len(rooms) > 1:
+        keyboard.insert(0, [telegram_batch.start_button(rooms)])
     return {
         "text": f"សួស្ដីក្រុមការងារ Room For Rent ថ្ងៃនេះពេលទំនេរជួយចុះអាននាឡិកាទឹក ភ្លើងបន្ទប់លេខ {names} ផង។"
-                "\n\nអរគុណ។\nសូមចុចលេខបន្ទប់ដើម្បីចាប់ផ្ដើម។",
-        "reply_markup": {"inline_keyboard": [keys[i:i+3] for i in range(0, len(keys), 3)]},
+                "\n\nអរគុណ។\nសូមចុចប៊ូតុងខាងក្រោមដើម្បីចាប់ផ្ដើម។",
+        "reply_markup": {"inline_keyboard": keyboard},
     }
 
 
@@ -245,7 +249,22 @@ def can_edit(db, bot, sender, draft, state):
     return permitted(worker, draft) and state["editor"] == worker["id"]
 
 
+def issue_live(db, state, worker, request):
+    destination = tasks.invoice_target()
+    if state["reviewed_agreement"] != [request["lease"], request["start_on"]]:
+        raise FormError("Rental agreement changed.")
+    invoice = telegram_records.save_record(db, state, worker["username"])
+    if not invoice or invoice != request["invoice"]:
+        raise FormError("Cutoff changed.")
+    business.issue_invoice(db, invoice, worker["username"])
+    return {"stage": "saved", "invoice": invoice, "destination": destination,
+            "room": request["room"], "editor": worker["id"]}
+
+
 def transition(db, bot, chat, sender, task, action, revision):
+    from . import telegram_batch
+    if action == "start" and telegram_batch.reserved(db, bot, chat, task, sender):
+        return telegram_batch.BUSY
     testing = isinstance(task, str)
     if not testing:
         # The live menu and all real tasks still require an active linked worker.
@@ -254,10 +273,10 @@ def transition(db, bot, chat, sender, task, action, revision):
             return DENIED
         if action in ("today", "start"):
             db.execute("DELETE FROM telegram_meter_tests WHERE test_day<?", (today().isoformat(),))
-            db.execute("DELETE FROM telegram_meter_drafts WHERE task IN (SELECT id FROM staff_tasks WHERE due_on<?)",
+            db.execute("DELETE FROM telegram_meter_drafts WHERE task IN (SELECT id FROM staff_tasks WHERE due_on<? AND state='open')",
                        (today().isoformat(),))
         if action == "today":
-            return reminder(many(db, OPEN_TASKS, (today().isoformat(),)))
+            return daily_menu(db, bot, chat, worker)
     table = draft_table(task)
     draft = one(db, f"SELECT * FROM {table} WHERE task=? AND bot_key=? AND chat_id=?", (task, bot, chat))
     state = json.loads(draft["progress"]) if draft else None
@@ -324,11 +343,7 @@ def transition(db, bot, chat, sender, task, action, revision):
         if testing:
             state["stage"] = "saved"
         else:
-            invoice = telegram_records.save_record(db, state, worker["username"])
-            if not invoice or invoice != request["invoice"]:
-                raise FormError("Cutoff changed.")
-            business.issue_invoice(db, invoice, worker["username"])
-            state = {"stage": "saved", "invoice": invoice}
+            state = issue_live(db, state, worker, request)
     else:
         return STALE
     state["editor"] = editor
@@ -336,7 +351,21 @@ def transition(db, bot, chat, sender, task, action, revision):
     return state
 
 
+def daily_menu(db, bot, chat, worker):
+    fields = reminder(many(db, OPEN_TASKS, (today().isoformat(),)))
+    pending = many(db, "SELECT * FROM telegram_meter_drafts WHERE bot_key=? AND chat_id=?", (bot, chat))
+    for draft in pending:
+        state = json.loads(draft["progress"])
+        if state["stage"] == "saved" and permitted(worker, draft):
+            label = "🔄 ផ្ញើម្ដងទៀត " + kh(state.get("room", ""))
+            fields.setdefault("reply_markup", {"inline_keyboard": []})["inline_keyboard"].append(
+                [button(label, draft["task"], "retry", state["revision"])])
+    return fields
+
+
 def callback(bot, query):
+    from . import telegram_batch
+    batch = telegram_batch.ACTION.fullmatch(query.get("data") or "")
     match = ACTION.fullmatch(query.get("data") or "")
     entry = query.get("message") or {}
     group = entry.get("chat") or {}
@@ -347,6 +376,8 @@ def callback(bot, query):
         return
     if query.get("data") == "rr:today":
         task, action, revision = None, "today", None
+    elif batch:
+        task, action, revision = None, batch[1], batch[2]
     elif match:
         task = match[1] if match[1].startswith("t") else int(match[1])
         action, revision = match[2], match[3]
@@ -357,7 +388,10 @@ def callback(bot, query):
             and str(chat) == tasks.telegram_target() and bot == tasks.telegram_bot_key()):
         try:
             with database(write=True) as db:
-                result = transition(db, bot, chat, sender, task, action, revision)
+                if batch:
+                    result = telegram_batch.transition(db, bot, chat, sender, action, revision)
+                else:
+                    result = transition(db, bot, chat, sender, task, action, revision)
         except FormError:
             result = "មិនអាចរក្សាទុកបានទេ។ សូមពិនិត្យលេខកុងទ័រ កិច្ចសន្យា និងតម្លៃសេវា រួចព្យាយាមម្ដងទៀត។"
     # Log only the validated action and outcome, never a person, reading or callback payload.
@@ -381,6 +415,10 @@ def callback(bot, query):
         tasks.telegram_call("answerCallbackQuery", answer)
     except tasks.TelegramError as error:
         tasks.LOGGER.warning("Telegram button acknowledgement failed (%s).", error.diagnostic)
+    if batch:
+        if isinstance(result, dict):
+            telegram_batch.publish(bot, chat, sender, result)
+        return
     if result == "cancelled" and isinstance(task, str):
         send(chat, text="បានបោះបង់ការសាកល្បង។ ទិន្នន័យពិតមិនបានផ្លាស់ប្ដូរទេ។")
     elif result == "cancelled":
@@ -404,7 +442,14 @@ def callback(bot, query):
                     menu_id=entry.get("message_id") if action in LABELS else None)
 
 
-def deliver(bot, chat, sender, task, state):
+def completion(chat, sent, total):
+    with database() as db:
+        remaining = len(many(db, OPEN_TASKS, (today().isoformat(),)))
+    send(chat, text=f"📋 បានផ្ញើវិក្កយបត្រ {kh(sent)}/{kh(total)}។ "
+                    f"ថ្ងៃនេះនៅសល់ {kh(remaining)} បន្ទប់ត្រូវកត់ត្រា។", reply_markup=TODAY_MENU)
+
+
+def deliver(bot, chat, sender, task, state, *, batch=False):
     testing = isinstance(task, str)
     table = draft_table(task)
 
@@ -420,6 +465,9 @@ def deliver(bot, chat, sender, task, state):
                 business.invoice_by_id(db, state["invoice"])["status"] == "issued")
 
     try:
+        destination = chat if testing else tasks.invoice_target()
+        if destination != state.get("destination", chat):
+            raise FormError("Delivery group changed.")
         with database() as db:
             if not allowed(db):
                 return
@@ -433,24 +481,28 @@ def deliver(bot, chat, sender, task, state):
                 html = media.invoice_document(db, business.invoice_detail(db, invoice))
                 number = f"{invoice['number']:03}"
                 filename = f"invoice-{number}.pdf"
-                fields = {"reply_markup": TODAY_MENU,
-                          "caption": f"✅ បានបញ្ជាក់រួចរាល់។\n🏠 បន្ទប់លេខ {kh(invoice['room'])} · វិក្កយបត្រលេខ {kh(number)}"}
+                fields = {"caption": f"🏠 បន្ទប់លេខ {kh(invoice['room'])} · វិក្កយបត្រលេខ {kh(number)}"}
+                if destination == chat and not batch:
+                    fields["reply_markup"] = TODAY_MENU
         pdf = media.pdf_bytes(html)
         with database() as db:
             if not allowed(db):
                 return
-        tasks.telegram_call("sendDocument", {"chat_id": chat, **fields}, document=(filename, pdf))
+        tasks.telegram_call("sendDocument", {"chat_id": destination, **fields}, document=(filename, pdf))
     except (tasks.TelegramError, FormError):
         retry = button("🔄 ផ្ញើម្ដងទៀត", task, "retry", state["revision"])
         text = ("មិនអាចផ្ញើឯកសារសាកល្បងបានទេ។" if testing else
                 "បានរក្សាទុកវិក្កយបត្រហើយ ប៉ុន្តែមិនអាចផ្ញើឯកសារបានទេ។")
-        send(chat, text=text, reply_markup={"inline_keyboard": [[retry]]})
+        send(chat, text=text + " " + kh(state.get("room", "")), reply_markup={"inline_keyboard": [[retry]]})
         return
     with database(write=True) as db:
         db.execute(f"DELETE FROM {table} WHERE task=? AND progress=?", (task, encode(state)))
+    if not testing and not batch and destination != chat:
+        completion(chat, 1, 1)
+    return True
 
 
-def album_target(db, bot, chat, sender, parent, message_id, key):
+def album_target(db, bot, chat, sender, parent, message_id, key, *, any_candidate=False):
     """Bind an album to one active prompt. No guess between concurrent rooms."""
     candidates = []
     day = today().isoformat()
@@ -471,7 +523,7 @@ def album_target(db, bot, chat, sender, parent, message_id, key):
             if state.get("album", {}).get("key") == key:
                 return draft, state
             candidates.append((draft, state))
-    if len(candidates) == 1:
+    if len(candidates) == 1 or (candidates and any_candidate):
         return candidates[0]
     return None
 
@@ -539,12 +591,15 @@ def album_photo(bot, chat, sender, entry, parent):
 
 
 def message(bot, chat, entry):
+    from . import telegram_batch
     sender = entry.get("from") or {}
     if (sender.get("is_bot") or entry.get("sender_chat") or type(sender.get("id")) is not int
             or not 0 < sender["id"] < 2**52 or bot != tasks.telegram_bot_key() or str(chat) != tasks.telegram_target()):
         return
     text = (entry.get("text") or "").strip()
     parent = (entry.get("reply_to_message") or {}).get("message_id")
+    if telegram_batch.message(bot, chat, sender["id"], entry, parent):
+        return
     if "media_group_id" in entry:
         album_photo(bot, chat, sender["id"], entry, parent)
         return
@@ -553,9 +608,10 @@ def message(bot, chat, entry):
         return
     with database() as db:
         if menu:
-            if not telegram_records.linked_worker(db, bot, sender["id"]):
+            worker = telegram_records.linked_worker(db, bot, sender["id"])
+            if not worker:
                 return
-            rows = many(db, OPEN_TASKS, (today().isoformat(),))
+            fields = daily_menu(db, bot, chat, worker)
         else:
             draft = one(db, """SELECT * FROM telegram_meter_drafts
                                WHERE bot_key=? AND chat_id=? AND prompt=?""", (bot, chat, parent))
@@ -569,7 +625,7 @@ def message(bot, chat, entry):
             if state["day"] != today().isoformat() or not can_edit(db, bot, sender["id"], draft, state):
                 return
     if menu:
-        send(chat, **reminder(rows))
+        send(chat, **fields)
         return
     kind = state["stage"]
     try:

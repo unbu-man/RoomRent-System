@@ -57,7 +57,7 @@ and substitute the image and PROJECT_ID in cloud-run.yaml. Define the four secre
 bootstrap password in Google Secret Manager. Generate independent webhook and
 scheduler secrets (e.g. Python secrets.token_urlsafe(32)); never put values in YAML,
 chat or Git. Grant the Cloud Run runtime identity only the needed secret access.
-Set ROOMRENT_TELEGRAM_CHAT_ID and ROOMRENT_TELEGRAM_STAFF_USERNAME as required.
+Set ROOMRENT_TELEGRAM_CHAT_ID for staff and ROOMRENT_TELEGRAM_INVOICE_CHAT_ID for a separate private invoice group. A blank invoice ID keeps the original single-group routing. Set ROOMRENT_TELEGRAM_STAFF_USERNAME as required. [Rehearse group workflows](../TELEGRAM.md#record-multiple-rooms) before live billing.
 Use the Cloud Run HTTPS URL for ROOMRENT_APP_URL (set after the first deployment).
 Start with 1 vCPU, 2 GiB, concurrency 2, min instances 0 and max 2; benchmark OCR and
 PDF memory/time and adjust. The application MUST be public at the HTTP layer for
