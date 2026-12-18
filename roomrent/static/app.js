@@ -5,7 +5,7 @@ const modal = document.querySelector("#dialog");
 const toast = document.querySelector("#toast");
 const state = {session: null, overview: null, page: "", floor: "", meterFloor: "", excel: null, meterImport: null,
   tenantImport: null, billSearch: "", billFilter: "", billFrom: "", billTo: "", roomSearch: "", roomFilter: "",
-  accountingMonth: "", accounting: null, tenantDetails: false, billReportMonth: "", billReportYear: "", billReportPeriod: "month",
+  accountingMonth: "", khrPerUsd: "", accounting: null, tenantDetails: false, billReportMonth: "", billReportYear: "", billReportPeriod: "month",
   readingMonth: "", monthlyReadings: null};
 const icons = {
   house: '<path d="M3 10 12 3l9 7v10H3z"/><path d="M9 20v-7h6v7"/>',
@@ -35,6 +35,7 @@ const pages = {
   overview: ["Home", "house"], rooms: ["Rooms", "room"], tenants: ["Tenants", "users"],
   meters: ["Meters", "meter"], billing: ["Bills", "bill"], tasks: ["Tasks", "tasks"], excel: ["Excel records", "sheet"],
   settings: ["Settings", "gear"], "tenant-import": ["Excel import", "sheet"], accounting: ["Accounting", "wallet"],
+  account: ["My account", "users"],
 };
 const mainPages = ["overview", "rooms", "meters", "tasks", "billing"];
 const adminPages = ["tenants", "accounting", "excel", "settings"];
@@ -57,6 +58,8 @@ const charges = [...utilityKeys, "wifi", "trash"];
 const rentalFloors = ["ground", "upper"];
 const currencies = [["USD", "USD"], ["KHR", "KHR"]];
 const owner = () => state.session?.role === "owner";
+const developer = () => state.session?.role === "developer";
+const accountRoles = {developer: "Developer", owner: "Owner", staff: "Meter staff"};
 const currentDay = () => state.session.today;
 const esc = value => String(value ?? "").replace(/[&<>"']/g, character => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -85,6 +88,11 @@ const row = (...parts) => `<div class="row">${parts.join("")}</div>`;
 const phoneFormat = 'autocomplete="tel" maxlength="50"';
 const decimalFormat = 'inputmode="decimal" required';
 const dateFormat = 'type="date" required';
+const usernameFormat = 'required maxlength="40" autocomplete="username" autocapitalize="none" spellcheck="false"';
+const passwordFormat = 'type="password" required maxlength="512"';
+const currentPassword = () => input("Current password", "current_password", "", `${passwordFormat} autocomplete="current-password"`);
+const newPasswords = () => ["New password", "Confirm new password"].map((title, index) =>
+  input(title, index ? "confirm_password" : "new_password", "", `${passwordFormat} minlength="12" autocomplete="new-password"`)).join("");
 
 let toastTimer;
 function message(text) {
@@ -92,13 +100,16 @@ function message(text) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { toast.textContent = ""; }, 4400);
 }
-async function api(path, body, method = "POST") {
+async function api(path, body, method = "POST", signal) {
   const config = body === undefined ? {} : {
     method, headers: {"Content-Type": "application/json", "X-CSRF-Token": state.session?.csrf || ""},
     body: JSON.stringify(body),
   };
-  const response = await fetch(path, config);
-  const data = await response.json().catch(() => ({}));
+  const response = await fetch(path, {...config, signal});
+  const data = await response.json().catch(error => {
+    if (signal?.aborted) throw error;
+    return {};
+  });
   if (!response.ok) {
     if (response.status === 401 && path !== "/api/login") { state.session = null; showLogin(); }
     throw Error(data.error || "The request could not be completed.");
@@ -114,32 +125,63 @@ function languageControl() {
     ${options([["en", "English"], ["km", "ខ្មែរ"]], uiLanguage)}</select>`;
 }
 
-function showLogin() {
+function showLogin(mode = "sign-in", previous = {}) {
   if (modal.open) modal.close();
   state.meterImport = null;
   state.tenantImport = null;
   state.accounting = null;
+  state.khrPerUsd = "";
   state.tenantDetails = false;
   state.billReportMonth = "";
   state.billReportYear = "";
   state.billReportPeriod = "month";
   state.readingMonth = "";
   state.monthlyReadings = null;
+  const setup = mode === "setup";
+  const reset = mode !== "sign-in";
+  const invited = setup && previous.invited && !!previous.username && !!previous.code;
+  const codeLabel = setup ? "Setup code" : "Recovery or setup code";
+  const codeField = invited
+    ? `<input type="hidden" name="code" value="${esc(previous.code)}">`
+    : input(codeLabel, "code", previous.code, 'required maxlength="64" autocapitalize="none" autocomplete="off" spellcheck="false"');
+  const heading = setup ? "Set up your account" : reset ? "Set a new password" : "RoomRent";
+  const description = setup
+    ? invited ? "Choose and confirm a password for your new account." : "Enter your username, choose a password, and enter your setup code."
+    : reset ? "Use your saved code or ask the RoomRent Developer for one." : "Sign in to manage rooms and readings.";
   root.innerHTML = `<main class="login"><section class="login-card"><div class="login-heading"><span class="mark">${icon("house")}</span>${languageControl()}</div>
-  <h1>RoomRent</h1><p class="muted">${tx("Sign in to manage rooms and readings.")}</p>
+  <h1>${tx(heading)}</h1>
+  <p class="muted">${tx(description)}</p>
+  ${mode === "recovery" ? `<p>${tx("If you linked Telegram, tap Recover RoomRent password in your private bot chat.")}</p>` : ""}
   <form id="login-form">
-    ${select("Account", "role", [["owner", "Owner"], ["staff", "Meter staff"]], "owner")}
-    ${input("Password", "password", "", 'type="password" required autocomplete="current-password"')}
-    <button class="btn primary" type="submit">${tx("Sign in")}</button><p class="form-error" role="alert"></p>
+    ${input("Username", "username", previous.username, `${usernameFormat}${invited ? ' readonly' : ''}`)}
+    ${setup ? newPasswords() + codeField : reset ? codeField + newPasswords()
+      : input("Password", "password", "", `${passwordFormat} autocomplete="current-password"`)}
+    <button class="btn primary" type="submit">${tx(reset ? "Save new password" : "Sign in")}</button>
+    ${reset ? action("Back to sign in", "back-to-login")
+      : action("Set up new account", "set-up-account") + action("Forgot password?", "forgot-password")}
+    <p class="form-error" role="alert"></p>
   </form></section></main>`;
-  root.querySelector("form").addEventListener("submit", async event => {
+  const form = root.querySelector("#login-form");
+  form.dataset.mode = mode;
+  form.dataset.invited = String(invited);
+  for (const field of ["password", "new_password", "confirm_password"]) {
+    if (byName(form, field) && previous[field]) byName(form, field).value = previous[field];
+  }
+  form.addEventListener("submit", async event => {
     event.preventDefault();
-    const form = event.currentTarget;
-    const button = form.querySelector("button");
+    const button = form.querySelector('[type="submit"]');
+    const values = formValues(form);
     button.disabled = true;
+    form.querySelector(".form-error").textContent = "";
     try {
-      await api("/api/login", formValues(form));
-      await openSession();
+      if (reset) {
+        await api("/api/password/reset", values);
+        showLogin("sign-in", {username: values.username});
+        message("Password saved. Sign in with your new password.");
+      } else {
+        await api("/api/login", values);
+        await openSession();
+      }
     } catch (error) { form.querySelector(".form-error").textContent = localizeIssue(error.message); }
     finally { button.disabled = false; }
   });
@@ -148,7 +190,25 @@ async function openSession() {
   state.session = await api("/api/session");
   await render();
 }
-window.addEventListener("hashchange", () => { if (state.session) render().catch(error => message(error.message)); });
+function openPasswordLink() {
+  const prefix = "#set-password?";
+  if (!location.hash.startsWith(prefix)) return false;
+  const params = new URLSearchParams(location.hash.slice(prefix.length));
+  const username = params.get("username") || "";
+  const code = params.get("code") || "";
+  history.replaceState(null, "", location.pathname + location.search);
+  state.session = null;
+  const invited = params.get("setup") === "1";
+  showLogin(invited ? "setup" : "recovery", {
+    username: /^[A-Za-z0-9_.-]{3,40}$/.test(username) ? username : "",
+    code: /^[A-Za-z0-9_-]{32}$/.test(code) ? code : "",
+    invited,
+  });
+  return true;
+}
+window.addEventListener("hashchange", () => {
+  if (!openPasswordLink() && state.session) render().catch(error => message(error.message));
+});
 
 function pageLink(id, current) {
   const [name, glyph] = pages[id];
@@ -156,40 +216,52 @@ function pageLink(id, current) {
   return `<a href="#${id}" ${current === id ? 'aria-current="page"' : ""}>${icon(glyph)}<span>${tx(title)}</span></a>`;
 }
 function shell(page, body) {
-  const primary = mainPages.filter(id => owner() || id !== "billing");
+  const primary = developer() ? ["account"] : mainPages.filter(id => owner() || id !== "billing");
   const nav = primary.map(id => pageLink(id, page)).join("");
   const phoneNav = primary.filter(id => !owner() || id !== "meters").map(id => pageLink(id, page)).join("");
   const more = owner() ? `<button type="button" data-action="more" aria-haspopup="dialog">${icon("more")}<span>${tx("More")}</span></button>` : "";
   root.innerHTML = `<div class="layout"><aside class="sidebar">
-    <a class="brand" href="#overview"><span class="mark">${icon("house")}</span><strong>RoomRent</strong></a>
+    <a class="brand" href="#${developer() ? "account" : "overview"}"><span class="mark">${icon("house")}</span><strong>RoomRent</strong></a>
     <nav class="desktop-nav" aria-label="${tx("Main navigation")}">${nav}
       ${owner() ? '<hr>' + adminPages.map(id => pageLink(id, page)).join("") : ""}</nav>
-    <footer><div><small>${tx(owner() ? "Owner" : "Meter staff")}</small>${languageControl()}</div>
+    <footer><div><small>${tx(accountRoles[state.session.role])}</small>${languageControl()}</div>
+    <a class="account-link" href="#account" ${page === "account" ? 'aria-current="page"' : ""} aria-label="${tx("My account")}" title="${tx("My account")}">${icon("users")}</a>
     <button type="button" data-action="logout" aria-label="${tx("Sign out")}" title="${tx("Sign out")}">${icon("out")}</button></footer>
     </aside><main class="workspace" id="content">${body}</main>
     <nav class="mobile-nav" aria-label="${tx("Main navigation")}">${phoneNav}${more}</nav></div>`;
 }
 async function render() {
+  if (developer()) {
+    state.page = "account";
+    const [accounts, telegram] = await Promise.all([api("/api/accounts"), api("/api/account/telegram")]);
+    if (developer()) shell("account", accountView(accounts, telegram));
+    return;
+  }
   const wanted = location.hash.slice(1);
-  const page = pages[wanted] && (owner() || ["overview", "rooms", "meters", "tasks"].includes(wanted)) ? wanted : "overview";
+  const page = pages[wanted] && (owner() || ["overview", "rooms", "meters", "tasks", "account"].includes(wanted)) ? wanted : "overview";
   state.page = page;
   const month = state.accountingMonth || currentDay().slice(0, 7);
+  const khrPerUsd = state.khrPerUsd;
   const readingMonth = state.readingMonth || currentDay().slice(0, 7);
-  const staffHome = page === "overview" && !owner();
+  const home = page === "overview";
+  const staffHome = home && !owner();
   const urls = {rooms: "/api/agreements", tenants: "/api/tenants", billing: "/api/invoices?include_move_in=true",
-    settings: "/api/settings", tasks: "/api/tasks", accounting: `/api/accounting?month=${encodeURIComponent(month)}`};
-  const [overview, content] = await Promise.all([
-    api(page === "overview" && owner() ? "/api/overview?include_actions=true" : "/api/overview"),
+    settings: "/api/settings", tasks: "/api/tasks",
+    accounting: `/api/accounting?month=${encodeURIComponent(month)}&khr_per_usd=${encodeURIComponent(khrPerUsd)}`};
+  const [overview, content, telegram] = await Promise.all([
+    api(home && !staffHome ? `/api/overview?include_actions=true&meter_month=${encodeURIComponent(readingMonth)}` : "/api/overview"),
     staffHome ? api(`/api/monthly-readings?month=${encodeURIComponent(readingMonth)}`) :
       urls[page] && (owner() || page === "tasks") ? api(urls[page]) : null,
+    page === "account" ? api("/api/account/telegram") : null,
   ]);
-  if (state.page !== page || !state.session || (page === "accounting" && month !== (state.accountingMonth || currentDay().slice(0, 7)))) return;
-  if (staffHome && readingMonth !== (state.readingMonth || currentDay().slice(0, 7))) return;
+  if (state.page !== page || !state.session) return;
+  if (page === "accounting" && (month !== (state.accountingMonth || currentDay().slice(0, 7)) || khrPerUsd !== state.khrPerUsd)) return;
+  if (home && readingMonth !== (state.readingMonth || currentDay().slice(0, 7))) return;
   state.overview = overview;
   const views = {
     overview: staffHome ? monthlyReadingsView : overviewView, rooms: roomsView, tenants: tenantsView, meters: metersView,
     billing: billingView, excel: excelView, settings: settingsView, tasks: tasksView, "tenant-import": tenantImportView,
-    accounting: accountingView,
+    accounting: accountingView, account: () => accountView(null, telegram),
   };
   shell(page, views[page](content));
   if (page === "settings") bindFloorRentDate(content);
@@ -203,6 +275,29 @@ async function done(text) {
 }
 const roomStatus = room => room.needs_setup ? "setup" : room.state;
 
+function displayMoveInDate(date) {
+  return date.replace(/^(\d{4})-(\d{2})-(\d{2})$/, "$3-$2-$1");
+}
+
+function moveInField(room) {
+  const date = room.needs_setup ? room.reported_move_in : room.start_on;
+  return date ? [room.needs_setup ? "Reported move-in" : "Move-in date", date] : null;
+}
+
+function occupantFields(room) {
+  if (!room) return [];
+  const name = room.needs_setup ? room.registered_name : room.tenant;
+  const moveIn = moveInField(room);
+  const fields = [];
+  if (name) fields.push(["Tenant", name]);
+  if (moveIn) fields.push([moveIn[0], displayMoveInDate(moveIn[1])]);
+  return fields;
+}
+
+function occupantSummary(room) {
+  return occupantFields(room).map(([title, value]) => `${tr(title)} · ${value}`).join(" · ");
+}
+
 function floorGroups(rooms) {
   return ["ground", "upper", "unknown"].map(floor => {
     const group = rooms.filter(room => (room.floor || "unknown") === floor);
@@ -210,17 +305,35 @@ function floorGroups(rooms) {
     return `<section class="room-group" data-room-group><h3 class="room-floor">${esc(label(floor))} · <span data-room-count>${group.length}</span></h3>
     <div class="room-grid">${group.map(room => {
       const status = roomStatus(room);
-      const tenant = room.tenant || room.registered_name || "";
+      const tenant = (room.needs_setup ? room.registered_name : room.tenant) || "";
+      const moveIn = !owner() && moveInField(room);
       return `<button class="room-card ${esc(status)}" type="button" data-action="room" data-id="${esc(room.id)}"
         data-room-status="${esc(status)}" data-room-search="${esc(`${room.id} ${tenant}`.toLowerCase())}">
         <span class="room-card-heading"><strong>${esc(room.id)}</strong>${chip(status)}</span>
         ${tenant ? `<span class="room-tenant">${esc(tenant)}</span>` : ""}
+        ${moveIn ? `<span class="room-move-in">${tx(moveIn[0])} <time datetime="${esc(moveIn[1])}">${esc(displayMoveInDate(moveIn[1]))}</time></span>` : ""}
       </button>`;
     }).join("")}</div></section>`;
   }).join("") || empty("No rooms match this filter.");
 }
 function metric(title, value) {
   return `<article class="metric"><span>${tx(title)}</span><strong>${value}</strong></article>`;
+}
+function monthlyPrintUrl(report, month, rate = "") {
+  const query = rate ? `?khr_per_usd=${encodeURIComponent(rate)}` : "";
+  return `/print/${report}/${encodeURIComponent(month)}${query}`;
+}
+function monthReportControls(report, month, rate = "") {
+  const accounting = report === "profit-loss";
+  const id = accounting ? "accounting-month" : "reading-month";
+  return `<label class="report-month-label" for="${id}">${tx(accounting ? "Reporting month" : "Reading month")}</label>
+    <div class="filters report-filters">
+      <input id="${id}" type="month" name="${accounting ? "month" : "reading_month"}" value="${esc(month)}"
+        min="2000-01" max="2100-12" placeholder="YYYY-MM" ${accounting ? "" : "required"}>
+      <a class="btn${accounting ? "" : " small"}" data-month-report="${report}"
+        href="${esc(monthlyPrintUrl(report, month, rate))}" target="_blank" rel="noopener">
+        ${tx(accounting ? "Print profit and loss" : "Print meter report")}</a>
+    </div>`;
 }
 function monthlyReadingsView(board) {
   state.monthlyReadings = board;
@@ -230,7 +343,8 @@ function monthlyReadingsView(board) {
   const recorded = board.rooms.filter(complete);
   const cards = rooms => rooms.map(row => `<article class="staff-task"><div>
     <strong>${tx("Room {room}", {room: row.room})} · ${esc(label(row.floor || "unknown"))}</strong>
-    <small>${tx("Reading date")} · ${esc(row.on_date)}</small></div>
+    <small>${tx("Reading date")} · ${esc(row.on_date)}</small>
+    <small>${esc(occupantSummary(row))}</small></div>
     <div class="actions">${row.meters.map(meter => {
       const name = esc(label(meter.kind));
       if (meter.value !== null) return `<span class="status paid">${name} · ${esc(meter.value)} ${unit(meter.kind)}</span>`;
@@ -240,31 +354,35 @@ function monthlyReadingsView(board) {
         id: `${row.lease}:${row.on_date}:${meter.kind}`, classes: "primary small",
       });
     }).join("")}</div></article>`).join("");
-  return head("Monthly readings", "Record water and electricity on each room’s billing cutoff date.") +
-    `<div class="filters">${input("Reading month", "reading_month", board.month,
-      'id="reading-month" type="month" min="2000-01" max="2100-12" placeholder="YYYY-MM" required')}</div>` +
+  return head("Monthly readings", "Record water and electricity on each room’s billing cutoff date.",
+    action("Quick reading", "reading", {classes: "primary", icon: "meter"})) +
+    monthReportControls("meter-report", board.month) +
     panel("Due readings", cards(due) || empty("No monthly readings are due.")) +
     (upcoming.length ? panel("Upcoming readings", cards(upcoming)) : "") +
     (recorded.length ? panel("Recorded this month", cards(recorded)) : "");
 }
 
 function overviewView() {
-  const {rooms, meters, counts} = state.overview;
-  const occupied = rooms.filter(room => room.state === "active").length;
+  const {rooms, counts, meter_progress: progress} = state.overview;
+  const day = currentDay();
+  const occupied = rooms.filter(room => room.state === "active" ||
+    (room.needs_setup && (!room.reported_move_in || room.reported_move_in <= day))).length;
   const vacant = rooms.filter(room => roomStatus(room) === "vacant").length;
-  const completed = meters.filter(meter => meter.last_date === currentDay()).length;
-  const date = new Date(`${currentDay()}T12:00:00+07:00`).toLocaleDateString(uiLanguage === "km" ? "km-KH" : "en-GB", {
+  const date = new Date(`${day}T12:00:00+07:00`).toLocaleDateString(uiLanguage === "km" ? "km-KH" : "en-GB", {
     dateStyle: "long", timeZone: "Asia/Phnom_Penh",
   });
   const start = action("Record reading", "reading", {classes: "primary", icon: "meter"}) +
-    (owner() ? action("Book a room", "book", {icon: "room"}) + link("Review bills", "#billing") : "") +
+    (owner() ? action("Register tenant", "register-room", {icon: "room"}) + link("Review bills", "#billing") + link("Profit and loss", "#accounting") : "") +
     link("Staff tasks", "#tasks");
   const setup = owner() && rooms.some(room => !room.floor)
     ? `<div class="setup-line"><span>${tx("Assign the 11 ground-floor rooms to finish room setup.")}</span>${action("Assign floors", "floors", {classes: "small"})}</div>`
     : "";
   return `<section class="home-banner">${head("Property overview", date)}<div class="actions">${start}</div></section>
     <div class="metrics">${metric("Occupied rooms", occupied)}${metric("Vacant rooms", vacant)}
-    ${metric("Meters read today", `${completed} / ${meters.length}`)}
+    <article class="metric"><span>${tx("Meters read")}</span><strong>${progress.recorded} / ${progress.total}</strong>
+      <div class="meter-report-controls">${input("Reading month", "reading_month", progress.month,
+        'id="reading-month" type="month" min="2000-01" max="2100-12" required')}</div>
+    </article>
     ${owner() ? metric("Draft bills", counts.draft) : ""}</div>
     ${setup}${owner() ? ownerActionList(state.overview.actions) : ""}
     ${panel("Rooms by floor", floorGroups(rooms), link("View rooms", "#rooms", "small"))}`;
@@ -303,9 +421,9 @@ function roomsView(agreements) {
     <select aria-label="${tx("Room status")}" id="room-filter">${options([["", "All room statuses"],
       ...["active", "setup", "reserved", "vacant"].map(value => [value, label(value)])], state.roomFilter)}</select></div>`;
   const buttons = owner() ? link("Import tenant register", "#tenant-import") + action("Assign floors", "floors") +
-    action("Book room", "book", {classes: "primary", icon: "plus"}) : "";
+    action("Register tenant", "register-room", {classes: "primary", icon: "plus"}) : "";
   const records = agreements ? agreements.filter(item => !state.floor || (item.floor || "unknown") === state.floor) : [];
-  return head("Rooms", "Manage availability, bookings, and rental agreements.", buttons) +
+  return head("Rooms", "Manage room availability and rental agreements.", buttons) +
     panel("Room list", controls + (owner() && setupCount ? `<p class="muted">${tx("{count} rooms have tenant details. Open a room to finish its agreement.", {count: setupCount})}</p>` : "") +
       (rooms.length ? floorGroups(rooms) : "") + `<div class="empty" id="room-none" hidden>${tx("No rooms match this filter.")}</div>`) + (records.length ? panel("Rental agreements",
       table(["Room", "Tenant", "Status", "Move-in", "Move-out", ""], records.map(item => [
@@ -331,7 +449,8 @@ function filterRoomCards() {
 function tenantsView(tenants) {
   const show = state.tenantDetails;
   return head("Tenants", "Register tenants and manage their contact records.",
-    link("Excel import", "#tenant-import") + action("Register tenant", "tenant", {classes: "primary", icon: "plus"})) + panel("Tenant register",
+    link("Excel import", "#tenant-import") + action("Add contact only", "tenant") +
+    action("Register tenant", "register-room", {classes: "primary", icon: "plus"})) + panel("Tenant register",
     `<label class="inline tenant-detail-toggle"><input type="checkbox" id="tenant-details" ${show ? "checked" : ""}> ${tx("Show contact details")}</label>` +
     table(["Tenant", "Current rooms", ...(show ? ["Phone", "Telegram", "Gender"] : []), ""], tenants.map(item => [
       esc(item.name), esc(item.rooms || "—"),
@@ -353,28 +472,45 @@ function tenantImportView() {
     panel("Tenant workbook", upload) + `<div id="tenant-import-preview">${sections}</div>`;
 }
 
+function depositPreview(item) {
+  if (item.agreement_locked) return tx("Agreement unchanged");
+  return [item.deposit, item.deposit_date].filter(Boolean).map(esc).join("<br>") || "—";
+}
+
 function tenantImportPreview(result) {
   const fields = {name: "Full name", phone: "Phone number", gender: "Gender", telegram: "Telegram",
-    identity_number: "ID number", move_in_date: "Reported move-in"};
+    identity_number: "ID number", move_in_date: "Reported move-in", deposit: "Reported deposit", deposit_date: "Deposit date"};
   const changes = {new: "New tenant", updated: "Update", linked: "Link room", unchanged: "Unchanged"};
-  const rows = result.preview.map(item => [esc(item.room || "—"), esc(item.name), tx(changes[item.status]),
+  const rows = result.preview.map(item => [esc(item.room || "—"), esc(item.name), depositPreview(item), tx(changes[item.status]),
     item.changes.map(change => change.field === "identity_number" ? tx("ID number added") :
-      `${tx(fields[change.field])} ${esc(change.before || "—")} → ${esc(change.after)}`).join("<br>") || "—"]);
+      `${tx(fields[change.field])} ${esc(change.before || "—")} → ${esc(change.after ?? "—")}`).join("<br>") || "—"]);
   const problems = result.issues.length ? `<ul class="notice">${result.issues.map(issue => `<li>${esc(localizeIssue(issue))}</li>`).join("")}</ul>` : "";
   const floors = result.floor_changes.length ? `<h3>${tx("Floor changes")}</h3>` + table(["Room", "From", "To"],
     result.floor_changes.map(item => [esc(item.room), esc(label(item.before || "unknown")), esc(label(item.after))]), "") : "";
   const hasChanges = result.floor_changes.length || result.preview.some(item => item.status !== "unchanged");
   const actions = result.preview_token && hasChanges ? `<div class="actions">${action("Apply import", "apply-tenant-workbook", {classes: "primary"})}</div>` : "";
   const noChanges = !result.issues.length && !hasChanges ? `<p class="muted">${tx("No changes to apply.")}</p>` : "";
-  return panel("Import preview", problems + table(["Room", "Tenant", "Action", "Changes"], rows, "No tenant rows.") +
+  return panel("Import preview", problems + table(["Room", "Tenant", "Reported deposit", "Action", "Changes"], rows, "No tenant rows.") +
     floors + noChanges + actions);
 }
 
 function accountingView(report) {
   state.accounting = report;
   const tools = action("Add expense", "add-expense", {classes: "primary", icon: "plus"});
-  const month = `<div class="filters">${input("Reporting month", "month", report.month,
-    'id="accounting-month" type="month" min="2000-01" max="2100-12" placeholder="YYYY-MM"')}</div>`;
+  const result = report.profit_loss;
+  const month = monthReportControls("profit-loss", report.month, result.khr_per_usd);
+  const income = Object.entries(result.revenue).map(([kind, values]) => [
+    esc(label(kind)), money(values.USD, "USD"), money(values.KHR, "KHR"),
+  ]);
+  const summary = [
+    ["Total income", result.income], ["Cost for this month", result.expenses], ["Net profit or loss", result.net],
+  ].map(([title, amounts]) => [`<strong>${tx(title)}</strong>`, money(amounts.USD, "USD"), money(amounts.KHR, "KHR")]);
+  const profitLoss = table(["Description", "USD", "KHR"], [...income, ...summary], "") +
+    `<div class="filters">${input("KHR per USD (optional)", "khr_per_usd", result.khr_per_usd || "",
+      'id="profit-loss-rate" type="number" min="0.01" step="0.01" max="999999999999" inputmode="decimal"')}
+      ${result.net_usd != null ? `<p>${tx("Combined net in USD")} <strong>${money(result.net_usd, "USD")}</strong></p>` : ""}</div>` +
+    `<p class="muted">${tx("Issued bills are allocated by service days. Expenses are allocated to the months they cover.")}</p>` +
+    (result.drafts ? `<p class="muted">${tx("Draft bills covering this month")} · ${result.drafts}</p>` : "");
   const totals = `<div class="expense-totals">
     ${metric("Cost for this month", twoMoney(report.covered))}${metric("Paid this month", twoMoney(report.paid))}</div>`;
   const expenses = table(["Expense", "Months covered", "Bill total", "This month's share", "Date paid", ""], report.expenses.map(item => [
@@ -393,7 +529,7 @@ function accountingView(report) {
     ["Net cash movement", `<strong>${twoMoney(cash.net)}</strong>`],
   ]);
   return head("Accounting", "Record property bills and track which months each payment covers.", tools) +
-    month + panel("Monthly cash report", `<p class="muted">${tx("Cash and bank transfers by the date received or paid.")}</p>` +
+    month + panel("Monthly profit and loss", profitLoss) + panel("Monthly cash report", `<p class="muted">${tx("Cash and bank transfers by the date received or paid.")}</p>` +
       cashReport) + panel("Property expenses", totals + expenses);
 }
 
@@ -487,7 +623,7 @@ function billingView(invoices) {
     `<section class="panel"><div class="filters bill-filters">
       <input type="search" placeholder="${tx("Find room, tenant, invoice or date")}" aria-label="${tx("Find room, tenant, invoice or date")}" id="bill-search" value="${esc(state.billSearch)}">
       <select aria-label="${tx("Bill status")}" id="bill-filter">${options(filter, state.billFilter)}</select>
-    </div><div class="filters bill-dates">
+    </div><div class="filters report-filters bill-dates">
       ${input("From date", "bill_from", state.billFrom, 'id="bill-from" type="date"')}
       ${input("To date", "bill_to", state.billTo, 'id="bill-to" type="date"')}
       ${action("Clear dates", "clear-bill-dates", {classes: "small"})}
@@ -621,8 +757,7 @@ async function openTask() {
     row(input("Assign to", "assignee", "", `maxlength="80" placeholder="${tx("Staff name or @username")}"`),
       input("Due date", "due_on", currentDay(), dateFormat)) +
     `<label>${tx("Instructions")}<textarea name="instructions" maxlength="400"></textarea></label>` +
-    (board.telegram_ready ? `<label class="inline"><input type="checkbox" name="notify" checked> ${tx("Notify staff in Telegram")}</label>` :
-      `<p class="muted">${tx("Set up the Telegram bot and staff group to send alerts.")}</p>`),
+    (board.telegram_ready ? `<label class="inline"><input type="checkbox" name="notify" checked> ${tx("Notify staff in Telegram")}</label>` : ""),
     "Save task", async (form, values) => {
       values.notify = Boolean(byName(form, "notify")?.checked);
       await api("/api/tasks", values);
@@ -646,6 +781,7 @@ function dialog(title, body, wide = false) {
   modal.classList.toggle("wide", wide);
   modal.innerHTML = `<div class="dialog-head"><h2 id="dialog-title">${tx(title)}</h2><button type="button" aria-label="${tx("Close")}" data-action="close">×</button></div><div class="dialog-body">${body}</div>`;
   if (!modal.open) modal.showModal();
+  modal.scrollTop = 0;
   return modal.querySelector(".dialog-body");
 }
 function formDialog(title, body, button, save, wide = false) {
@@ -660,7 +796,10 @@ function formDialog(title, body, button, save, wide = false) {
     errorLine.textContent = "";
     submits.forEach(submit => { submit.disabled = true; });
     try { await save(form, formValues(form), next); }
-    catch (error) { errorLine.textContent = localizeIssue(error.message); }
+    catch (error) {
+      errorLine.textContent = localizeIssue(error.message);
+      if (form.classList.contains("meter-reading-form")) errorLine.scrollIntoView({block: "nearest"});
+    }
     finally { submits.forEach(submit => { submit.disabled = false; }); }
   });
   return form;
@@ -702,10 +841,13 @@ async function openRoom(roomId) {
   dialog(tr("Room {room}", {room: room.id}), detail([
     ["Floor", esc(label(room.floor || "unknown"))],
     ["Occupancy", chip(roomStatus(room))],
-    ...(contact ? [["Tenant", esc(contact.name)], ["Phone", esc(contact.phone || "—")], ["Reported move-in", esc(room.reported_move_in || "—")]] : []),
+    ...occupantFields(room).map(([title, value]) => [title, esc(value)]),
+    ...(contact ? [["Phone", esc(contact.phone || "—")]] : []),
+    ...(registered && room.reported_deposit != null
+      ? [["Reported deposit", money(room.reported_deposit, room.reported_currency)]] : []),
     ...(baseRent ? [["Base rent", tx("{amount} per month", {amount: `${baseRent.rate} ${baseRent.currency}`})]] : []),
   ]) + (contact ? `<p class="muted">${tx("Finish the agreement to confirm occupancy and start billing.")}</p>` : "") + `<div class="actions">
-   ${owner() ? action(registered ? "Set up agreement" : "Book room", "book", {id: room.id, classes: "primary"}) : ""}
+   ${owner() ? action(registered ? "Set up agreement" : "Register tenant", "register-room", {id: room.id, classes: "primary"}) : ""}
    ${registered ? action("Tenant details", "tenant", {id: room.registered_tenant}) : ""}
    ${owner() ? action("Room history", "room-history", {id: room.id}) : ""}
    ${meters.map(meter => action(meter.kind === "electricity" ? "Record electricity" : "Record water", "reading", {id: meter.id})).join("")}</div>`);
@@ -719,21 +861,45 @@ function dataUrl(file) {
     reader.readAsDataURL(file);
   });
 }
-async function pictureUrl(file) {
+const photoFormats = ["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif", "image/heic-sequence", "image/heif-sequence"];
+async function pictureUrl(file, preserveDetails = false) {
   if (!file || file.size > 20_000_000) throw Error("Choose a photo up to 20 MB.");
-  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) throw Error("Choose a JPEG, PNG, or WebP photo.");
-  const image = await createImageBitmap(file);
+  const genericType = !file.type || file.type === "application/octet-stream" || file.type === "image/jpg";
+  if (!photoFormats.includes(file.type) && !(genericType && /\.(jpe?g|png|webp|heic|heif)$/i.test(file.name)))
+    throw Error("Choose a JPEG, PNG, WebP, or HEIC photo.");
+  let image;
+  let objectUrl;
   try {
-    const scale = Math.min(1, 2150 / Math.max(image.width, image.height));
+    try {
+      image = await createImageBitmap(file);
+    } catch {
+      objectUrl = URL.createObjectURL(file);
+      image = new Image();
+      await new Promise((resolve, reject) => {
+        image.onload = resolve;
+        image.onerror = () => reject(Error("RoomRent could not open this photo. Take it again or upload a JPEG."));
+        image.src = objectUrl;
+      });
+    }
+    const width = image.naturalWidth || image.width;
+    const height = image.naturalHeight || image.height;
+    const scale = Math.min(1, 2150 / Math.max(width, height));
+    if (preserveDetails && scale === 1 && file.size <= 3_000_000 &&
+        ["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      return dataUrl(file);
+    }
     const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(image.width * scale));
-    canvas.height = Math.max(1, Math.round(image.height * scale));
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
     const context = canvas.getContext("2d", {alpha: false});
     context.fillStyle = "#ffffff";
     context.fillRect(0, 0, canvas.width, canvas.height);
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
     return canvas.toDataURL("image/jpeg", 0.9);
-  } finally { image.close(); }
+  } finally {
+    image?.close?.();
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
 }
 function scanBox(title, key, note = "") {
   return `<div class="scan-zone" data-scan-box="${esc(key)}">
@@ -741,55 +907,115 @@ function scanBox(title, key, note = "") {
   <small aria-live="polite" data-scan-note>${tx(note)}</small>
   <img class="photo-preview" hidden alt="${tx("Selected photo")}" data-scan-image></div>`;
 }
-function capture(form, key, apply) {
+function meterPhotoBox(key = "display") {
+  const picker = (title, camera = false) => `<label class="btn photo-picker">${tx(title)}
+    <input type="file" ${camera ? 'accept="image/*" capture="environment"' : `accept="${photoFormats.join(",")},.heic,.heif"`} data-picture></label>`;
+  const zoomControls = target => `
+    <button type="button" class="btn small" data-${target}-zoom-out disabled>${tx("Zoom out")}</button>
+    <button type="button" class="btn small" data-${target}-zoom-in>${tx("Zoom in")}</button>`;
+  return `<div class="scan-zone meter-scan" data-scan-box="${esc(key)}">
+    <div class="actions photo-actions">${picker("Take photo", true)}${picker("Upload photo")}
+      <button type="button" class="btn small" data-enter-reading hidden>${tx("Enter manually")}</button>
+      <button type="button" class="btn small" data-remove-picture hidden>${tx("Remove photo")}</button></div>
+    <small class="meter-scan-note" aria-live="polite" data-scan-note>${tx("Photo optional. Keep the digit window in focus.")}</small>
+    <button type="button" class="btn small" data-retry-scan hidden>${tx("Retry scan")}</button>
+    <div data-meter-window hidden>
+      <label class="inline"><input type="checkbox" data-black-digits> ${tx("Five black digits only")}</label>
+      <div class="actions photo-actions">
+        ${zoomControls("window")}
+        <button type="button" class="btn small" data-undo-corner disabled>${tx("Undo corner")}</button>
+        <button type="button" class="btn small" data-scan-closeup>${tx("Scan close-up")}</button>
+      </div>
+      <div class="meter-window-stage">
+        <div class="meter-window-view"><canvas data-meter-canvas aria-label="${tx("Mark the four corners around the meter digits")}"></canvas></div>
+        <div class="meter-scan-guide" data-meter-guide hidden aria-hidden="true"></div>
+      </div>
+    </div>
+    <div class="meter-detection" data-meter-detection hidden>
+      <div class="meter-preview-frame">
+        <div class="meter-preview-heading">
+          <strong>${tx("Digit window")}</strong>
+          <button type="button" class="btn small" data-rotate-window>${tx("Rotate 180°")}</button>
+        </div>
+        <div class="actions photo-actions">${zoomControls("crop")}</div>
+        <div class="meter-window-view meter-crop-view" tabindex="0" aria-label="${tx("Digit window")}">
+          <img class="meter-window-preview" alt="${tx("Straightened meter digits")}" data-meter-crop>
+        </div>
+      </div>
+      <div class="meter-result">
+        <div class="meter-suggestion">
+          <span data-meter-result-label>${tx("Detected reading")}</span>
+          <strong data-meter-value></strong>
+        </div>
+        <div class="actions">
+          <button type="button" class="btn primary" data-use-reading hidden>${tx("Use reading")}</button>
+          <button type="button" class="btn" data-select-window>${tx("Redraw outline")}</button>
+        </div>
+      </div>
+    </div>
+    <div data-manual-reading></div>
+    <img class="photo-preview" hidden alt="${tx("Selected photo")}" data-scan-image></div>`;
+}
+function capture(form, key, apply, clearSuggestion) {
   const box = form.querySelector(`[data-scan-box="${key}"]`);
-  const source = box.querySelector("[data-picture]");
+  const sources = Array.from(box.querySelectorAll("[data-picture]"));
   const note = box.querySelector("[data-scan-note]");
   const preview = box.querySelector("[data-scan-image]");
+  const meterPhoto = Boolean(box.querySelector("[data-meter-canvas]"));
+  const remove = box.querySelector("[data-remove-picture]");
+  const initialNote = note.textContent;
   let data = null;
   let selection = 0;
   let pending = false;
-  source.addEventListener("change", async () => {
-    const next = ++selection;
+  const reset = () => {
+    selection++;
     data = null;
+    pending = false;
+    preview.removeAttribute("src");
     preview.hidden = true;
-    if (!source.files[0]) { pending = false; return; }
+    note.textContent = initialNote;
+    if (remove) remove.hidden = true;
+    clearSuggestion?.();
+  };
+  remove?.addEventListener("click", () => {
+    for (const source of sources) source.value = "";
+    reset();
+  });
+  for (const source of sources) source.addEventListener("change", async () => {
+    const file = source.files[0];
+    reset();
+    if (!file) return;
+    for (const other of sources) if (other !== source) other.value = "";
+    const next = selection;
     pending = true;
+    if (remove) remove.hidden = false;
     note.textContent = tr("Reading photo…");
     try {
-      const photo = await pictureUrl(source.files[0]);
+      const photo = await pictureUrl(file, meterPhoto);
       if (next !== selection) return;
       data = photo;
       preview.src = photo;
       preview.hidden = false;
+      if (remove) note.textContent = tr("Photo ready. You can save a confirmed reading now.");
       const result = apply ? await apply(photo, () => next === selection) : "Photo ready to save.";
-      if (next === selection) note.textContent = localizeIssue(result);
+      if (next === selection && result !== undefined) note.textContent = localizeIssue(result);
     } catch (error) {
       if (next === selection) note.textContent = localizeIssue(error.message);
     } finally {
       if (next === selection) pending = false;
     }
   });
-  return () => {
-    if (pending) throw Error("Wait for the photo scan to finish.");
+  return (waitForScan = true) => {
+    if (pending && waitForScan) throw Error("Wait for the photo scan to finish.");
+    if (pending && !data) throw Error("Wait for the photo to be ready or remove it to save the reading.");
     return data;
   };
 }
-function fillSuggestions(form, field, result, suffix = "") {
-  const values = result.suggestions || [];
-  const input = byName(form, field);
-  if (values.length && !input.value) input.value = values[0];
-  if (result.message) return result.message;
-  if (!values.length) return "The number could not be read. Enter it from the display.";
-  return tr("Detected {values}. Confirm the correct value before saving.", {values: values.slice(0, 5).join(", ") + suffix});
-}
-
-async function openTenant(id, bookingRoom) {
-  const person = id ? await api(`/api/tenants/${id}`) : {};
+function tenantFields(person = {}) {
+  const id = person.id;
   const banks = ["", "ABA", "ACLEDA", "Other"];
   if (person.bank && !banks.includes(person.bank)) banks.push(person.bank);
-  const form = formDialog(id ? "Tenant record" : "Register tenant",
-    row(input("Full name", "name", person.name, 'required maxlength="120"'),
+  return row(input("Full name", "name", person.name, 'required maxlength="120"'),
         input("Phone number", "phone", person.phone, `${!id || person.phone ? "required " : ""}${phoneFormat}`)) +
     input("Gender", "gender", person.gender, 'maxlength="40"') +
     fields("ID card and contact details",
@@ -801,17 +1027,25 @@ async function openTenant(id, bookingRoom) {
     (person.identity_photo ? `<label class="inline"><input type="checkbox" name="remove_photo"> ${tx("Remove the saved photo")}</label>` : "")) +
     fields("Bank details for refunds", row(select("Bank", "bank", banks.map(bank => [bank, bank || "Select a bank"]), person.bank),
         input("Account holder", "bank_holder", person.bank_holder, 'maxlength="120"')) +
-    input("Account number", "bank_account", person.bank_account, 'maxlength="60"')) +
+    input("Account number", "bank_account", person.bank_account, 'maxlength="60"'));
+}
+
+async function openTenant(id) {
+  const person = id ? await api(`/api/tenants/${id}`) : {};
+  const form = formDialog(id ? "Tenant record" : "Add contact only", tenantFields(person) +
     (person.agreements?.length ? `<hr class="divider"><h3>${tx("Rental agreements")}</h3>` + person.agreements.map(item =>
       action(`${tr("Room {room}", {room: item.room})} · ${label(item.state)}`, "agreement", {id: item.id, classes: "small"})).join(" ") : ""),
-    bookingRoom !== undefined ? "Save and continue" : "Save tenant", async (form, values) => {
-      const photo = image();
-      values.photo = byName(form, "keep_photo").checked ? photo : null;
+    "Save tenant", async (form, values) => {
+      values.photo = identityPhoto();
       values.remove_photo = Boolean(byName(form, "remove_photo")?.checked);
-      const result = id ? await put(`/api/tenants/${id}`, values) : await api("/api/tenants", values);
+      if (id) await put(`/api/tenants/${id}`, values);
+      else await api("/api/tenants", values);
       await done("Tenant record saved.");
-      if (bookingRoom !== undefined) await openBooking(bookingRoom, result.id);
     });
+  const identityPhoto = bindIdentity(form);
+}
+
+function bindIdentity(form) {
   const image = capture(form, "identity", async (photo, current) => {
     const result = await api("/api/scan/identity", {photo});
     if (!current()) return "";
@@ -820,34 +1054,44 @@ async function openTenant(id, bookingRoom) {
     return result.message || (result.name || result.identity_number
       ? "Confirm the scanned name and ID number before saving." : "No ID fields could be read. Enter them from the card.");
   });
+  return () => byName(form, "keep_photo").checked ? image() : null;
 }
-async function openBooking(roomId, tenantId) {
-  const free = state.overview.rooms.filter(room => room.state === "vacant" && (!room.registered_tenant || room.id === roomId));
-  const registered = free.find(room => room.id === roomId && room.registered_tenant);
-  const tenants = await api("/api/tenants");
-  if (!free.length || !tenants.length) {
-    dialog("Book room", empty(!free.length ? "All rooms have a current reservation or tenant." : "Register a tenant before booking a room.") +
-      (free.length && !tenants.length ? `<p class="actions">${action("Register tenant", "book-new-tenant", {id: roomId || "", classes: "primary"})}</p>` : ""));
-    return;
+
+function openRegistration(roomId) {
+  if (roomId) {
+    const room = state.overview.rooms.find(item => item.id === roomId && item.state === "vacant");
+    if (!room) throw Error("This room is no longer vacant. Refresh the room list.");
+    return openHandover(null, true, room);
   }
-  const form = formDialog("Book room",
-    row(select("Room", "room", free.map(room => [room.id, `${room.id} · ${label(room.floor || "unknown")}`]), roomId),
-        select("Tenant", "tenant", [["", "Choose a tenant"], ...tenants.map(item => [item.id, `${item.name}${item.phone ? ` · ${item.phone}` : ""}`])],
-          tenantId ?? registered?.registered_tenant, "required")) +
-    `<p>${action("Register new tenant", "book-new-tenant", {classes: "small"})}</p>` +
-    input("Booking date", "booked_on", currentDay(), dateFormat) +
-    input("Schedule move-in readings", "planned_move_in", "", 'type="date"') +
-    row(input("Deposit received", "deposit", "", 'inputmode="decimal"'),
-        select("Deposit currency", "deposit_currency", currencies, "USD")) +
-    input("Deposit received on", "deposit_on", currentDay(), 'type="date"'),
-    "Save reservation", async (_, values) => {
-      const result = await api("/api/agreements", values);
-      await done("Room reserved.");
-      await openAgreement(result.id);
-    });
-  form.querySelector('[data-action="book-new-tenant"]').addEventListener("click", event => {
-    event.currentTarget.dataset.id = byName(form, "room").value;
+  const rooms = state.overview.rooms.filter(room => room.state === "vacant" && !room.needs_setup);
+  dialog("Choose room", rooms.length ? `<div class="actions">${rooms.map(room =>
+    action(tr("Room {room}", {room: room.id}), "register-room", {id: room.id})).join("")}</div>` :
+    empty("No vacant rooms."));
+}
+
+function registrationFields(tenants) {
+  const choices = [["", "New tenant"], ...tenants.map(item =>
+    [item.id, `${item.name}${item.phone ? ` · ${item.phone}` : ""}`])];
+  return (tenants.length ? select("Tenant", "tenant", choices, "") : "") +
+    `<div data-new-tenant>${tenantFields()}</div>`;
+}
+
+function bindRegistration(form) {
+  const profile = form.querySelector("[data-new-tenant]");
+  const tenant = byName(form, "tenant");
+  const photo = bindIdentity(form);
+  tenant?.addEventListener("change", () => {
+    profile.hidden = Boolean(tenant.value);
+    for (const field of profile.querySelectorAll("input,select")) field.disabled = profile.hidden;
   });
+  return values => {
+    if (values.tenant) return;
+    values.new_tenant = {photo: photo()};
+    for (const field of profile.querySelectorAll("[name]")) {
+      values.new_tenant[field.name] = values[field.name];
+      delete values[field.name];
+    }
+  };
 }
 
 function openReading(id, day = currentDay(), context = null) {
@@ -857,17 +1101,18 @@ function openReading(id, day = currentDay(), context = null) {
   const form = formDialog("Record meter reading",
     row(select("Room", "room", roomOptions, readingMeter?.room, context ? "disabled" : "required"),
       select("Meter", "kind", utilityKeys.map(kind => [kind, label(kind)]), readingMeter?.kind || "electricity", context ? "disabled" : "")) +
+    '<p class="muted" data-reading-occupant hidden></p>' +
     '<p class="muted" data-last-reading></p>' +
     row(input("Confirmed reading", "value", "", decimalFormat), input("Reading date", "on_date", day, context ? 'type="date" readonly' : dateFormat)) +
-    fields("Scan QR or meter photo",
-    scanBox("Scan meter QR sticker", "qr", "The sticker selects the room and meter.") +
-    scanBox("Photograph meter display", "display", "Fill the frame with the reading, including decimal digits.")),
+    meterPhotoBox() +
+    fields("Scan meter QR sticker", scanBox("Scan meter QR sticker", "qr", "The sticker selects the room and meter.")),
     "Save reading", async (_, values, next) => {
       qrImage();
       const meter = selected();
       if (!meter) throw Error("Choose a room and meter.");
+      meterImage(false); // Ensure any selected image is ready; do not upload it again.
       const saved = await api(context?.task ? `/api/tasks/${context.task}/readings` : "/api/readings", {
-        meter: meter.id, value: values.value, on_date: context ? day : values.on_date, photo: meterImage(),
+        meter: meter.id, value: values.value, on_date: context ? day : values.on_date,
       });
       await done(saved.complete ? "Both readings saved and task completed." : "Meter reading saved.");
       if (context?.monthly) return;
@@ -881,12 +1126,17 @@ function openReading(id, day = currentDay(), context = null) {
         openReading(nextMeter, values.on_date);
       }
     });
+  form.classList.add("meter-reading-form");
   if (!context) form.querySelector(".form-actions").insertAdjacentHTML("beforeend",
     `<button class="btn" type="submit" value="next">${tx("Save & add another")}</button>`);
   const selected = () => context?.meter || meters.find(meter => meter.room === byName(form, "room").value &&
     meter.kind === byName(form, "kind").value);
   const summarize = () => {
     const meter = selected();
+    const room = context ? context.occupant : state.overview.rooms.find(room => room.id === byName(form, "room").value);
+    const occupancy = form.querySelector("[data-reading-occupant]");
+    occupancy.textContent = room?.start_on > byName(form, "on_date").value ? "" : occupantSummary(room);
+    occupancy.hidden = !occupancy.textContent;
     const note = form.querySelector("[data-last-reading]");
     if (context) {
       note.textContent = context.opening == null ? "" : tr("Opening reading {value} {unit} on {date}", {
@@ -900,22 +1150,325 @@ function openReading(id, day = currentDay(), context = null) {
   };
   byName(form, "room").addEventListener("change", summarize);
   byName(form, "kind").addEventListener("change", summarize);
+  byName(form, "on_date").addEventListener("change", summarize);
   summarize();
   const qrImage = capture(form, "qr", async (photo, current) => {
     const hit = await api("/api/scan/qr", {photo});
     if (!current()) return "";
     if (context && hit.id !== context.meter.id) throw Error("This sticker is for a different meter.");
     byName(form, "room").value = hit.room;
-    byName(form, "kind").value = hit.kind;
-    summarize();
+    const kind = byName(form, "kind");
+    if (kind.value !== hit.kind) {
+      kind.value = hit.kind;
+      kind.dispatchEvent(new Event("change"));
+    } else summarize();
     return tr("Room {room} · {meter} selected.", {room: hit.room, meter: label(hit.kind)});
   });
-  const meterImage = capture(form, "display", async (photo, current) => {
-    qrImage();
-    const result = await api("/api/scan/meter", {photo});
-    if (!current()) return "";
-    return fillSuggestions(form, "value", result, selected() ? ` ${unit(selected().kind)}` : "");
+  const meterImage = captureMeter(form);
+}
+
+function meterZoom(image, zoomIn, zoomOut, change) {
+  const view = image.parentElement;
+  const levels = [1, 2, 4, 6, 8];
+  let index = 0;
+  function move(step) {
+    const x = (view.scrollLeft + view.clientWidth / 2) / Math.max(1, image.clientWidth);
+    const y = (view.scrollTop + view.clientHeight / 2) / Math.max(1, image.clientHeight);
+    index += step;
+    image.style.width = `${levels[index] * 100}%`;
+    view.scrollTo(x * image.clientWidth - view.clientWidth / 2, y * image.clientHeight - view.clientHeight / 2);
+    zoomIn.disabled = index === levels.length - 1;
+    zoomOut.disabled = index === 0;
+    change?.(index > 0);
+  }
+  zoomIn.addEventListener("click", () => move(1));
+  zoomOut.addEventListener("click", () => move(-1));
+  return () => {
+    index = 0;
+    image.style.width = "";
+    view.scrollTo(0, 0);
+    zoomIn.disabled = false;
+    zoomOut.disabled = true;
+  };
+}
+
+function captureMeter(form, key = "display", field = "value") {
+  const box = form.querySelector(`[data-scan-box="${key}"]`);
+  const find = name => box.querySelector(`[data-${name}]`);
+  const note = find("scan-note");
+  const photo = find("scan-image");
+  const editor = find("meter-window");
+  const canvas = find("meter-canvas");
+  const undo = find("undo-corner");
+  const scanButton = find("scan-closeup");
+  const retryScan = find("retry-scan");
+  const guide = find("meter-guide");
+  const blackDigits = find("black-digits");
+  const meterKind = byName(form, "kind");
+  const selectedKind = () => meterKind?.value ?? key;
+  const resultLabel = find("meter-result-label");
+  const detection = find("meter-detection");
+  const crop = find("meter-crop");
+  const value = find("meter-value");
+  const useReading = find("use-reading");
+  const enterReading = find("enter-reading");
+  const enterReadingHome = enterReading.parentElement;
+  const reading = byName(form, field);
+  const readingLabel = reading.closest("label");
+  const readingParent = readingLabel.parentElement;
+  const readingNext = readingLabel.nextSibling;
+  const instructions = [
+    "Tap above the first digit.",
+    "Tap above the last digit.",
+    "Tap below the last digit.",
+    "Tap below the first digit.",
+  ];
+  let zoomed = false;
+  let points = [];
+  let detectedCorners = null;
+  let retryCorners = null;
+  let scanning = false;
+  let scanRequest = null;
+  let photoReady = false;
+  let photoReading = null;
+  const resetWindowZoom = meterZoom(canvas, find("window-zoom-in"), find("window-zoom-out"), active => {
+    zoomed = active;
+    paint();
+    updateSelection();
   });
+  const resetCropZoom = meterZoom(crop, find("crop-zoom-in"), find("crop-zoom-out"));
+
+  function clearPhotoReading() {
+    if (photoReading !== null && reading.value === photoReading) reading.value = "";
+    photoReading = null;
+  }
+
+  function fillReading(digits) {
+    reading.value = digits;
+    photoReading = digits;
+  }
+
+  function paint() {
+    const context = canvas.getContext("2d");
+    context.drawImage(photo, 0, 0, canvas.width, canvas.height);
+    if (!points.length) return;
+    const scale = canvas.width / canvas.clientWidth;
+    const pixels = points.map(([x, y]) => [x * canvas.width, y * canvas.height]);
+    context.beginPath();
+    context.moveTo(...pixels[0]);
+    for (const point of pixels.slice(1)) context.lineTo(...point);
+    if (points.length === 4) {
+      context.closePath();
+      context.rect(0, 0, canvas.width, canvas.height);
+      context.fillStyle = "#0a170f88";
+      context.fill("evenodd");
+      context.beginPath();
+      context.moveTo(...pixels[0]);
+      for (const point of pixels.slice(1)) context.lineTo(...point);
+      context.closePath();
+    }
+    context.lineJoin = "round";
+    context.strokeStyle = "#10291e";
+    context.lineWidth = 6 * scale;
+    context.stroke();
+    context.strokeStyle = "#64ef8d";
+    context.lineWidth = 3 * scale;
+    context.stroke();
+    for (const [x, y] of pixels) {
+      context.fillStyle = "#64ef8d";
+      context.beginPath();
+      context.arc(x, y, 5 * scale, 0, 2 * Math.PI);
+      context.fill();
+    }
+  }
+
+  function clearResult() {
+    resetCropZoom();
+    detection.hidden = true;
+    retryScan.hidden = true;
+    crop.removeAttribute("src");
+    detectedCorners = null;
+    value.textContent = "";
+  }
+
+  function updateSelection() {
+    guide.hidden = !zoomed || points.length > 0;
+    undo.disabled = !points.length;
+    scanButton.hidden = points.length > 0;
+    scanButton.disabled = scanning;
+    blackDigits.disabled = scanning;
+    scanButton.textContent = tr(zoomed ? "Scan green box" : "Scan whole photo");
+    if (!scanning) note.textContent = tr(guide.hidden ? instructions[points.length]
+      : blackDigits.checked ? "Center the five black digits in the green box, then scan."
+      : "Drag the photo to center the digits in the green box, then scan.");
+  }
+
+  function selectWindow() {
+    points = [];
+    zoomed = false;
+    clearResult();
+    resetWindowZoom();
+    photo.hidden = true;
+    editor.hidden = false;
+    scanButton.after(enterReading);
+    paint();
+    updateSelection();
+  }
+
+  function cancelScan() {
+    const previous = scanRequest;
+    scanRequest = null;
+    scanning = false;
+    previous?.abort();
+  }
+
+  async function scanWindow(corners = null) {
+    cancelScan();
+    const request = new AbortController();
+    scanRequest = request;
+    const current = () => scanRequest === request && form.isConnected && modal.open;
+    const timeout = setTimeout(() => request.abort(), 30000);
+    scanning = true;
+    clearPhotoReading();
+    if (editor.hidden) enterReadingHome.append(enterReading);
+    clearResult();
+    updateSelection();
+    const blackOnly = blackDigits.checked;
+    note.textContent = tr(corners ? "Reading the digit window…"
+      : "Finding the meter digits…");
+    try {
+      const payload = corners
+        ? {photo: meterImage(false), corners, black_digits: blackOnly}
+        : {photo: meterImage(false), find_window: true, meter_kind: selectedKind()};
+      const result = await api("/api/scan/meter", payload, "POST", request.signal);
+      if (!current()) return;
+      if (!result.preview) {
+        scanning = false;
+        selectWindow();
+        note.textContent = tr("Could not find the digit row. Take a closer photo or frame the digits.");
+        return;
+      }
+      editor.hidden = true;
+      photo.hidden = true;
+      crop.src = result.preview;
+      detectedCorners = result.corners;
+      const digits = result.suggestions?.[0] || "";
+      const found = Boolean(digits);
+      const clear = found && result.confident === true;
+      if (clear && !reading.value) fillReading(digits);
+      const inForm = clear && digits === reading.value;
+      value.textContent = digits || tr("Reading unavailable");
+      resultLabel.textContent = tr(result.tentative ? "Possible reading" : "Detected reading");
+      useReading.hidden = !found || inForm;
+      detection.hidden = false;
+      find("select-window").before(enterReading);
+      const scanNote = inForm ? "Reading filled in. You can edit it before saving."
+        : clear ? "Reading detected. Your entered value is still in the form."
+        : found ? "Check the digits in the close-up before using this reading."
+        : "Could not confirm the digits. Enter the reading manually or take a closer photo.";
+      note.textContent = localizeIssue(result.message || scanNote);
+      if (!clear) detection.scrollIntoView({block: "nearest"});
+    } catch (error) {
+      if (!current()) return;
+      scanning = false;
+      selectWindow();
+      retryCorners = corners;
+      retryScan.hidden = false;
+      const message = request.signal.aborted || error instanceof TypeError
+        ? "The photo scan did not finish. Retry or enter the reading manually."
+        : error.message;
+      note.textContent = localizeIssue(message);
+    } finally {
+      clearTimeout(timeout);
+      if (scanRequest === request) {
+        scanRequest = null;
+        scanning = false;
+      }
+    }
+  }
+
+  canvas.addEventListener("click", event => {
+    if (scanning || points.length === 4) return;
+    const bounds = canvas.getBoundingClientRect();
+    const x = (event.clientX - bounds.left) / bounds.width;
+    const y = (event.clientY - bounds.top) / bounds.height;
+    if (x < 0 || y < 0 || x > 1 || y > 1) return;
+    points.push([x, y]);
+    paint();
+    if (points.length === 4) scanWindow(points);
+    else updateSelection();
+  });
+  blackDigits.addEventListener("change", updateSelection);
+  retryScan.addEventListener("click", () => scanWindow(retryCorners));
+  undo.addEventListener("click", () => {
+    cancelScan();
+    points.pop();
+    paint();
+    updateSelection();
+  });
+  scanButton.addEventListener("click", () => {
+    if (scanning || points.length) return;
+    if (guide.hidden) {
+      scanWindow([[0, 0], [1, 0], [1, 1], [0, 1]]);
+      return;
+    }
+    const image = canvas.getBoundingClientRect();
+    const frame = guide.getBoundingClientRect();
+    const left = Math.max(0, (frame.left - image.left) / image.width);
+    const top = Math.max(0, (frame.top - image.top) / image.height);
+    const right = Math.min(1, (frame.right - image.left) / image.width);
+    const bottom = Math.min(1, (frame.bottom - image.top) / image.height);
+    if (right > left && bottom > top) scanWindow([[left, top], [right, top], [right, bottom], [left, bottom]]);
+  });
+  find("select-window").addEventListener("click", () => {
+    cancelScan();
+    selectWindow();
+  });
+  find("rotate-window").addEventListener("click", () => {
+    if (scanning || !detectedCorners) return;
+    scanWindow(detectedCorners.slice(2).concat(detectedCorners.slice(0, 2)));
+  });
+  reading.addEventListener("input", () => { photoReading = null; });
+  enterReading.addEventListener("click", () => {
+    if (editor.hidden && detection.hidden) selectWindow();
+    find("manual-reading").append(readingLabel);
+    reading.focus({preventScroll: true});
+    reading.scrollIntoView({block: "nearest"});
+  });
+  useReading.addEventListener("click", () => {
+    fillReading(value.textContent);
+    note.textContent = tr("Reading copied. You can edit it before saving.");
+  });
+
+  function scanSelectedMeter() {
+    blackDigits.checked = selectedKind() === "electricity";
+    blackDigits.closest("label").hidden = !blackDigits.checked;
+    return scanWindow();
+  }
+
+  const meterImage = capture(form, key, async (_, current) => {
+    await photo.decode();
+    if (!current() || !form.isConnected || !modal.open) return "";
+    canvas.width = photo.naturalWidth;
+    canvas.height = photo.naturalHeight;
+    photoReady = true;
+    enterReading.hidden = false;
+    await scanSelectedMeter();
+  }, () => {
+    cancelScan();
+    photoReady = false;
+    enterReading.hidden = true;
+    enterReadingHome.append(enterReading);
+    readingParent.insertBefore(readingLabel, readingNext);
+    points = [];
+    editor.hidden = true;
+    clearPhotoReading();
+    clearResult();
+  });
+  meterKind?.addEventListener("change", () => {
+    if (photoReady) scanSelectedMeter();
+  });
+  return meterImage;
 }
 
 async function openTaskReadings(id) {
@@ -926,7 +1479,9 @@ async function openTaskReadings(id) {
     return action(meter.kind === "water" ? "Record water" : "Record electricity", "task-reading", {id: `${id}:${meter.kind}`});
   });
   const complete = task.meters.every(meter => meter.value !== null);
-  dialog(tr("Room {room}", {room: task.room}), detail([["Reading date", esc(task.due_on)]]) +
+  dialog(tr("Room {room}", {room: task.room}), detail([
+    ["Reading date", esc(task.due_on)], ...occupantFields(task).map(([title, value]) => [title, esc(value)]),
+  ]) +
     `<div class="actions">${tools.join("")}${complete ? action("Mark done", "task-complete", {id, classes: "primary"}) : ""}</div>` +
     (task.due_on > currentDay() ? empty("Record these readings on the scheduled date.") : ""));
 }
@@ -936,7 +1491,7 @@ async function openTaskReading(key) {
   const request = await api(`/api/tasks/${task}/readings`);
   const meter = request.meters.find(item => item.kind === kind);
   if (!meter?.id || meter.value !== null) return openTaskReadings(task);
-  openReading(meter.id, request.due_on, {task, meter});
+  openReading(meter.id, request.due_on, {task, meter, occupant: request});
 }
 
 function openMonthlyReading(key) {
@@ -944,7 +1499,7 @@ function openMonthlyReading(key) {
   const row = state.monthlyReadings.rooms.find(item => String(item.lease) === lease && item.on_date === day);
   const meter = row?.meters.find(item => item.kind === kind);
   if (!meter?.id || meter.value !== null || day > currentDay()) return;
-  openReading(meter.id, day, {monthly: true, task: row.task, meter: {...meter, room: row.room}});
+  openReading(meter.id, day, {monthly: true, task: row.task, meter: {...meter, room: row.room}, occupant: row});
 }
 
 async function openInvoiceReading(key) {
@@ -1107,23 +1662,12 @@ async function openAgreement(id) {
     table(["Action", "Amount", "Date", "Details", ""], settlements, "No deposit settlements yet."), true);
 }
 function agreementDocument(record) {
+  if (!record.document) return "";
   const path = `/api/agreements/${record.id}/document`;
-  return `<hr class="divider"><h3>${tx("Signed agreement")}</h3>` +
-    (record.document ? `<p class="muted">${tx("Uploaded on {date}", {date: record.document.uploaded_on})}</p>`
-      : `<p class="muted">${tx("No signed agreement has been uploaded.")}</p>`) +
-    `<div class="actions">${record.document ? `<a class="btn" href="${path}" target="_blank" rel="noopener">${tx("View agreement")}</a>` +
-      link("Download agreement", `${path}?download=true`) : ""}${action(record.document ? "Replace signed agreement" : "Upload signed agreement",
-      "upload-agreement", {id: record.id, icon: "up"})}</div>`;
-}
-function uploadAgreement(id) {
-  formDialog("Upload signed agreement",
-    `<label>${tx("Photo or PDF")}<input name="file" type="file" accept="image/jpeg,image/png,image/webp,application/pdf" required></label>
-     <p class="muted">${tx("Choose one photo or PDF up to 6 MB. Use one PDF for multiple pages.")}</p>`,
-    "Save agreement file", async form => {
-      await put(`/api/agreements/${id}/document`, {file: await dataUrl(byName(form, "file").files[0])});
-      message("Signed agreement saved.");
-      await openAgreement(id);
-    });
+  return `<hr class="divider"><h3>${tx("Signed agreement")}</h3>
+    <p class="muted">${tx("Uploaded on {date}", {date: record.document.uploaded_on})}</p>
+    <div class="actions"><a class="btn" href="${path}" target="_blank" rel="noopener">${tx("View agreement")}</a>
+      ${link("Download agreement", `${path}?download=true`)}</div>`;
 }
 function roomInvoiceTable(invoices) {
   return table(["Invoice", "Tenant", "Period", "Status", ""], invoices.map(item => [
@@ -1172,11 +1716,30 @@ function bindFloorRentDate(settings) {
   });
 }
 
-async function openHandover(id, movingIn) {
-  const [agreement, settings] = await Promise.all([
-    api(`/api/agreements/${id}`), movingIn ? api("/api/settings") : null,
+function depositFields(room) {
+  const value = room?.reported_deposit == null ? "" : amount(room.reported_deposit, room.reported_currency);
+  const format = room?.reported_deposit == null ? 'inputmode="decimal"' : decimalFormat;
+  return row(input("Deposit received", "deposit", value, format),
+    select("Deposit currency", "deposit_currency", currencies, room?.reported_currency || "USD")) +
+    input("Deposit received on", "deposit_on", room ? room.reported_deposit_on || "" : currentDay(), 'type="date"');
+}
+
+function requireDepositDate(form) {
+  const deposit = byName(form, "deposit");
+  const update = () => { byName(form, "deposit_on").required = Number(deposit.value) > 0; };
+  deposit.addEventListener("input", update);
+  update();
+}
+
+async function openHandover(id, movingIn, room = null) {
+  const registered = room?.needs_setup ? room : null;
+  const walkIn = room && !registered;
+  const [agreement, settings, tenants] = await Promise.all([
+    room ? {...room, room: room.id} : api(`/api/agreements/${id}`),
+    movingIn ? api("/api/settings") : null,
+    walkIn ? api("/api/tenants") : null,
   ]);
-  const day = (movingIn && agreement.opening_task?.due_on) || currentDay();
+  const day = registered?.reported_move_in || (movingIn && agreement.opening_task?.due_on) || currentDay();
   const baseRent = movingIn ? floorRentsOn(settings, day)[agreement.floor] : null;
   const rent = movingIn ? row(input("Monthly rent", "rent", baseRent?.rate, decimalFormat),
     select("Rent currency", "rent_currency", currencies, baseRent?.currency || "USD")) +
@@ -1187,26 +1750,49 @@ async function openHandover(id, movingIn) {
     row(select("Payment method", "rent_method", [["cash", "Cash"], ["bank", "Bank transfer"]], "cash"),
       input("Transfer reference", "rent_reference", "", 'maxlength="100"')) +
     `<p class="muted">${tx("Use the rent currency above. The amount is credited to later rent bills.")}</p>`);
-  const task = `<label class="inline"><input type="checkbox" name="staff_handover" checked> ${tx("Add a staff task to hand over keys and check the room")}</label>`;
-  const form = formDialog(`${tr(movingIn ? "Move in" : "Move out")} · ${tr("Room {room}", {room: agreement.room})}`,
+  const task = `<label class="inline"><input type="checkbox" name="staff_handover" ${walkIn ? "" : "checked"}> ${tx("Add a staff task to hand over keys and check the room")}</label>`;
+  const title = walkIn ? "Register tenant" : registered ? "Set up agreement" : movingIn ? "Move in" : "Move out";
+  const form = formDialog(`${tr(title)} · ${tr("Room {room}", {room: agreement.room})}`,
+    (walkIn ? registrationFields(tenants) : "") +
+    (registered ? detail([["Tenant", esc(registered.registered_name)]]) : "") +
     input(movingIn ? "Move-in date" : "Move-out date", movingIn ? "start_on" : "end_on",
-      day, dateFormat) + rent +
+      day, `${dateFormat} max="${currentDay()}"`) + rent +
+    (room ? depositFields(registered) : "") +
+    (registered ? input("Billing begins", "billing_start_on", currentDay(), dateFormat) +
+      `<p class="muted">${tx("Use readings from the billing start date. Leave them blank to use saved staff readings. Earlier months will not be billed.")}</p>` : "") +
     utilityKeys.map(kind => {
       const meter = tr(kind);
-      return scanBox(tr("Photograph {meter} display", {meter}), kind) +
-        input(tr("Confirmed {meter} reading ({unit})", {meter, unit: unit(kind)}), kind, "", movingIn ? 'inputmode="decimal"' : decimalFormat);
+      return input(tr("Confirmed {meter} reading ({unit})", {meter, unit: unit(kind)}), kind, "", movingIn ? 'inputmode="decimal"' : decimalFormat) +
+        meterPhotoBox(kind);
     }).join("") +
-      (movingIn ? `<p class="muted">${tx("Leave a reading blank to use the staff reading saved for the move-in date.")}</p>` + advance + task : ""),
-    movingIn ? "Complete move-in" : "Close agreement", async (form, values) => {
-      values.readings = Object.fromEntries(utilityKeys.map(kind => [kind, {value: values[kind], photo: captures[kind]()}]));
+      (movingIn && !registered ? `<p class="muted">${tx("Leave a reading blank to use the staff reading saved for the move-in date.")}</p>` + advance + task : ""),
+    walkIn ? "Register tenant" : movingIn ? "Complete move-in" : "Close agreement", async (form, values) => {
+      values.readings = Object.fromEntries(utilityKeys.map(kind => {
+        captures[kind](false);
+        return [kind, {value: values[kind]}];
+      }));
       if (movingIn) {
-        values.staff_handover = byName(form, "staff_handover").checked;
+        values.staff_handover = !registered && byName(form, "staff_handover").checked;
         values.use_staff_readings = true;
       }
-      await api(`/api/agreements/${id}/move-${movingIn ? "in" : "out"}`, values);
+      if (walkIn) {
+        collectTenant(values);
+        if (!Number(values.deposit)) values.deposit_on = "";
+        const result = await api(`/api/rooms/${room.id}/register`, values);
+        id = result.id;
+      } else if (registered) {
+        const {registered_tenant: tenant, reported_move_in, reported_deposit, reported_currency, reported_deposit_on} = registered;
+        values.registration = {tenant, reported_move_in, reported_deposit, reported_currency, reported_deposit_on};
+        const result = await api(`/api/room-registrations/${registered.id}/activate`, values);
+        id = result.id;
+      } else {
+        await api(`/api/agreements/${id}/move-${movingIn ? "in" : "out"}`, values);
+      }
       await done(movingIn ? "Move-in bill is ready to print." : "Agreement closed. Review the final invoice and deposit.");
       await openAgreement(id);
     });
+  const collectTenant = walkIn ? bindRegistration(form) : null;
+  if (room) requireDepositDate(form);
   if (movingIn) {
     const rentField = byName(form, "rent");
     const currencyField = byName(form, "rent_currency");
@@ -1220,12 +1806,7 @@ async function openHandover(id, movingIn) {
       currencyField.value = suggested?.currency || "USD";
     });
   }
-  const captures = Object.fromEntries(utilityKeys.map(kind => [kind,
-    capture(form, kind, async (photo, current) => {
-      const result = await api("/api/scan/meter", {photo});
-      return current() ? fillSuggestions(form, kind, result, ` ${unit(kind)}`) : "";
-    })
-  ]));
+  const captures = Object.fromEntries(utilityKeys.map(kind => [kind, captureMeter(form, kind, kind)]));
 }
 async function openServices(id) {
   const path = `/api/agreements/${id}/services`;
@@ -1314,7 +1895,7 @@ async function openSettlement(id) {
   const lease = await api(`/api/agreements/${id}`);
   const bank = [lease.bank.bank, lease.bank.bank_holder, lease.bank.bank_account].filter(Boolean);
   const choices = lease.invoices.filter(invoice => invoice.status === "issued");
-  const form = formDialog("Settle booking deposit", detail([
+  const form = formDialog("Settle deposit", detail([
     ["Deposit remaining", money(lease.held, lease.deposit_currency)],
     ["Bank details", bank.length ? esc(bank.join(" · ")) : tx("No bank details recorded")],
   ]) + row(select("Settlement type", "kind", [["refund", "Refund"], ["deduction", "Agreed deduction"]], "refund"),
@@ -1454,7 +2035,9 @@ function excelView() {
   const preview = imported ? `<hr class="divider"><h3>${tx("Import preview")}</h3>
     ${imported.contactsOnly ? `<p>${tx("This import links tenant records to rooms for agreement setup.")}</p>` : ""}
     ${issues.length ? `<ul class="notice">${issues.map(issue => `<li>${esc(localizeIssue(issue))}</li>`).join("")}</ul>` : ""}
-    ${table(["Room", "Tenant", "Status"], imported.result.preview.map(row => [esc(row.room), esc(row.name), chip(row.status)]), "No tenant rows. The workbook may contain floor assignments only.")}
+    ${table(["Room", "Tenant", "Status", ...(imported.contactsOnly ? ["Reported deposit"] : [])],
+      imported.result.preview.map(row => [esc(row.room), esc(row.name), row.agreement_locked ? tx("Agreement unchanged") : chip(row.status),
+        ...(imported.contactsOnly ? [row.agreement_locked ? "—" : depositPreview(row)] : [])]), "No tenant rows. The workbook may contain floor assignments only.")}
     ${issues.length ? "" : `<div class="actions">${action("Apply import", "apply-excel", {classes: "primary"})}</div>`}` : "";
   const exportForm = `<form id="excel-export">
   ${select("Floor", "floor", [["", "All floors"], ["ground", "Ground floor"], ["upper", "First floor"]], "")}
@@ -1531,11 +2114,143 @@ function settingsView(settings) {
     ]), "No prices have been confirmed.")}`;
   return head("Settings", "Set property details, payment terms, and utility prices.") +
     `<div class="split even">${panel("Property and payment terms", property)}${panel("Utility and fixed fees", prices)}</div>` +
-    panel("Backups", `<p>${tx("Store the backup privately. It includes tenant records, photos and signed agreements.")}</p>`,
+    panel("Backups", `<p>${tx("The backup contains property records, photos and signed agreements. Keep it private.")}</p>`,
       link("Download backup", "/api/backup", "small"));
 }
 
+function accountView(accounts, telegram) {
+  const {account_id, name, username, role} = state.session;
+  const profile = detail([["Name", esc(name)], ["Username", esc(username)], ["Role", tx(accountRoles[role])]]) +
+    `<div class="actions">${action("Change password", "change-password")}${action("Generate personal recovery code", "personal-code")}</div>`;
+  const rows = accounts?.map(account => [
+    esc(account.name), esc(account.username), tx(accountRoles[account.role]),
+    tx(!account.active ? "Disabled" : account.password_set ? "Active" : "Setup pending"),
+    account.id === account_id ? tx("Your account") : `<div class="actions">${account.active
+      ? action("Issue recovery code", "account-code", {id: account.id, classes: "small"}) : ""}
+      ${action(account.active ? "Disable" : "Enable", account.active ? "disable-account" : "enable-account",
+        {id: account.id, classes: "small"})}
+      ${action("Delete account", "delete-account", {id: `${account.id}:${account.username}`, classes: "small negative"})}</div>`,
+  ]);
+  const telegramNote = developer()
+    ? (telegram.linked ? "Send /start in your private bot chat to create staff or owner accounts."
+      : "Link Telegram to create accounts from your private bot chat.")
+    : (telegram.linked ? "Telegram is linked. Tap Recover RoomRent password in your private bot chat if you forget your password."
+      : "Link your Telegram so the bot can send you a code if you forget your password.");
+  const telegramPanel = telegram.available ? panel(developer() ? "Telegram account setup" : "Telegram recovery",
+    `<p>${tx(telegramNote)}</p>`,
+    telegram.linked ? action("Unlink Telegram", "unlink-telegram") : action("Link Telegram", "link-telegram")) : "";
+  return head(developer() ? "Manage accounts" : "My account") + (rows
+    ? panel("RoomRent accounts", table(["Name", "Username", "Role", "Status", "Action"], rows, ""),
+      action("Add account", "add-account", {classes: "primary small", icon: "plus"}))
+    : "") + panel("Sign-in details", profile) + telegramPanel;
+}
+
+function showAccountCode(result, title, instructions) {
+  const content = dialog(title, `<p>${tx(instructions)}</p>${input("Username", "username", result.username, "readonly")}
+    ${input("Recovery or setup code", "code", result.code, 'readonly spellcheck="false"')}`);
+  modal.addEventListener("close", () => {
+    content.querySelector('[name="code"]').value = "";
+    content.querySelector('[name="code"]').setAttribute("value", "");
+  }, {once: true});
+}
+
+function addAccount() {
+  formDialog("Add account",
+    input("Name", "name", "", 'required maxlength="80" autocomplete="off"') +
+    input("Username", "username", "", 'required minlength="3" maxlength="40" autocapitalize="none" spellcheck="false"') +
+    select("Role", "role", [["staff", "Meter staff"], ["owner", "Owner"]], "staff") + currentPassword(),
+    "Create account", async (_, values) => {
+      const result = await api("/api/accounts", values);
+      showAccountCode(result, "Setup code", "Share this code privately with the new account holder. It expires in 24 hours.");
+      await render();
+    });
+}
+
+function changePassword() {
+  formDialog("Change password", currentPassword() + newPasswords(), "Save new password", async (_, values) => {
+    await api("/api/account/password", values);
+    const {username} = state.session;
+    state.session = null;
+    showLogin("sign-in", {username});
+    message("Password saved. Sign in with your new password.");
+  });
+}
+
+function issueRecoveryCode(id) {
+  const personal = id == null;
+  const path = personal ? "/api/account/recovery-code" : `/api/accounts/${id}/recovery-code`;
+  const title = personal ? "Generate personal recovery code" : "Issue recovery code";
+  formDialog(title, `<p>${tx("A new code replaces any unused code for this account.")}</p>` + currentPassword(),
+    "Generate code", async (_, values) => {
+      const result = await api(path, values);
+      showAccountCode(result, "Recovery code", personal
+        ? "Save this code somewhere private. You can use it once within one year."
+        : "Share this code privately with the account holder. It expires in 30 minutes.");
+    });
+}
+
+function linkTelegram() {
+  formDialog("Link Telegram", currentPassword(), "Continue", async (_, values) => {
+    const {link: telegramLink} = await api("/api/account/telegram/link", values);
+    dialog("Link Telegram",
+      `<p>${tx("Open this link in your own Telegram and tap Start. The link expires in 10 minutes.")}</p>
+       <div class="actions"><a class="btn primary" target="_blank" rel="noopener noreferrer" href="${esc(telegramLink)}">${tx("Open Telegram")}</a>
+       ${action("Check connection", "check-telegram")}</div><p class="form-error" role="status" data-telegram-status></p>`);
+  });
+}
+
+async function checkTelegram() {
+  const status = await api("/api/account/telegram");
+  if (status.linked) await done("Telegram is linked.");
+  else {
+    const line = modal.querySelector("[data-telegram-status]");
+    if (line) line.textContent = tr("Waiting for Telegram. Tap Start in the bot chat, then check again.");
+  }
+}
+
+function unlinkTelegram() {
+  formDialog("Unlink Telegram", currentPassword(), "Unlink Telegram", async (_, values) => {
+    await api("/api/account/telegram/unlink", values);
+    await done("Telegram is unlinked.");
+  });
+}
+
+function setAccountActive(id, active) {
+  const caption = active ? "Enable account" : "Disable account";
+  const text = active ? "This account can sign in again after it has a password."
+    : "This signs the account out on all devices and cancels any unused code.";
+  formDialog(caption, `<p>${tx(text)}</p>` + currentPassword(), caption, async (_, values) => {
+    await put(`/api/accounts/${id}/status`, {...values, active});
+    await done(active ? "Account enabled." : "Account disabled.");
+  });
+}
+
+function deleteAccount(key) {
+  const [id, username] = key.split(":");
+  const body = `<p>${tx("Permanently delete {username}? Their sessions and recovery codes will end. Property records stay in RoomRent.", {username})}</p>` +
+    input("Confirm username", "username", "", 'required maxlength="40" autocomplete="off" autocapitalize="none" spellcheck="false"') +
+    currentPassword();
+  const form = formDialog("Delete account", body, "Delete account", async (_, values) => {
+    await api(`/api/accounts/${id}`, values, "DELETE");
+    await done("Account deleted.");
+  });
+  form.querySelector('[type="submit"]').classList.replace("primary", "negative");
+}
+
 const handlers = {
+  "set-up-account": () => showLogin("setup", {username: formValues(root.querySelector("#login-form")).username}),
+  "forgot-password": () => showLogin("recovery", {username: formValues(root.querySelector("#login-form")).username}),
+  "back-to-login": () => showLogin("sign-in", {username: formValues(root.querySelector("#login-form")).username}),
+  "add-account": addAccount,
+  "change-password": changePassword,
+  "personal-code": () => issueRecoveryCode(),
+  "account-code": issueRecoveryCode,
+  "link-telegram": linkTelegram,
+  "check-telegram": checkTelegram,
+  "unlink-telegram": unlinkTelegram,
+  "disable-account": id => setAccountActive(id, false),
+  "enable-account": id => setAccountActive(id, true),
+  "delete-account": (_, key) => deleteAccount(key),
   logout: async () => {
     await api("/api/logout", {});
     Object.assign(state, {session: null, excel: null, meterImport: null, tenantImport: null,
@@ -1551,10 +2266,8 @@ const handlers = {
   room: (id, key) => openRoom(key),
   "room-history": (_, room) => openRoomHistory(room),
   tenant: id => openTenant(id),
-  book: (id, key) => openBooking(key),
-  "book-new-tenant": (_, room) => openTenant(null, room ?? ""),
+  "register-room": (_, room) => openRegistration(room),
   agreement: openAgreement,
-  "upload-agreement": uploadAgreement,
   services: openServices,
   "move-in": id => openHandover(id, true),
   "opening-request": requestOpeningReadings,
@@ -1642,6 +2355,20 @@ document.addEventListener("click", async event => {
     await handler(Number(button.dataset.id) || null, button.dataset.id);
   } catch (error) { message(error.message); }
 });
+root.addEventListener("click", event => {
+  const link = event.target.closest("[data-month-report]");
+  if (!link) return;
+  // Read the live inputs because the screen totals may still be refreshing.
+  const report = link.dataset.monthReport;
+  const accounting = report === "profit-loss";
+  const month = root.querySelector(accounting ? "#accounting-month" : "#reading-month");
+  const rate = accounting ? root.querySelector("#profit-loss-rate") : null;
+  if (!month.reportValidity() || (rate && !rate.reportValidity())) {
+    event.preventDefault();
+    return;
+  }
+  link.href = monthlyPrintUrl(report, month.value || currentDay().slice(0, 7), rate?.value);
+});
 root.addEventListener("change", event => {
   const field = event.target;
   if (field.form?.id === "tenant-workbook-import" && field.name === "file") {
@@ -1654,11 +2381,8 @@ root.addEventListener("change", event => {
     if (state.session) {
       render().then(() => root.querySelector("#language-select")?.focus()).catch(error => message(error.message));
     } else {
-      const previous = formValues(root.querySelector("#login-form"));
-      showLogin();
       const form = root.querySelector("#login-form");
-      byName(form, "role").value = previous.role;
-      byName(form, "password").value = previous.password;
+      showLogin(form.dataset.mode, {...formValues(form), invited: form.dataset.invited === "true"});
       root.querySelector("#language-select")?.focus();
     }
     return;
@@ -1686,6 +2410,12 @@ root.addEventListener("change", event => {
   if (field.id === "accounting-month") {
     if (field.value && !field.validity.valid) return;
     state.accountingMonth = field.value;
+    render().catch(error => message(error.message));
+    return;
+  }
+  if (field.id === "profit-loss-rate") {
+    if (!field.validity.valid) return;
+    state.khrPerUsd = field.value;
     render().catch(error => message(error.message));
     return;
   }
@@ -1761,4 +2491,4 @@ root.addEventListener("submit", async event => {
 });
 
 document.querySelector(".loading").textContent = tr("Opening RoomRent…");
-openSession().catch(() => showLogin());
+if (!openPasswordLink()) openSession().catch(() => showLogin());

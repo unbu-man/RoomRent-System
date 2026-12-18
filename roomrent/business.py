@@ -73,16 +73,18 @@ def owner_actions(db, day, overdue):
     return {"overdue": overdue, "readings": missing_readings, "refunds": refunds, "staff": staff}
 
 
-def room_list(db):
+def room_list(db, room_id=None):
     return many(db, """
         SELECT r.id, r.floor, COALESCE(l.state, 'vacant') AS state,
                l.id AS lease, l.start_on, l.billing_day, l.rent, l.rent_currency,
                t.name AS tenant, rg.tenant AS registered_tenant, rt.name AS registered_name,
-               rg.reported_move_in, (l.id IS NULL AND rg.tenant IS NOT NULL) AS needs_setup
+               rg.reported_move_in, rg.reported_deposit, rg.reported_currency, rg.reported_deposit_on,
+               (l.id IS NULL AND rg.tenant IS NOT NULL) AS needs_setup
         FROM rooms r LEFT JOIN leases l ON l.room=r.id AND l.state IN ('active','reserved')
         LEFT JOIN tenants t ON l.tenant=t.id LEFT JOIN room_registrations rg ON rg.room=r.id
-        LEFT JOIN tenants rt ON rg.tenant=rt.id ORDER BY r.id
-    """)
+        LEFT JOIN tenants rt ON rg.tenant=rt.id
+        WHERE (? IS NULL OR r.id=?) ORDER BY r.id
+    """, (room_id, room_id))
 
 
 def set_floors(db, data):
@@ -142,6 +144,29 @@ def meter_list(db):
     """)
 
 
+def monthly_meter_report(db, month):
+    first = calendar_date(f"{month}-01", "Reading month", future=True)
+    last = first.replace(day=calendar.monthrange(first.year, first.month)[1])
+    rows = many(db, """
+        WITH room_meters AS (
+            SELECT DISTINCT room,kind FROM meters
+            WHERE (installed_on IS NULL OR installed_on<=?) AND (retired_on IS NULL OR retired_on>=?)
+        ), monthly_readings AS (
+            SELECT m.room,m.kind,r.value,r.on_date,
+                   ROW_NUMBER() OVER (PARTITION BY m.room,m.kind ORDER BY r.on_date DESC,r.id DESC) AS newest
+            FROM readings r JOIN meters m ON m.id=r.meter WHERE r.on_date BETWEEN ? AND ?
+        )
+        SELECT m.room,m.kind,r.value,r.on_date
+        FROM room_meters m LEFT JOIN monthly_readings r ON r.room=m.room AND r.kind=m.kind AND r.newest=1
+        ORDER BY m.room,m.kind
+    """, (last.isoformat(), first.isoformat(), first.isoformat(), last.isoformat()))
+    rooms = {}
+    for row in rows:
+        rooms.setdefault(row["room"], {})[row["kind"]] = {"value": row["value"], "on_date": row["on_date"]}
+    return {"month": month, "recorded": sum(row["on_date"] is not None for row in rows),
+            "total": len(rows), "rooms": rooms}
+
+
 def record_reading(db, meter_id, reading_date, value, user, purpose="daily", lease=None, photo=None):
     meter = require(one(db, "SELECT * FROM meters WHERE id=?", (meter_id,)), "Meter not found.")
     raw = decimal_value(value, "Meter reading")
@@ -162,11 +187,14 @@ def record_reading(db, meter_id, reading_date, value, user, purpose="daily", lea
         raise FormError("This reading is below an earlier reading. Check the photo or record a meter replacement.")
     if later and Decimal(later["value"]) < raw:
         raise FormError("This reading exceeds a later saved reading. Check the date and value.")
-    return add(db, """
+    reading = add(db, """
         INSERT INTO readings(meter,on_date,value,cumulative,purpose,lease,photo,recorded_by,saved_at)
         VALUES (?,?,?,?,?,?,?,?,?)
     """, (meter_id, on, as_text(raw), as_text(raw + Decimal(meter["offset"])),
           purpose, lease, photo, user, utc_now()))
+    if purpose == "daily":
+        complete_reading_tasks(db, meter["room"], on, user)
+    return reading
 
 
 def save_daily(db, data, user):
@@ -222,6 +250,27 @@ def create_booking(db, data):
     return agreement
 
 
+def register_move_in(db, room, data, user):
+    """Create the tenant (if needed), occupancy and bill in one write transaction."""
+    current = require(next(iter(room_list(db, room)), None), "Room not found.")
+    if current["state"] != "vacant" or current["needs_setup"]:
+        raise FormError("This room is no longer vacant. Refresh the room list.")
+    tenant = data.get("tenant")
+    profile = data.get("new_tenant")
+    if tenant not in (None, "") and profile is not None:
+        raise FormError("Choose an existing tenant or enter a new tenant, not both.")
+    if tenant in (None, ""):
+        tenant = save_tenant(db, payload(profile))
+    start = calendar_date(data.get("start_on"), "Move-in date").isoformat()
+    # Reuse the lease and deposit checks. The intermediate state is never
+    # committed: even an invalid opening reading rolls back the whole visit.
+    lease_id = create_booking(db, {
+        **data, "room": room, "tenant": tenant, "booked_on": start,
+    })
+    move_in(db, lease_id, {**data, "billing_start_on": start, "use_staff_readings": True}, user)
+    return lease_id
+
+
 def lease_meter(db, room, kind, day, *, required=True):
     on = day.isoformat()
     meter = one(db, """
@@ -273,6 +322,8 @@ def move_in(db, lease_id, data, user):
     """, (start.isoformat(), billing_start.isoformat(), rent, currency, billing or config["billing_day"] or start.day, lease_id))
     record_move_in_bill(db, lease_id, data)
     tasks.close_meter_requests(db, lease_id, "done", user, day=billing_start.isoformat(), opening=True)
+    if data.get("staff_handover") is True:
+        tasks.create_task(db, {"kind": "handover", "room": lease["room"], "due_on": today().isoformat()})
 
 
 def move_in_snapshot(db, lease):
@@ -389,8 +440,9 @@ def monthly_readings(db, month):
     """, month_bounds)}
     result = []
     for lease in many(db, """
-        SELECT l.id,l.room,l.billing_day,l.billing_start_on,l.end_on,r.floor FROM leases l
-        JOIN rooms r ON r.id=l.room WHERE l.state IN ('active','closed')
+        SELECT l.id,l.room,l.start_on,l.billing_day,l.billing_start_on,l.end_on,r.floor,t.name AS tenant
+        FROM leases l JOIN rooms r ON r.id=l.room JOIN tenants t ON t.id=l.tenant
+        WHERE l.state IN ('active','closed')
         AND l.billing_start_on<=? AND (l.end_on IS NULL OR l.end_on>?)
         ORDER BY l.room,l.id
     """, (month_bounds[1], month_bounds[0])):
@@ -407,6 +459,7 @@ def monthly_readings(db, month):
                     meter = lease_meter(db, lease["room"], kind, end, required=False)
                     meters.append({"id": meter["id"] if meter else None, "kind": kind, "value": None})
             result.append({"lease": lease["id"], "room": lease["room"], "floor": lease["floor"], "on_date": day,
+                           "tenant": lease["tenant"], "start_on": lease["start_on"],
                            "task": open_tasks.get((lease["id"], day)), "meters": meters})
     return {"month": month, "rooms": sorted(result, key=lambda item: (item["on_date"], item["room"]))}
 
@@ -580,6 +633,15 @@ def daily_boundary(db, room, kind, day):
         WHERE m.room=? AND m.kind=? AND r.on_date=? AND r.purpose IN ('daily','installed')
         ORDER BY r.id DESC LIMIT 1
     """, (room, kind, day))
+
+
+def complete_reading_tasks(db, room, day, user):
+    open_tasks = many(db, """
+        SELECT id FROM staff_tasks WHERE state='open' AND due_on=? AND room=? AND kind='meter'
+    """, (day, room))
+    if open_tasks and all(daily_boundary(db, room, kind, day) for kind in UTILITIES):
+        for task in open_tasks:
+            tasks.finish_task(db, task["id"], "done", user)
 
 
 def current_services(db, lease):
@@ -771,7 +833,7 @@ def invoice_detail(db, invoice):
     return answer
 
 
-def issue_invoice(db, invoice_id):
+def issue_invoice(db, invoice_id, actor="owner"):
     invoice = invoice_by_id(db, invoice_id)
     if invoice["status"] != "draft":
         raise FormError("Only a draft invoice can be issued.")
@@ -787,7 +849,7 @@ def issue_invoice(db, invoice_id):
         UPDATE invoices SET status='issued',issued_on=?,due_on=?,snapshot=?,
             number=(SELECT COALESCE(MAX(number),0)+1 FROM invoices) WHERE id=?
     """, (issued.isoformat(), due.isoformat(), encode(built), invoice_id))
-    tasks.close_meter_requests(db, invoice["lease"], "done", "owner", invoice=invoice_id)
+    tasks.close_meter_requests(db, invoice["lease"], "done", actor, invoice=invoice_id)
 
 
 def void_invoice(db, invoice_id, data):
@@ -896,7 +958,7 @@ def update_reading(db, reading_id, data, user):
     """, (reading["meter"], reading["on_date"], reading_id))
     if (older and value < Decimal(older["value"])) or (newer and value > Decimal(newer["value"])):
         raise FormError("The corrected value must fall between surrounding readings.")
-    photo = save_photo(db, data.get("photo"), "meter") or reading["photo"]
+    photo = reading["photo"]  # Keep historical evidence, never persist new meter images.
     meter = one(db, "SELECT offset FROM meters WHERE id=?", (reading["meter"],))
     db.execute("""
         INSERT INTO reading_corrections(reading,old_value,old_photo,reason,corrected_by,corrected_at)

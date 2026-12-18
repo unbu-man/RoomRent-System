@@ -31,7 +31,9 @@ small,.muted { color: var(--muted) }
 .sidebar nav hr { border: 0; border-top: 1px solid #416454; width: calc(100% - 16px); margin: 10px 8px }
 .sidebar footer { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 14px 7px 0; border-top: 1px solid #355145 }
 .sidebar footer small { color: #c2d4c7 }
-.sidebar footer button { color: #eff8f1; border: 0; background: none; padding: 10px }
+.sidebar footer button,.sidebar .account-link { color: #eff8f1; border: 0; background: none; padding: 10px }
+.sidebar .account-link { border-radius: 9px; text-decoration: none }
+.sidebar .account-link:hover,.sidebar .account-link[aria-current=page] { background: #294a3d }
 .language-select { width: auto; max-width: 100%; font-size: 13px }
 .sidebar .language-select { display: block; margin-top: 4px; color: #eff8f1; background: #294a3d; border-color: #567665 }
 .login-heading { display: flex; align-items: start; justify-content: space-between; gap: 8px }
@@ -60,6 +62,8 @@ small,.muted { color: var(--muted) }
 .metric { padding: 15px 16px }
 .metric span { color: var(--muted); font-weight: 650; font-size: 12px }
 .metric strong { font-size: 26px; display: block; margin-top: 5px; letter-spacing: -.05em; line-height: 1.2; overflow-wrap: anywhere }
+.meter-report-controls { display: grid; gap: 7px; margin-top: 9px; }
+.meter-report-controls input { min-width: 0; }
 .panel { padding: 16px 18px; margin-bottom: 16px }
 .panel > header { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 14px }
 .panel > header p,.panel > header h2 { margin-bottom: 0 }
@@ -78,6 +82,8 @@ small,.muted { color: var(--muted) }
 .room-card-heading { display: flex; gap: 4px 8px; align-items: baseline; justify-content: space-between; flex-wrap: wrap }
 .room-card .status { white-space: normal; overflow-wrap: anywhere }
 .room-tenant { font-weight: 550; line-height: 1.45; overflow-wrap: anywhere }
+.room-move-in { color: var(--muted); font-size: 12px; line-height: 1.4 }
+.room-move-in time { display: block; white-space: nowrap }
 .room-filters input { flex: 1 1 12rem; min-width: 0 }
 .room-floor { margin: 15px 0 7px; font-weight: 650; color: var(--muted); font-size: 12px }
 .status { border-radius: 5px; display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; font-weight: 650; font-size: 11px; background: #edf0ed; color: #465a50; white-space: nowrap }
@@ -93,8 +99,14 @@ small,.muted { color: var(--muted) }
 .expense-totals .metric strong { font-size: clamp(16px, 3vw, 23px) }
 .expense-note { display: block; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 28ch; color: var(--muted) }
 .bill-filters input { flex: 1; width: 16rem; min-width: min(100%, 14rem) }
-.bill-dates { align-items: flex-end; margin-bottom: 0 }
-.bill-dates label { min-width: 0 }
+.report-month-label { margin-bottom: 5px }
+/* Also match older report rows where the month input is inside its label. */
+.report-filters,.filters:has(> [data-month-report]) { align-items: flex-end }
+.report-filters > label,.filters:has(> [data-month-report]) > label { margin-bottom: 0 }
+.report-filters input,.filters.report-filters > .btn,
+.filters:has(> [data-month-report]) :is(input,.btn) { min-height: 44px }
+.report-filters > input { font-weight: 650; min-width: 0 }
+.bill-dates { margin-bottom: 0 }
 .bill-date-help { margin: 6px 0 14px; font-size: 12px }
 .bill-month { color: var(--muted); font-size: 14px; margin: 16px 0 6px }
 .bill-row { display: grid; grid-template-columns: minmax(0,1.6fr) minmax(110px,1fr) auto; align-items: center; gap: 10px 14px; padding: 12px 3px; border-top: 1px solid var(--line); overflow-wrap: anywhere }
@@ -137,8 +149,33 @@ form .form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-
 .scan-zone { background: #f1f6f0; border: 1px dashed #a9c4ae; padding: 11px; border-radius: 9px; margin-bottom: 11px }
 .scan-zone .photo-preview { display: block; max-width: 100%; max-height: 160px; margin-top: 8px; border-radius: 8px }
 .scan-zone small { display: block }
+.photo-actions { margin-bottom: 6px }
+.photo-picker { position: relative; margin: 0; min-height: 44px }
+.photo-picker input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer }
+.photo-picker:focus-within { outline: 2px solid var(--green); outline-offset: 2px }
+.meter-scan .meter-scan-note { margin: 6px 0; line-height: 1.45 }
+.meter-scan button { min-height: 40px; white-space: normal }
+.meter-window-stage { position: relative }
+.meter-window-view { max-height: min(48vh, 480px); overflow: auto; border-radius: 10px; background: #19251e }
+.meter-window-view canvas { display: block; width: 100%; height: auto; cursor: crosshair }
+.meter-scan-guide { pointer-events: none; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+                    width: 76%; height: min(50%, 64px); min-height: 22px; border: 2px solid #64ef8d;
+                    border-radius: 6px; box-shadow: 0 0 0 1px #10291e }
+.meter-detection { display: grid; gap: 10px; margin-top: 8px; min-width: 0 }
+.meter-preview-frame { min-width: 0; padding: 8px 10px 10px; border-radius: 10px; background: #192b25; color: #eef8f0 }
+.meter-preview-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px }
+.meter-preview-heading .btn { background: #294a3d; border-color: #547263; color: #eef8f0 }
+.meter-preview-heading .btn:hover { background: #355548 }
+.meter-crop-view { border: 2px solid #64ef8d; background: #101c16 }
+.meter-window-preview { display: block; width: 100%; height: auto; max-width: none }
+.meter-scan [data-manual-reading]:not(:empty) { margin-top: 10px }
+.meter-result { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px }
+.meter-suggestion { display: grid; gap: 2px; min-width: 0; color: var(--green) }
+.meter-suggestion span { color: var(--muted); font-size: 12px }
+.meter-suggestion strong { font-size: clamp(1.35rem, 5vw, 1.8rem); font-variant-numeric: tabular-nums;
+                           line-height: 1.25; letter-spacing: .045em; overflow-wrap: anywhere }
 .record-photo { max-height: 120px; border-radius: 5px; background: #f3f6f3 }
-dialog { width: min(660px,calc(100vw - 26px)); max-height: calc(100dvh - 28px); border: 1px solid var(--line); border-radius: 14px; padding: 0; color: var(--ink); background: white }
+dialog { width: min(660px,calc(100vw - 26px)); max-height: calc(100vh - 28px); max-height: calc(100dvh - 28px); border: 1px solid var(--line); border-radius: 14px; padding: 0; color: var(--ink); background: white }
 dialog.wide { width: min(950px,calc(100vw - 26px)) }
 dialog::backdrop { background: #14282099 }
 .dialog-head { display: flex; justify-content: space-between; align-items: center; padding: 14px 16px; border-bottom: 1px solid var(--line); background: #f7faf6 }
@@ -156,6 +193,7 @@ dt { color: var(--muted) } dd { margin: 0; overflow-wrap: anywhere }
 .login-card { width: min(430px,100%); background: white; padding: 30px; border: 1px solid var(--line); border-radius: 17px }
 .login-card .mark { margin-bottom: 20px; width: 49px; height: 49px }
 .login-card .btn { width: 100% }
+.login-card .btn + .btn { margin-top: 8px; white-space: normal }
 :lang(km) h1,:lang(km) h2,:lang(km) h3 { letter-spacing: normal; line-height: 1.6 }
 :lang(km) .sidebar nav a,:lang(km) .btn { white-space: normal }
 :lang(km) .btn { max-width: 100% }
@@ -194,10 +232,23 @@ dt { color: var(--muted) } dd { margin: 0; overflow-wrap: anywhere }
   .bill-row .actions { grid-column: 1/-1; justify-content: flex-start }
   .btn.small,.dialog-head button { min-height: 42px }
   input,select { font-size: 16px }
+  .meter-reading-form input:not([type=checkbox]),.meter-reading-form select { min-width: 0; max-width: 100%; min-height: 44px }
+  .meter-scan .btn { min-height: 44px; min-width: 0; white-space: normal }
+  .meter-scan .photo-picker { flex: 1 1 7.5rem }
+  dialog:has(.meter-reading-form) { scroll-padding-bottom: 116px; overscroll-behavior: contain }
+  .meter-reading-form .form-actions {
+    position: sticky; bottom: 0; z-index: 1; display: grid; grid-template-columns: repeat(2,minmax(0,1fr));
+    background: var(--surface); border-top: 1px solid var(--line); margin-inline: -16px; padding: 8px 16px;
+  }
+  .meter-reading-form .form-actions .btn { min-width: 0; min-height: 44px; white-space: normal }
+  .meter-reading-form .form-actions [value=next] { grid-column: 1/-1 }
 }
 @media(max-width: 410px) {
   form .row,form .row.three { grid-template-columns: minmax(0,1fr); gap: 0 }
   form .form-actions { flex-wrap: wrap }
+}
+@media(min-width: 360px) and (max-width: 410px) {
+  form.meter-reading-form .row { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px }
 }
 
 [hidden] { display: none !important }

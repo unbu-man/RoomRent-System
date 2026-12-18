@@ -7,7 +7,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends \
-        chromium fonts-khmeros fonts-noto-core tesseract-ocr tesseract-ocr-eng tesseract-ocr-khm tzdata \
+        chromium fonts-khmeros fonts-noto-core libgl1 libglib2.0-0t64 tesseract-ocr tesseract-ocr-eng tesseract-ocr-khm tzdata \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --create-home roomrent \
     && install -m 0700 -o roomrent -g roomrent -d /var/lib/roomrent
@@ -20,4 +20,4 @@ COPY roomrent ./roomrent
 
 USER roomrent
 EXPOSE 8000
-CMD ["python", "-m", "uvicorn", "roomrent.app:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["sh", "-c", "exec python -m uvicorn roomrent.app:app --host 0.0.0.0 --port ${PORT:-8000}"]

@@ -10,6 +10,8 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from . import postgres
+
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 CAMBODIA = ZoneInfo("Asia/Phnom_Penh")
@@ -37,6 +39,10 @@ def db_path():
 
 @contextmanager
 def database(write=False):
+    if postgres.enabled():
+        with postgres.database(write=write) as db:
+            yield db
+        return
     path = db_path()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     db = sqlite3.connect(path)
@@ -54,12 +60,60 @@ def database(write=False):
         db.close()
 
 
+def migrate_accounts(db):
+    account_schema = "SELECT sql FROM sqlite_schema WHERE name='accounts' AND type='table'"
+    required = ("'developer'", "AUTOINCREMENT")
+    definition = db.execute(account_schema).fetchone()["sql"]
+    if all(term in definition for term in required):
+        return
+    db.execute("PRAGMA foreign_keys = OFF")
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        definition = db.execute(account_schema).fetchone()["sql"]
+        if not all(term in definition for term in required):
+            db.execute("""
+                CREATE TABLE accounts_new (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    username TEXT NOT NULL UNIQUE,
+                    name TEXT NOT NULL,
+                    role TEXT NOT NULL CHECK (role IN ('owner', 'staff', 'developer')),
+                    password_salt BLOB,
+                    password_hash BLOB,
+                    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+                    recovery_hash TEXT,
+                    recovery_expires INTEGER
+                )
+            """)
+            db.execute("""
+                INSERT INTO accounts_new(id,username,name,role,password_salt,password_hash,active,recovery_hash,recovery_expires)
+                SELECT id,username,name,role,password_salt,password_hash,active,recovery_hash,recovery_expires FROM accounts
+            """)
+            db.execute("DROP TABLE accounts")
+            db.execute("ALTER TABLE accounts_new RENAME TO accounts")
+            if db.execute("PRAGMA foreign_key_check").fetchone():
+                raise sqlite3.IntegrityError("Account migration failed the foreign key check.")
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.execute("PRAGMA foreign_keys = ON")
+
+
 def initialize():
+    if postgres.enabled():
+        postgres.initialize()
+        return
     with database() as db:
         os.chmod(db_path(), 0o600)
         db.execute("PRAGMA journal_mode = WAL")
         db.executescript(Path(__file__).with_name("schema.sql").read_text())
+        migrate_accounts(db)
         db.execute("BEGIN IMMEDIATE")
+        columns = {column["name"] for column in db.execute("PRAGMA table_info(room_registrations)")}
+        for field, kind in (("reported_deposit", "INTEGER"), ("reported_currency", "TEXT"), ("reported_deposit_on", "TEXT")):
+            if field not in columns:
+                db.execute(f"ALTER TABLE room_registrations ADD COLUMN {field} {kind}")
         if "gender" not in {column["name"] for column in db.execute("PRAGMA table_info(tenants)")}:
             db.execute("ALTER TABLE tenants ADD COLUMN gender TEXT NOT NULL DEFAULT ''")
         if "payment_qr_label" not in {column["name"] for column in db.execute("PRAGMA table_info(configuration)")}:
@@ -67,6 +121,10 @@ def initialize():
         if "number" not in {column["name"] for column in db.execute("PRAGMA table_info(invoices)")}:
             db.execute("ALTER TABLE invoices ADD COLUMN number INTEGER CHECK (number > 0)")
             db.execute("UPDATE invoices SET number=id WHERE status IN ('issued','void')")
+        if "account_id" not in {column["name"] for column in db.execute("PRAGMA table_info(sessions)")}:
+            db.execute("DELETE FROM sessions")
+            db.execute("ALTER TABLE sessions ADD COLUMN account_id INTEGER REFERENCES accounts")
+        db.execute("CREATE INDEX IF NOT EXISTS sessions_by_account ON sessions(account_id)")
         db.execute("CREATE UNIQUE INDEX IF NOT EXISTS issued_invoice_number ON invoices(number)")
         db.executemany(
             "INSERT OR IGNORE INTO rooms(id) VALUES (?)",
@@ -217,7 +275,7 @@ def photo_bytes(value, *, lossless=False):
 
 
 def save_photo(db, value, kind):
-    if not value:
+    if not value or kind == "meter":
         return None
     return add(db, "INSERT INTO photos(kind, jpg) VALUES (?, ?)",
                (kind, photo_bytes(value, lossless=kind == "payment_qr")))

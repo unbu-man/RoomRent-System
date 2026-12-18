@@ -1,4 +1,11 @@
-from .store import CURRENCIES, FormError, add, calendar_date, choice, clean, integer, many, minor_units, one, require
+import json
+from datetime import date, timedelta
+from decimal import Decimal
+
+from .store import (
+    CHARGES, CURRENCIES, FormError, add, as_text, calendar_date, choice, clean, decimal_value,
+    integer, many, minor_units, one, require, rounded_minor,
+)
 
 
 def month_number(value, label):
@@ -11,7 +18,7 @@ def month_text(number):
     return f"{year:04}-{month + 1:02}"
 
 
-def expenses_for_month(db, month):
+def expenses_for_month(db, month, khr_per_usd=None):
     index = month_number(month, "Reporting month")
     covered = dict.fromkeys(CURRENCIES, 0)
     paid = dict.fromkeys(CURRENCIES, 0)
@@ -31,8 +38,45 @@ def expenses_for_month(db, month):
         row["paid_this_month"] = amount if row["paid_on"] and row["paid_on"][:7] == month else 0
         covered[currency] += row["covered_this_month"]
         paid[currency] += row["paid_this_month"]
+    next_month = month_text(index + 1)
     return {"month": month, "covered": covered, "paid": paid, "expenses": rows,
-            "cash": cash_for_month(db, month, month_text(index + 1), paid)}
+            "cash": cash_for_month(db, month, next_month, paid),
+            "profit_loss": profit_loss(db, month, next_month, covered, khr_per_usd)}
+
+
+def profit_loss(db, month, next_month, expenses, khr_per_usd):
+    first, last = date.fromisoformat(f"{month}-01"), date.fromisoformat(f"{next_month}-01")
+    revenue = {kind: dict.fromkeys(CURRENCIES, 0) for kind in ("rent", *CHARGES)}
+    drafts = 0
+    for invoice in many(db, """
+        SELECT period_start,period_end,status,snapshot FROM invoices
+        WHERE status IN ('issued','draft') AND period_start<? AND period_end>=?
+    """, (last.isoformat(), first.isoformat())):
+        start = date.fromisoformat(invoice["period_start"])
+        end = max(date.fromisoformat(invoice["period_end"]), start + timedelta(days=1))
+        overlap_start = max(start, first)
+        days_in_month = (min(end, last) - overlap_start).days
+        if days_in_month <= 0:
+            continue
+        if invoice["status"] == "draft":
+            drafts += 1
+            continue
+        offset = (overlap_start - start).days
+        for line in json.loads(invoice["snapshot"])["lines"]:
+            # Assign leftover minor units to the first days so monthly shares add up to the invoice.
+            daily, remainder = divmod(line["amount"], (end - start).days)
+            share = daily * days_in_month + min(days_in_month, max(0, remainder - offset))
+            revenue[line["kind"]][line["currency"]] += share
+    income = {currency: sum(amounts[currency] for amounts in revenue.values()) for currency in CURRENCIES}
+    net = {currency: income[currency] - expenses[currency] for currency in CURRENCIES}
+    report = {"revenue": revenue, "income": income, "expenses": expenses, "net": net, "drafts": drafts}
+    if khr_per_usd not in (None, ""):
+        rate = decimal_value(khr_per_usd, "KHR per USD", 2)
+        if not rate:
+            raise FormError("Enter an exchange rate greater than zero.")
+        report["khr_per_usd"] = as_text(rate)
+        report["net_usd"] = rounded_minor(Decimal(net["USD"]) / 100 + Decimal(net["KHR"]) / rate, "USD")
+    return report
 
 
 def cash_for_month(db, month, next_month, expenses):

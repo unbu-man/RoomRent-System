@@ -50,7 +50,10 @@ CREATE TABLE IF NOT EXISTS agreement_documents (
 CREATE TABLE IF NOT EXISTS room_registrations (
     room TEXT PRIMARY KEY REFERENCES rooms,
     tenant INTEGER NOT NULL REFERENCES tenants,
-    reported_move_in TEXT
+    reported_move_in TEXT,
+    reported_deposit INTEGER,
+    reported_currency TEXT,
+    reported_deposit_on TEXT
 );
 
 CREATE TABLE IF NOT EXISTS meters (
@@ -148,11 +151,65 @@ CREATE TABLE IF NOT EXISTS settlements (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS refund_bank_reference ON settlements(reference)
     WHERE reference <> '' AND kind = 'refund' AND method = 'bank';
+CREATE TABLE IF NOT EXISTS accounts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('owner', 'staff', 'developer')),
+    password_salt BLOB,
+    password_hash BLOB,
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    recovery_hash TEXT,
+    recovery_expires INTEGER
+);
+CREATE TABLE IF NOT EXISTS telegram_account_pairings (
+    account_id INTEGER PRIMARY KEY REFERENCES accounts,
+    bot_key TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS telegram_account_links (
+    account_id INTEGER PRIMARY KEY REFERENCES accounts,
+    bot_key TEXT NOT NULL,
+    chat_id INTEGER NOT NULL,
+    code_hash TEXT,
+    expires_at INTEGER,
+    last_requested INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(bot_key, chat_id)
+);
+CREATE TABLE IF NOT EXISTS telegram_staff_groups (
+    bot_key TEXT NOT NULL,
+    chat_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    PRIMARY KEY(bot_key, chat_id)
+);
+CREATE TABLE IF NOT EXISTS telegram_bot_settings (
+    bot_key TEXT PRIMARY KEY,
+    app_origin TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS telegram_room_records (
+    account_id INTEGER PRIMARY KEY REFERENCES telegram_account_links(account_id) ON DELETE CASCADE,
+    progress TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS telegram_account_creation (
+    account_id INTEGER PRIMARY KEY REFERENCES telegram_account_links ON DELETE CASCADE,
+    role TEXT NOT NULL CHECK (role IN ('owner', 'staff')),
+    expires_at INTEGER NOT NULL,
+    username TEXT,
+    name TEXT
+);
+CREATE TABLE IF NOT EXISTS telegram_account_deletion (
+    account_id INTEGER PRIMARY KEY REFERENCES telegram_account_links(account_id) ON DELETE CASCADE,
+    target_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    nonce TEXT NOT NULL,
+    expires_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS sessions (
     token TEXT PRIMARY KEY,
     role TEXT NOT NULL,
     csrf TEXT NOT NULL,
-    expires_at INTEGER NOT NULL
+    expires_at INTEGER NOT NULL,
+    account_id INTEGER NOT NULL REFERENCES accounts
 );
 CREATE TABLE IF NOT EXISTS reading_corrections (
     id INTEGER PRIMARY KEY,
@@ -210,6 +267,31 @@ CREATE TABLE IF NOT EXISTS meter_requests (
     lease INTEGER NOT NULL REFERENCES leases,
     invoice INTEGER REFERENCES invoices
 );
+CREATE TABLE IF NOT EXISTS telegram_meter_drafts (
+    task INTEGER PRIMARY KEY REFERENCES meter_requests(task) ON DELETE CASCADE,
+    collector INTEGER NOT NULL REFERENCES telegram_account_links(account_id) ON DELETE CASCADE,
+    bot_key TEXT NOT NULL,
+    chat_id INTEGER NOT NULL,
+    prompt BIGINT,
+    progress TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS telegram_meter_batches (
+    bot_key TEXT NOT NULL,
+    chat_id BIGINT NOT NULL,
+    collector BIGINT REFERENCES telegram_account_links(account_id) ON DELETE CASCADE,
+    day TEXT NOT NULL,
+    progress TEXT NOT NULL,
+    PRIMARY KEY (bot_key, chat_id)
+);
+CREATE TABLE IF NOT EXISTS telegram_meter_tests (
+    task TEXT PRIMARY KEY,
+    collector BIGINT REFERENCES telegram_account_links(account_id) ON DELETE CASCADE,
+    bot_key TEXT NOT NULL,
+    chat_id BIGINT NOT NULL,
+    test_day TEXT NOT NULL,
+    prompt BIGINT,
+    progress TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS invoice_template (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     monthly_title TEXT NOT NULL DEFAULT 'វិក្កយបត្រលេខ',
@@ -227,4 +309,20 @@ CREATE TABLE IF NOT EXISTS expenses (
     months INTEGER NOT NULL CHECK (months > 0),
     paid_on TEXT,
     note TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS telegram_updates (
+    bot_key TEXT NOT NULL,
+    update_id INTEGER NOT NULL,
+    payload TEXT,
+    received_at INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(bot_key, update_id)
+);
+CREATE TABLE IF NOT EXISTS account_attempts (
+    operation TEXT NOT NULL,
+    site TEXT NOT NULL,
+    window_start INTEGER NOT NULL,
+    attempts INTEGER NOT NULL,
+    PRIMARY KEY(operation, site)
 );
