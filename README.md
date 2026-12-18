@@ -202,11 +202,11 @@ RoomRent-System is a phone-friendly rental management app for a 21-room property
 
 ## Property and pricing
 
-| Floor | Rooms | Monthly base rent per room |
-| --- | ---: | --- |
-| Ground floor | 11 | **50 USD** |
-| First floor | 10 | **40 USD** |
-| **Total** | **21** | |
+| Floor        |  Rooms | Monthly base rent per room |
+| ------------ | -----: | -------------------------- |
+| Ground floor |     11 | **50 USD**                 |
+| First floor  |     10 | **40 USD**                 |
+| **Total**    | **21** |                            |
 
 These are the initial base rents. In **Settings → Utility and fixed fees → Base rent by floor**, choose an effective date, set both amounts and currencies, and select **Save base rents**. The history lists the saved prices. New move-ins use the rate in effect on their move-in date as a suggestion. Each agreement bills the rent agreed at move-in.
 
@@ -214,29 +214,29 @@ Every monthly bill includes room rent, metered electricity, metered water, a fix
 
 ## Workflows to build
 
-| Workflow | What the owner or staff can do |
-| --- | --- |
-| Rooms and registration | Register a new or returning tenant directly in a vacant room. Record the refundable deposit amount, currency and date received. Existing reservations can still be completed or cancelled. |
-| Tenant registration | Photograph a tenant ID card, extract the name and ID number, and confirm or correct them. Keep an ID photo when needed. Record phone, Telegram, and bank details for refunds, including bank, account holder, and account number. Include ABA, ACLEDA, and Other in the bank list. |
-| Move-in | Create a rental agreement with the tenant, room, move-in date, agreed monthly rent, billing day, and opening electricity and water readings. Give each room agreement its own billing history when a tenant rents multiple rooms. |
+| Workflow               | What the owner or staff can do                                                                                                                                                                                                                                                                                                                                                        |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Rooms and registration | Register a new or returning tenant directly in a vacant room. Record the refundable deposit amount, currency and date received. Existing reservations can still be completed or cancelled.                                                                                                                                                                                            |
+| Tenant registration    | Photograph a tenant ID card, extract the name and ID number, and confirm or correct them. Keep an ID photo when needed. Record phone, Telegram, and bank details for refunds, including bank, account holder, and account number. Include ABA, ACLEDA, and Other in the bank list.                                                                                                    |
+| Move-in                | Create a rental agreement with the tenant, room, move-in date, agreed monthly rent, billing day, and opening electricity and water readings. Give each room agreement its own billing history when a tenant rents multiple rooms.                                                                                                                                                     |
 | Daily utility readings | Scan the meter's QR sticker to select the correct room and meter, then photograph the display. Read the value from the photo, show the previous reading for comparison, and let staff confirm or correct the value before saving the reading, timestamp, and staff record (without meter image bytes). Allow manual room selection and entry when a sticker or photo is hard to scan. |
-| Monthly billing | Automatically create a draft on each agreement's billing date. Show missing readings, missing prices, and unusual readings so staff can resolve them before issuing the bill. |
-| Khmer invoices | Preview, print, and download an A4 PDF with a tenant copy and an owner copy on one sheet. |
-| Payments | Record cash or confirmed bank payments with date, amount, currency, and a transfer reference when applicable. Accept full or partial payments and show the remaining balance in each currency. |
-| Move-out and refund | Capture the final meter readings, close the agreement, issue the final invoice, settle the deposit, and print a Khmer refund receipt after returning the money. |
-| Excel records | Import the existing tenant register from Excel and export room, tenant, and rental records to Excel. |
+| Monthly billing        | Automatically create a draft on each agreement's billing date. Show missing readings, missing prices, and unusual readings so staff can resolve them before issuing the bill.                                                                                                                                                                                                         |
+| Khmer invoices         | Preview, print, and download an A4 PDF with a tenant copy and an owner copy on one sheet.                                                                                                                                                                                                                                                                                             |
+| Payments               | Record cash or confirmed bank payments with date, amount, currency, and a transfer reference when applicable. Accept full or partial payments and show the remaining balance in each currency.                                                                                                                                                                                        |
+| Move-out and refund    | Capture the final meter readings, close the agreement, issue the final invoice, settle the deposit, and print a Khmer refund receipt after returning the money.                                                                                                                                                                                                                       |
+| Excel records          | Import the existing tenant register from Excel and export room, tenant, and rental records to Excel.                                                                                                                                                                                                                                                                                  |
 
 ## Meter readings and monthly invoices
 
 The room's floor and the meter's physical location are separate fields. For example, an upper-floor room can have its water meter downstairs. Give each physical meter its own QR sticker and link it to the room and utility type. Save decimal digits as displayed by the meter. Flag unreadable photos and decreasing readings for review. For a meter replacement, save the old meter's closing reading and the new meter's opening reading so usage can be calculated across both meters.
 
-| Invoice line | Calculation |
-| --- | --- |
-| Room rent | Agreed monthly rent for the room |
-| Electricity | (Closing reading − opening reading) in kWh × electricity unit price |
-| Water | (Closing reading − opening reading) in m³ × water unit price |
-| Wi-Fi | Fixed monthly fee |
-| Trash | Fixed monthly fee |
+| Invoice line | Calculation                                                         |
+| ------------ | ------------------------------------------------------------------- |
+| Room rent    | Agreed monthly rent for the room                                    |
+| Electricity  | (Closing reading − opening reading) in kWh × electricity unit price |
+| Water        | (Closing reading − opening reading) in m³ × water unit price        |
+| Wi-Fi        | Fixed monthly fee                                                   |
+| Trash        | Fixed monthly fee                                                   |
 
 Confirmed daily readings give staff a reading history. Billing uses the confirmed readings for the start and end of the billing period. Create at most one active monthly invoice per agreement and billing period, including when the billing job is retried. Save the readings, rates, dates, and amounts used at issuance so the same invoice can be reprinted later. Record the reason for corrections to an issued invoice.
 
@@ -260,12 +260,12 @@ Create a separate agreement and deposit record for the incoming tenant. Capture 
 
 ## Build order and acceptance checks
 
-| Milestone | Done when |
-| --- | --- |
-| 1. Rooms, tenants, and Excel | Staff can set up 11 ground-floor and 10 upper-floor rooms, review an Excel import, register a tenant, and export the register by floor. |
-| 2. Phone scanning | Staff can confirm fields from a sample ID photo and record both utilities using QR stickers and meter photos. Test representative ID cards and physical meter displays, including decimal readings and photos that need correction. |
-| 3. Billing, printing, and payments | A fictional agreement gets one automatically generated monthly draft. The five charges calculate correctly, Khmer text prints on both A4 copies, and a partial payment leaves the correct balance. Check missing readings, price changes, and retries. |
-| 4. Move-out and pilot | Staff can close a lease, retain its final bill, refund the deposit, and move another tenant into the same room. The closing and opening readings assign usage correctly across the two agreements and any vacancy. Run one complete billing cycle with fictional data before importing verified records. |
+| Milestone                          | Done when                                                                                                                                                                                                                                                                                                |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Rooms, tenants, and Excel       | Staff can set up 11 ground-floor and 10 upper-floor rooms, review an Excel import, register a tenant, and export the register by floor.                                                                                                                                                                  |
+| 2. Phone scanning                  | Staff can confirm fields from a sample ID photo and record both utilities using QR stickers and meter photos. Test representative ID cards and physical meter displays, including decimal readings and photos that need correction.                                                                      |
+| 3. Billing, printing, and payments | A fictional agreement gets one automatically generated monthly draft. The five charges calculate correctly, Khmer text prints on both A4 copies, and a partial payment leaves the correct balance. Check missing readings, price changes, and retries.                                                   |
+| 4. Move-out and pilot              | Staff can close a lease, retain its final bill, refund the deposit, and move another tenant into the same room. The closing and opening readings assign usage correctly across the two agreements and any vacancy. Run one complete billing cycle with fictional data before importing verified records. |
 
 ## Owner decisions before the first live bill
 
