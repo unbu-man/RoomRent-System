@@ -234,7 +234,7 @@ def main():
     model = MeterCRNN().to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
     loss_function = CTCLoss(blank=BLANK, zero_infinity=True)
-    output_dir = (args.output_dir or data_dir / "model_output").resolve()
+    output_dir = (args.output_dir or Path(__file__).resolve().parents[1] / "models").resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     checkpoint = output_dir / "meter_crnn.pt"
 

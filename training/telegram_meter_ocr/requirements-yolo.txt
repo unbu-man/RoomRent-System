@@ -1,0 +1,7 @@
+ultralytics==8.4.253
+numpy>=1.26
+opencv-python>=4.9
+torch>=2.5
+torchvision>=0.20
+PyYAML>=6
+Pillow>=10.1

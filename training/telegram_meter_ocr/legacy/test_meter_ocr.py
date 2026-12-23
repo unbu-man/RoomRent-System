@@ -5,7 +5,7 @@ from pathlib import Path
 
 import torch
 
-from train_meter_position import load_checkpoint, predict_image
+from .train_meter_position import load_checkpoint, predict_image
 
 
 def parse_args():
@@ -17,7 +17,7 @@ def parse_args():
     parser.add_argument(
         "--checkpoint",
         type=Path,
-        default=Path(__file__).parent / "model_output" / "meter_position_all.pt",
+        default=Path(__file__).resolve().parents[1] / "models" / "meter_position_all.pt",
         help="Trained checkpoint path.",
     )
     return parser.parse_args()
@@ -31,7 +31,7 @@ def main():
         raise FileNotFoundError(f"Missing test image: {image_path}")
     if not checkpoint.is_file():
         raise FileNotFoundError(
-            f"Missing trained checkpoint: {checkpoint}. Run train_meter_ocr.py first."
+            f"Missing trained checkpoint: {checkpoint}. Run python -m legacy.train_meter_position with --train-all first."
         )
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")

@@ -1,0 +1,4 @@
+.work/
+generated/
+runs/
+yolo26n-pose.pt

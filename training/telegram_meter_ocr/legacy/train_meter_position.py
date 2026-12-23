@@ -11,7 +11,7 @@ from PIL import Image, ImageEnhance
 from torch import nn
 from torch.utils.data import DataLoader, Dataset
 
-from train_meter_ocr import LABEL_LENGTH, prepare_image, validate_data
+from .train_meter_ocr import LABEL_LENGTH, prepare_image, validate_data
 
 HEIGHT = 48
 WIDTH = 256
@@ -169,7 +169,7 @@ def main():
     model = MeterPositionModel().to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=2e-3)
     loss_function = nn.CrossEntropyLoss(ignore_index=-1)
-    output_dir = (args.output_dir or data_dir / "model_output").resolve()
+    output_dir = (args.output_dir or Path(__file__).resolve().parents[1] / "models").resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     checkpoint = output_dir / ("meter_position_all.pt" if args.train_all else "meter_position.pt")
 
